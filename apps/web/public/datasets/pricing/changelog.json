@@ -1,0 +1,133 @@
+{
+  "dataset": "trazum-pricing",
+  "format": 1,
+  "schema": "https://trazum.vercel.app/datasets/pricing/schema-1.json",
+  "versions": [
+    {
+      "version": "3.0.6",
+      "url": "https://trazum.vercel.app/datasets/pricing/3.0.6.json",
+      "releaseAsset": "https://github.com/TrazumAPP/Trazum/releases/download/v3.0.6/trazum-pricing-3.0.6.json",
+      "sha256": "1d8aa0cba7d19de631c4a37a8764fa53d6270f19e657dba28bbbe73c75c5137c",
+      "models": 91,
+      "rows": 734,
+      "changes": {
+        "since": "3.0.5",
+        "rows": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        },
+        "models": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        }
+      }
+    },
+    {
+      "version": "3.0.5",
+      "url": "https://trazum.vercel.app/datasets/pricing/3.0.5.json",
+      "releaseAsset": "https://github.com/TrazumAPP/Trazum/releases/download/v3.0.5/trazum-pricing-3.0.5.json",
+      "sha256": "03d9acde9e5780d251c5d584282668960511810b93c1b4cde627cc01eab08e14",
+      "models": 91,
+      "rows": 734,
+      "changes": {
+        "since": "3.0.4",
+        "rows": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        },
+        "models": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        }
+      }
+    },
+    {
+      "version": "3.0.4",
+      "url": "https://trazum.vercel.app/datasets/pricing/3.0.4.json",
+      "releaseAsset": "https://github.com/Davmunrey/Trazum/releases/download/v3.0.4/trazum-pricing-3.0.4.json",
+      "sha256": "37fb88ef34b00cc4fad899cfd6e1e1fa1db8cd3cc6a522152ec4c8b461e13e1c",
+      "models": 91,
+      "rows": 734,
+      "changes": {
+        "since": "3.0.3",
+        "rows": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        },
+        "models": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        }
+      }
+    },
+    {
+      "version": "3.0.3",
+      "url": "https://trazum.vercel.app/datasets/pricing/3.0.3.json",
+      "releaseAsset": "https://github.com/Davmunrey/Trazum/releases/download/v3.0.3/trazum-pricing-3.0.3.json",
+      "sha256": "f589c339b44da3a5a5d70d83da647ca56e8359184690c7e3e0ab11ab09d72e4a",
+      "models": 91,
+      "rows": 734,
+      "changes": {
+        "since": "3.0.2",
+        "rows": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        },
+        "models": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        }
+      }
+    },
+    {
+      "version": "3.0.2",
+      "url": "https://trazum.vercel.app/datasets/pricing/3.0.2.json",
+      "releaseAsset": "https://github.com/Davmunrey/Trazum/releases/download/v3.0.2/trazum-pricing-3.0.2.json",
+      "sha256": "a1659de88964e4da233b53f5169108c1693ca4dd99712e32db0b96f79b67f210",
+      "models": 91,
+      "rows": 734,
+      "changes": {
+        "since": "3.0.1",
+        "rows": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        },
+        "models": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        }
+      }
+    },
+    {
+      "version": "3.0.1",
+      "url": "https://trazum.vercel.app/datasets/pricing/3.0.1.json",
+      "releaseAsset": null,
+      "sha256": "dd8fcb9e910f0ad99730c1ace16ea45083b9f0ca0c0427867fba3048316fa716",
+      "models": 91,
+      "rows": 734,
+      "changes": {
+        "since": null,
+        "rows": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        },
+        "models": {
+          "added": [],
+          "removed": [],
+          "changed": []
+        }
+      }
+    }
+  ]
+}

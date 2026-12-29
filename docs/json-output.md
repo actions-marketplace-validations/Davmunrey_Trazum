@@ -1,5 +1,7 @@
 # `trazum profile --json`
 
+[Documentation](README.md) / [Command reference](commands.md#find-a-command) · [Format contracts](format.md) · [Plan format](plan-format.md)
+
 The machine-readable report, and what it promises.
 
 Everything the terminal prints is derived from these fields, so a dashboard, a
@@ -17,6 +19,11 @@ harvests it, and fails on a table nobody claims *and* on a claim for a table
 that no longer exists.
 
 ## The promise
+
+These promises apply to the `schemaVersion` documents. The 2.6.0
+[task document](#the-task-document) uses its own strict `version` / `kind`
+contract and retains explicit task metadata and non-cryptographic reuse
+checksums; its separate privacy and validation boundaries are stated below.
 
 - **`schemaVersion` is the only thing you must branch on.** It starts at `1`
   and changes only when a field's *meaning* changes or one is removed.
@@ -53,14 +60,14 @@ this section without changing a promise, which must not fail.
 | Field | What it holds |
 | --- | --- |
 | `schemaVersion` | The contract version. `1` today. |
-| `total` | Every priced call, split by input, cache reads, cache writes and output, in tokens and dollars. |
+| `total` | Every priced call, split by input, cache reads, cache writes and output, in tokens and dollars, and by web searches (since 2.7.5): `webSearchRequests`, `webSearchUsd` (inside `totalUsd`, billed per search) and `webSearchUnpricedRequests` (searches on a model with no per-search fee, left out of `totalUsd`). `batchExcludedInputTokens`, `batchExcludedOutputTokens` and `batchExcludedUsd` are the input and output the Batch API lever leaves out: calls already billed at the batch rate, and calls marked `interactive`. They are inside the lines above, not beside them. |
 | `byLabel` | The same breakdown per workload label, largest bill first. |
 | `byModel` | The same per model, largest bill first. Unpriced models appear with tokens and zero dollars. |
 | `byLabelAndModel` | The grain a routing decision is made at: one row per workload and model. |
 | `unpricedModels` | Model ids the price catalogue does not know, named rather than silently costed at zero. |
 | `unpriced` | What those calls used, kept entirely out of `total`. |
 | `skippedLines` | 1-based positions of lines that could not be read. |
-| `conversations` | What re-sending history costs per slice — a ceiling, never a saving. |
+| `conversations` | What re-sending history costs per slice — a ceiling, never a saving. A conversation is a session's thread: a subagent that shares its session's id (`thread` on the record) is a conversation of its own here, and in `repeatedTurns`, `truncationRetries`, `cacheTtlFit` and `singleTurnCacheWrites`. `sessionCosts` and `sessionSpend` count the whole session, subagents included. |
 | `hasSessions` | Whether any record carried a session at all. Distinguishes "no growth" from "not measured". |
 | `outputShapes` | Where output spend concentrates, with the `max_tokens` ceilings the measured answers fit within. |
 | `inputShapes` | How big a slice's calls are: the ceilings half and 95% of them fit within, their ratio, and how much of the size was cache reads. Slices with too few calls for a percentile are absent, not zeroed. |
@@ -69,7 +76,7 @@ this section without changing a promise, which must not fail.
 | `span` | The period the log covers, or `null`. Stated, never extrapolated. |
 | `spendByDay` | Exact dollars per UTC day, with the day's biggest label and the day's spend per model — the series `modelMixDrift` summarises, whole. |
 | `duplicateLines` | Lines identical to an earlier one (timestamped records only), and what they added to the total — the shape a doubled export has. |
-| `fieldCoverage` | How many parsed records carried each optional field — the counts behind "what this log cannot answer yet". |
+| `fieldCoverage` | How many parsed records carried each optional field — the counts behind "what this log cannot answer yet". `interactive` counts the records that said something waited on their answer. |
 | `outcomeTally` | What each recorded `outcome` value cost: `byValue` (value, calls, usd, dearest first), `recorded`, `parsed`, `unrecordedUsd`. **Measurement only, no judgement** — which values mean success is declared in the config, not decided here, so a consumer that wants a rate passes this through `outcomeReport`. An aggregate, never a list of calls. |
 | `outcomeTallyByLabel` | The same tally per label, each with the slice's own `calls` and `totalUsd` — so a coverage share describes the workload and not the file it came from. The grouping a decision is made at. |
 | `outcomeTallyByModel` | The same, per model. |
@@ -78,8 +85,8 @@ this section without changing a promise, which must not fail.
 | `cacheTtlFit` | Whether each slice's cache TTL fits how fast its turns arrive. |
 | `timeWindow` | The `--since`/`--until` filter applied, with the clockless calls it excluded. `null` when unfiltered. |
 | `singleTurnCacheWrites` | Cache writes by conversations that never came back — a ceiling, or a fact when the slice read nothing. |
-| `sessionCosts` | What one conversation costs: median, p95 and maximum per slice. |
-| `sessionSpend` | The whole log's conversations summarised for a per-conversation budget: how many, and what the single most expensive one cost. `null` when no record carried a session. |
+| `sessionCosts` | What one session costs, its subagents included: median, p95 and maximum per slice. |
+| `sessionSpend` | The whole log's sessions summarised for a per-session budget: how many, and what the single most expensive one cost, subagents included. `null` when no record carried a session. |
 | `cache` | Whether caching paid for itself over the whole log, with the worst case when the TTL was not recorded. |
 | `cacheByLabel` | The same verdict per workload — where a total hides a loss. |
 | `pricing` | Which price table produced these dollars, and how old it is, in **two parts**. `lastReviewed` and `ageDays` are the table's: its oldest provider, which is what *how old is this catalogue* means. `reportReviewed` and `reportAgeDays` are these figures': the oldest provider among the models actually priced here, and the pair the staleness warning is decided from. They differ exactly when a report uses none of the models holding the table back, which is why the warning used to fire on reports it did not describe. |
@@ -123,13 +130,14 @@ is not a report:
 | `createdAt` | When the plan was made (ISO 8601). A prediction nobody dated is a prediction nobody can be held to. |
 | `span` | The period the figures cover, or null when the log carried no clock. |
 | `pricingLastReviewed` | The price catalogue behind every dollar — the overlay's date when one was in effect, so a later check can tell "the prediction was wrong" from "the prices changed". |
-| `actions[]` | Ranked, largest money first. Each has `kind` (`route`, `batch`, `route+batch`, `fix-truncation`, `fix-caching`), `label`, `model`, and exactly one of `savingUsd` (projected) or `stakeUsd` (already spent, measured) — never both, because a projection and a measurement in one field is a number that is neither. |
+| `actions[]` | Ranked, largest money first. Each has `kind` (`route`, `batch`, `route+batch`, `fix-truncation`, `fix-caching`, `edit-file`), `label`, `model`, and exactly one of `savingUsd` (projected) or `stakeUsd` (already spent, measured) — never both, because a projection and a measurement in one field is a number that is neither. An `edit-file` action, which only `--edits` writes and which comes last, carries neither: its figure is `detail.baseline`, measured. |
 | `actions[].assumes[]` | What the log cannot confirm, as typed objects (`{"kind": "model-capability", "model": ...}`, `{"kind": "batch-window"}`, ...) rather than prose — renderers localize them, and a verification can match them structurally. |
 | `actions[].check` | The Trazum command that can check the assumption, when one exists. |
-| `actions[].detail` | `routeTo` for the moved calls; `measured` for the pieces behind a stake (the wasted and retry dollars, the cache counterfactual); `baseline` — the slice as the plan saw it (calls, dollars, tokens per call), the "before" a later verification attributes the world's movement against. |
+| `actions[].detail` | `routeTo` for the moved calls; `measured` for the pieces behind a stake (the wasted and retry dollars, the cache counterfactual); `baseline` — the slice as the plan saw it (calls, dollars, tokens per call), the "before" a later verification attributes the world's movement against; `edit` for an `edit-file` action, its fields in [the plan document](plan-format.md#an-edit). |
 | `projectedSavingUsd` | Projected savings summed. Additive by construction: same-slice compositions arrive pre-combined inside one action. With `--min-usd` it covers only the actions the document holds — the file never contradicts itself; what was dropped is stated on the terminal with its worth. |
 | `measuredStakeUsd` | Measured stakes summed — money already paid to problems this plan names, kept apart from the projections. Filtered the same way. |
 | `totalUsd` | The bill the plan was made against. |
+| `batchExcludedUsd` | Input and output dollars no batch action was drawn on: calls already billed at the batch rate, and calls something waited on (`"interactive": true` on the record, which `from-claude-code`, `from-codex` and `from-gemini-cli` write on every line). Zero when the log marked neither, and absent on a plan saved before the field existed. What the plan left out and why, never a saving. |
 
 ## The verification document
 
@@ -179,11 +187,11 @@ document:
 | `provider` | Which connector produced it. |
 | `granularity` | `bucketed` for a usage API that serves sums; `per-call` for a source that serves rows. |
 | `span` | The window the buckets actually cover, or null when none parsed. |
-| `total` | `totalUsd`, token counts, and `calls` — **null** when the provider serves no request count, never zero, because zero reads as "no traffic" against real spend. |
-| `byModel[]` | Per model: token counts, the four dollar figures, `cachedTokensAtInputRateUsd` and `cacheWriteUsdIfAssumed1h` for the cache counterfactual, and `writeTtlKnown`. |
+| `total` | `totalUsd`, token counts, `calls` — **null** when the provider serves no request count, never zero, because zero reads as "no traffic" against real spend — and `webSearchRequests` and `webSearchUsd` (since 2.7.5), the searches billed per search inside `totalUsd`. |
+| `byModel[]` | Per model: token counts, the four dollar figures, `cachedTokensAtInputRateUsd` and `cacheWriteUsdIfAssumed1h` for the cache counterfactual, `writeTtlKnown`, and `webSearchRequests` and `webSearchUsd`. |
 | `byDay[]` | Spend per UTC day, oldest first, with the same nullable `calls`. |
 | `unpricedModels[]` | Models the catalogue could not price: named, with their tokens kept and their money absent. |
-| `gaps[]` | What the pull did not get — `rate-limited`, `retention-boundary`, `cursor-expired`, `page-limit`, `unreadable-entry`, `unreadable-field` — each with the detail. A window short by an unknown amount says so here. |
+| `gaps[]` | What the pull did not get — `rate-limited`, `retention-boundary`, `cursor-expired`, `page-limit`, `unreadable-entry`, `unreadable-field` — and what it got and could not price — `unpriced-tier` (a tier or speed no catalogue rate is the rate for) and `unpriced-web-search` (searches on a model with no per-search fee) — each with the detail. A window short by an unknown amount says so here. |
 | `unavailable[]` | Findings this source cannot support, each with `because` and `unlockedBy`. A restricted report that merely omitted them would read as a report that found nothing. |
 
 ## The cost answer document
@@ -372,6 +380,87 @@ gating on it with the same threshold would produce a red build for somebody
 else's latency. It sits beside the runs because a reader wants both, and it is
 a different fact.
 
+## The proactive document
+
+`trazum proactive --json`, for `status`, `on` and `off`. What speaks first, and whether it is on.
+
+| Field | What it holds |
+| --- | --- |
+| `schemaVersion` | `1`. |
+| `action` | `status`, `on` or `off`: what was asked. `status` never writes. |
+| `dryRun` | True when nothing was written because it was a dry run: asked for with `--dry-run`, or forced because the input was not a terminal and `--yes` was not given. Always true for `status`. |
+| `home` | The home directory every path was resolved against. |
+| `project` | The directory it ran in: where `watch` is scheduled and where project MCP config files live. |
+| `items[]` | One per item in a fixed order: `statusline`, `watch`, `mcp`. Limited by `--only`. Read **after** the action, from the files rather than assumed. |
+| `items[].item` | `statusline`, `watch` or `mcp`. |
+| `items[].state` | `on`, `off`, `not-ready` (it would work once something is done, and `reason` says what), `not-available` (it cannot work on this machine) or `could-not-tell` (a file could not be read, so no claim is made). |
+| `items[].reason` | A stable identifier for why, such as `watch.noBudget` or `file.symlink`. Branch on this, never on `detail`. |
+| `items[].detail` | The same reason as a sentence in the reader's language. |
+| `items[].files` | The files the item reads or would write, as absolute paths; the crontab is the word `crontab`. |
+| `items[].notes[]` | Things left alone, each with `reason` and `detail`: a status line somebody else configured, a file it could not parse, a managed crontab line for another project. |
+| `changes[]` | One per item the action looked at, empty for `status`. |
+| `changes[].item` | Which item. |
+| `changes[].outcome` | `written`, `would-write` (dry run), `declined` (the answer was no), `nothing` (nothing to change) or `failed`. |
+| `changes[].error` | `null`, or `{ reason, detail }` for a refusal or a failed write. A refusal to write names the files the command may touch. |
+| `changes[].files[]` | Each file it touched or would touch, with `file`, and the lines it `added` and `removed` as they would be read in the file. A file it created has every line added; a crontab is the word `crontab`. |
+
+**It carries no prompt text and no spend figure.** The `detail` of a `watch.noBudget` reason may carry the
+store's measured total, because that is the figure a person is shown before choosing a limit; no
+field holds one. The exit code is 1 when any change `failed`, and 0 otherwise: an item that is
+`not-ready` or `could-not-tell` is a report, not an error.
+
+## The waste document
+
+`trazum waste <transcript> --json`. What a coding-agent session paid for twice or for nothing, priced from its own counts.
+
+| Field | What it holds |
+| --- | --- |
+| `schemaVersion` | `1`. |
+| `kind` | `trazum-waste`. |
+| `pricing` | Where the money comes from. |
+| `pricing.source` | Always `bundled`: this command never reads an overlay. |
+| `pricing.lastReviewed` | The catalogue's date. |
+| `pricing.basis` | `api-equivalent`: what the usage costs at list prices, not what was charged. |
+| `session` | What was read. |
+| `session.calls` | Calls priced. |
+| `session.threads` | Conversations they ran in: the main one and each subagent are one each. |
+| `session.files` | Transcript files read. |
+| `cannotTell` | `null`, or `unreadable` when the transcript could not be paired with its usage, or a call could not be read as usage. Nothing below is computed then. |
+| `unpricedModels` | Models in the session the catalogue has no price for. Their calls are in no figure, so each figure is a floor. |
+| `reads` | The same file read again. |
+| `reads.minReads` | The fewest reads of one path that were listed (`--min-reads`). It chooses what is listed and not what is counted. |
+| `reads.findings[]` | At most 20 paths, the dearest first. |
+| `reads.findings[].path` | The path as the tool call named it. |
+| `reads.findings[].reads` | Reads of it that were not an error, in every conversation. |
+| `reads.findings[].repeats` | Reads of the same range as an earlier one in the same conversation with no `Edit`, `Write`, `MultiEdit` or `NotebookEdit` of the path between. |
+| `reads.findings[].measured` | Repeats whose call made one tool call, so the growth it caused is known. The rest are counted and not priced. |
+| `reads.findings[].tokens` | The prompt growth of the measured repeats, summed: `P(next) - P(this) - output(this)` per repeat. |
+| `reads.findings[].usd` | What carrying those tokens cost, as the difference between the conversation priced as it was and priced without them, or `null` where nothing was measured. A lower bound. |
+| `reads.omitted` | Paths read again and not listed, under `minReads` or past the 20. |
+| `reads.repeats`, `reads.measured` | The same two counts over the listed paths. |
+| `reads.usd` | All listed repeats taken out together, or `null` where none was measured. It can differ slightly from the sum of the rows where a rate depends on prompt size. |
+| `mcp` | MCP servers loaded and never called. |
+| `mcp.source` | `transcript` (read from what Claude Code records as loaded), `flag` (named with `--mcp-servers`) or `none`, which means the list is unknown and nothing is claimed. |
+| `mcp.loaded`, `mcp.called` | Servers loaded, and how many of them were called at least once. |
+| `mcp.unused[]` | Loaded and never called, by name. **No field of money**: see `mcp.unpricedReason`. |
+| `mcp.unused[].server` | The server's name. |
+| `mcp.unused[].tools` | The tools it brought where the transcript names them, otherwise `null`. |
+| `mcp.unpricedReason` | `definitions-not-recorded`: a server's tool-definition tokens are not in a transcript, and where tools are deferred they are not sent until asked for. |
+| `claudeMd` | A CLAUDE.md carried on every turn. The one estimated figure. |
+| `claudeMd.checked` | Whether a size was available to look at: false when no CLAUDE.md was found in the session's directory and none was named. |
+| `claudeMd.bandPct` | The estimator's published band, in percent, either side of the token estimate. |
+| `claudeMd.findings[]` | One per file sized. |
+| `claudeMd.findings[].path`, `claudeMd.findings[].bytes` | The file and its size from a `stat`. Its content is never opened. |
+| `claudeMd.findings[].tokens` | `ceil(bytes / 4)`, the estimator's divisor for text it cannot read. An estimate. |
+| `claudeMd.findings[].usd` | What carrying that many tokens cost on every call of the main thread: written by the first call and read by the rest, and written again after a compaction. |
+| `claudeMd.findings[].usdLow`, `claudeMd.findings[].usdHigh` | The same at the band's two ends. |
+| `claudeMd.findings[].calls` | The calls of the main thread that carried it. Subagents are not counted. |
+| `limitations[]` | What this report cannot say, in the words the terminal prints. |
+
+**It carries paths and counts and nothing else of the session.** No message text, command, tool result or file content is
+read into it. The directory a session ran in is read to find a CLAUDE.md and is not in the document; the paths in it are the
+ones tool calls named and the one CLAUDE.md that was sized. The exit code is 0 whatever it found: it reports and does not gate.
+
 ## The bench document
 
 `trazum bench --json`. What this machine measures, one shot per workload.
@@ -464,7 +553,7 @@ every time.
 | `schemaVersion` | `1`. |
 | `error` | `{type: "trazum_budget_refusal", message}` — shaped like a provider error so an SDK's own error path handles it, and typed so it cannot be mistaken for one. |
 | `reason` | `budget-exhausted` (already past, measured), `call-would-cross` (this call takes it past), `limit-over` (a ceiling in the `limits` policy is over — `policy` names which), or `cannot-tell-and-closed` (nothing could be judged and the operator chose fail-closed). |
-| `cause` | Why it could not be judged, when that is the reason: `no-budget`, `nothing-measured`, `model-unpriced`, `limit-unjudged` (a `limits` ceiling could not be judged — `policy` says why). Null otherwise. |
+| `cause` | Why it could not be judged, when that is the reason: `no-budget`, `nothing-measured`, `model-unpriced`, `output-unbounded` (missing or invalid output-token limit), `limit-unjudged` (a `limits` ceiling could not be judged — `policy` says why). Null otherwise. |
 | `restsOn` | `measured` when the budget was already spent and nothing was estimated to reach the verdict; `measured+estimated` when it takes an estimate of *this* call to cross. Null on `cannot-tell-and-closed`. The two halves never merge. |
 | `standing` | The budget position the refusal rested on — `limitUsd`, `consumedUsd`, `provenance` (always `measured`) and `asOfMs`, so a caller can see how stale the figure is rather than assume it is current to the second. |
 | `estimatedUsd` | What this call was priced at, or null when the model could not be priced. |
@@ -599,3 +688,106 @@ other.
 | `suppressed` | Still over the limit, and already reported on an earlier cycle. Same shape as `crossings`. These are why a quiet cycle is not a clean one: the alert was suppressed, the crossing was not, and only one of those is news. |
 | `abstentions` | Gates that could not be judged, which is neither a pass nor a failure: the `gate`, a `reason` (`window-too-short`, `dimension-unavailable`), and a `detail` with `coveredMs` and `neededMs` where there is a figure to give. A gate silently skipped for a week reads exactly like a gate that has been passing for a week. |
 | `gap` | The stretch this cycle did not watch — `fromMs`, `toMs` — when the watcher was down or is starting for the first time. Null when there is none. A resumed watcher that said nothing would imply coverage it did not have. |
+
+## The task document
+
+**Available in CLI/MCP 2.6.0 and later.** One versioned task family contains three
+variants. Branch on `version` and `kind`, not `schemaVersion`. `conform` and
+`schema` do not support this family. Saved report inputs are validated strictly
+by `parseTaskReport` and the task workflow; unknown fields and inconsistent
+evidence are refused. Valid input is not authenticated evidence.
+
+The [task efficiency output contract](task-efficiency.md#output-contract)
+documents nested fields, limits, coverage and privacy. All task outcomes and
+policy use are caller declarations; the comparison observes differences
+without establishing causal savings. Task policy export is plain text.
+
+### Report
+
+CLI `task analyze` emits this object; MCP `analyze_task` wraps it in `report`.
+Save this object, not the MCP response envelope, for later comparison.
+The [Tasks dashboard](task-efficiency.md#dashboard) imports and exports this
+same report object, and exports the comparison object below without a wrapper.
+
+| Field | What it holds |
+| --- | --- |
+| `version` | `1`, the task document family version. |
+| `kind` | `trazum-task`. |
+| `task` | Declared task ID, type, criterion, policy ID, outcome and assessor. |
+| `usage` | Recorded token counters, API-equivalent valuation, unpriced coverage and `pricing` provenance: bundled catalogue source, review date and API-equivalent basis. Missing evidence does not establish zero usage. |
+| `sources` | Source indexes, harness formats, non-cryptographic reuse checks, converter diagnostics and completeness limits; no raw session IDs or file paths. |
+| `coverage` | Observed harnesses, recognized models and evidence gaps. |
+| `tools` | Call/result coverage, replayed calls and repeated-result findings with local source/line references. |
+| `limitations` | Preserved evidence and interpretation boundaries. |
+
+### Comparison
+
+CLI `task compare` and MCP `compare_tasks` emit this object from two validated
+task reports. Neither report is mutated.
+
+| Field | What it holds |
+| --- | --- |
+| `version` | `1`. |
+| `kind` | `trazum-task-comparison`. |
+| `verdict` | `lower-usage`, `higher-usage`, `similar-usage`, `quality-regressed` or `inconclusive`. |
+| `reasons` | Why the observation supports a verdict or cannot be compared. |
+| `tokenChange` | `before`, `after`, `delta` and `percent` for a supported accepted comparison; otherwise `null`. |
+| `limitations` | Evidence and interpretation boundaries, including absence of causal proof. |
+
+### Evaluation
+
+CLI `task evaluate` emits this object from a plan and matched pairs of task
+reports, baseline then policy. It reads the plan below; neither the plan nor any
+report is changed. See [evaluate over repeated pairs](task-efficiency.md#evaluate-over-repeated-pairs).
+
+| Field | What it holds |
+| --- | --- |
+| `version` | `1`. |
+| `kind` | `trazum-task-evaluation`. |
+| `plan` | The plan it was held to, as read. |
+| `verdict` | `clears-bar`, `below-bar`, `quality-bar-failed` or `inconclusive`. |
+| `reasons` | Why the evaluation reached its verdict. |
+| `pairs` | Every pair given, in order: `index`, `included`, the `reasons` it was left out, and each side's `taskId`, `outcome` and `totalTokens`. |
+| `baseline`, `policy` | Each arm's `runs`, `accepted`, `rejected`, `acceptanceRate`, `totalTokens`, `tokensPerAcceptedTask`, `apiEquivalentUsd`, `apiEquivalentUsdPerAcceptedTask`, `repeatedFailures` and `duplicateCalls`, over the included pairs. |
+| `pricing` | `source`, `basis` and the `lastReviewed` date every included report was priced from; `null` when they differ, and then no dollar figure is given. |
+| `change` | `tokensPerAcceptedTaskPercent` (policy minus baseline, as a percentage of the baseline) and `acceptanceRatePoints` (policy minus baseline). |
+| `limitations` | The task limitations, that the plan is a declaration, and that the policy's instructions are in the measured usage only if the harness loaded them. |
+
+The plan is a document of its own:
+
+| Field | What it holds |
+| --- | --- |
+| `version` | `1`. |
+| `kind` | `trazum-task-evaluation-plan`. |
+| `policyId` | `repeat-review-v1`. |
+| `minimumPairs` | Matched pairs needed for any verdict but `inconclusive`: 2 to 100. |
+| `minimumTokenReductionPercent` | How far tokens per accepted task must fall, as a percentage of the baseline: above 0 and below 100. |
+| `maximumAcceptanceDropPoints` | How many percentage points the acceptance rate may fall: 0 to 100. |
+
+### Policy receipt
+
+CLI `task apply` and `task revert` emit this receipt. It records the managed
+instruction block's state, not whether a harness loaded or obeyed it.
+
+| Field | What it holds |
+| --- | --- |
+| `version` | `1`. |
+| `kind` | `trazum-task-policy`. |
+| `policyId` | `repeat-review-v1`. |
+| `applied` | `true` after apply, `false` after revert. |
+| `changed` | Whether this invocation changed the selected instruction file; idempotent repeats return `false`. |
+
+## The capability an advisory names
+
+No field of any document above carries it, and this is where a consumer who
+reads the `model-downgrade` advisory in `trazum optimize --json`, or in the
+response of `POST /api/optimize`, will look. The advisory's `detail` is a
+sentence for a person, and it quotes what the heuristic judged the prompt to
+need in the words a catalogue model's `capability` has: `small`, `mid` or
+`large`. Until 3.0.0 it quoted `haiku`, `sonnet` or `opus`. Read the sentence
+for display and never parse it: the id, the severity and `estimatedMonthlyUsd`
+are the fields. The same three names are what `recommendTier` returns and what
+`cheapestOfCapability` takes in code. `capability-names.test.js`, in the core
+and in the CLI, and `api.test.mjs` hold that none of the old three is quoted on
+those surfaces. The MCP server's `optimize_prompt` prints an advisory's title
+and not its detail, so no name reaches it.

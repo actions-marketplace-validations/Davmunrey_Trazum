@@ -89,6 +89,26 @@ export interface GatewayCall {
    * never recorded, printed, or forwarded anywhere by this module.
    */
   session: string | null;
+  /**
+   * The speed the request asked for, when it named one: Anthropic's
+   * `speed: "fast"`, billed at a multiple of the standard rates. A setting,
+   * not content. Absent or null prices the call at the standard rate.
+   */
+  speed?: string | null;
+  /**
+   * The service tier the request asked for, when it named one: OpenAI's
+   * `service_tier`, `"flex"` at about half the standard rate, `"priority"` or
+   * `"fast"` at up to twice, `"ultrafast"`. A setting, not content.
+   */
+  serviceTier?: string | null;
+  /**
+   * The geography the request pinned, when it named one: Anthropic's
+   * `inference_geo: "us"`, billed at 1.1x on Claude 4.6 and later. A setting,
+   * not content. A request that names none may still run in the workspace's
+   * default geography; the response says which ran, and the spend is
+   * recorded from that.
+   */
+  inferenceGeo?: string | null;
 }
 
 /** Where the budget stands, as the gateway was told at the last refresh. */
@@ -115,6 +135,7 @@ export type CannotTellCause =
   | 'no-budget'
   | 'nothing-measured'
   | 'model-unpriced'
+  | 'output-unbounded'
   /** A ceiling in the `limits` policy could not be judged — see `policy`. */
   | 'limit-unjudged';
 
@@ -209,15 +230,24 @@ export interface GatewayOptions {
   waivers?: readonly WaiveEntry[];
 }
 
+/** How the call asked to be run, where that changes its price: speed, service tier and geography. */
+const speedOf = (call: GatewayCall): { speed?: string; serviceTier?: string; inferenceGeo?: string } => ({
+  ...(typeof call.speed === 'string' && call.speed !== '' ? { speed: call.speed } : {}),
+  ...(typeof call.serviceTier === 'string' && call.serviceTier !== '' ? { serviceTier: call.serviceTier } : {}),
+  ...(typeof call.inferenceGeo === 'string' && call.inferenceGeo !== '' ? { inferenceGeo: call.inferenceGeo } : {}),
+});
+
 /** What this call costs at a model's rates, or null when it cannot be priced. */
 function priceCall(
   model: ModelPricing | undefined,
   call: GatewayCall,
   on: Date,
 ): number | null {
-  if (model === undefined || call.inputTokens === null) return null;
-  const rates = effectivePricing(model, on);
-  const output = call.maxOutputTokens ?? 0;
+  if (model === undefined || call.inputTokens === null || !Number.isFinite(call.inputTokens) || call.inputTokens < 0 ||
+      call.maxOutputTokens === null || !Number.isFinite(call.maxOutputTokens) || call.maxOutputTokens < 0) return null;
+  // The call's own prompt decides a model priced by prompt length, and its speed one priced by speed.
+  const rates = effectivePricing(model, on, { inputTokens: call.inputTokens, ...speedOf(call) });
+  const output = call.maxOutputTokens;
   return (call.inputTokens / 1_000_000) * rates.inputPerMTok + (output / 1_000_000) * rates.outputPerMTok;
 }
 
@@ -236,11 +266,12 @@ function alternativesFor(
   const mine = priceCall(model, call, on);
   if (mine === null) return [];
   const out: GatewayAlternative[] = [];
-  const here = effectivePricing(model, on);
+  const size = { ...(call.inputTokens === null ? {} : { inputTokens: call.inputTokens }), ...speedOf(call) };
+  const here = effectivePricing(model, on, size);
 
   for (const candidate of catalogue.byId.values()) {
     if (candidate.id === model.id || candidate.provider !== model.provider) continue;
-    const there = effectivePricing(candidate, on);
+    const there = effectivePricing(candidate, on, size);
     if (there.inputPerMTok >= here.inputPerMTok) continue;
     if (call.inputTokens !== null && candidate.contextWindow < call.inputTokens) continue;
     const routed = priceCall(candidate, call, on);
@@ -271,9 +302,11 @@ function alternativesFor(
 function whyCannotTell(
   standing: GatewayStanding | null,
   priced: number | null,
+  call: GatewayCall,
 ): CannotTellCause | null {
   if (standing === null) return 'no-budget';
   if (standing.consumedUsd === 0 && standing.provenance !== 'measured') return 'nothing-measured';
+  if (call.maxOutputTokens === null || !Number.isFinite(call.maxOutputTokens) || call.maxOutputTokens < 0) return 'output-unbounded';
   return priced === null ? 'model-unpriced' : null;
 }
 
@@ -350,7 +383,7 @@ export function gatewayDecision(
     };
   }
 
-  const cause = whyCannotTell(standing, estimatedUsd);
+  const cause = whyCannotTell(standing, estimatedUsd, call);
   if (cause !== null) {
     /**
      * Cannot judge. The operator decided this in advance, and a substitution
@@ -427,6 +460,7 @@ export function gatewayDecision(
 
 
 function becauseCannotTell(cause: CannotTellCause): string {
+  if (cause === 'output-unbounded') return 'The request has no valid output-token bound, so its cost cannot be bounded, and this gateway is configured to fail closed.';
   return cause === 'no-budget'
     ? 'No budget is configured, so there is nothing to judge this against, and this gateway is configured to fail closed.'
     : cause === 'nothing-measured'
@@ -459,6 +493,23 @@ export const WIRE_SHAPES: Readonly<Record<string, WireShape>> = {
    * gateway reads it through the same understanding rather than a second one.
    */
   google: 'google',
+  /**
+   * Moonshot, from its own API reference rather than from recall:
+   * platform.kimi.ai/docs/api/chat.md and /docs/api/overview.md, read
+   * 2026-11-22. `usage.prompt_tokens` "is always the total number of input
+   * tokens", and `prompt_tokens_details.cached_tokens`,
+   * `prompt_tokens_details.cache_write_tokens` and the uncached remainder "are
+   * mutually exclusive and sum to `prompt_tokens`", which is OpenAI's
+   * subtraction. Output "includes both reasoning and answer tokens", so
+   * `completion_tokens` is the whole billed output. A stream asked with
+   * `stream_options.include_usage` ends with a chunk whose `choices` is empty
+   * and whose top-level `usage` has the totals, which is OpenAI's event.
+   *
+   * The one thing the response does not say is how long a write lives, and
+   * Kimi K3 bills an hour's entry at twice a five-minute one. That is
+   * `WRITE_TTL_FROM_REQUEST` below.
+   */
+  moonshot: 'openai',
 };
 
 export type WireShape = 'anthropic' | 'openai' | 'google';
@@ -466,6 +517,59 @@ export type WireShape = 'anthropic' | 'openai' | 'google';
 /** The shape to read, or null when this provider's shape is not established. */
 function shapeOf(provider: string): WireShape | null {
   return WIRE_SHAPES[provider] ?? null;
+}
+
+/**
+ * Providers whose response counts a cache write without saying how long the
+ * entry lives, so that the request has to say it.
+ *
+ * Moonshot's reference, read 2026-11-22: the request's
+ * `prompt_cache_options.ttl` is `"5m"` or `"1h"`, "(default `5m`)", and "The
+ * Chat Completions response does not echo the applied mode/ttl (unlike the
+ * Responses API); keep track of the values used at request time." The gateway
+ * has the request, so it passes that value to the readers as `cacheTtl`.
+ * `null` means the request named none and the default applies. Anything else,
+ * including a reader that was not told what the request asked, leaves the
+ * lifetime unknown, and the CLI's `priceGatewayUsage`
+ * (`packages/cli/src/gateway-spend.ts`) refuses to price an unknown lifetime
+ * rather than assume the cheaper one.
+ *
+ * A provider absent from here keeps the reading it had: OpenAI's own split by
+ * lifetime when the response carries one, its only Chat Completions entry when
+ * it does not.
+ */
+const WRITE_TTL_FROM_REQUEST: Readonly<Record<string, { omitted: string; short: string; long: string }>> = {
+  moonshot: { omitted: '5m', short: '5m', long: '1h' },
+};
+
+/** How the readers read: strictly or not, and with what the request said about its writes. */
+export interface UsageReadOptions {
+  requireComplete?: boolean;
+  /**
+   * The request's own cache-write lifetime, for a provider in
+   * `WRITE_TTL_FROM_REQUEST`. `null` when the request named none. Left out,
+   * the lifetime is unknown.
+   */
+  cacheTtl?: string | null;
+}
+
+/** A response's cache writes, with their lifetime where it can be known. */
+function writesOf(
+  provider: string,
+  details: unknown,
+  cacheTtl: string | null | undefined,
+): Partial<GatewayUsage> & { cacheWriteTokens: number } {
+  const fromRequest = WRITE_TTL_FROM_REQUEST[provider];
+  if (fromRequest === undefined) return openAiWrites(details);
+  const raw = typeof details === 'object' && details !== null
+    ? (details as Record<string, unknown>).cache_write_tokens
+    : undefined;
+  const written = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : 0;
+  if (written === 0) return { cacheWriteTokens: 0 };
+  const ttl = cacheTtl === null ? fromRequest.omitted : cacheTtl;
+  if (ttl === fromRequest.short) return { cacheWriteTokens: written, cacheWrite5mTokens: written, cacheWrite1hTokens: 0 };
+  if (ttl === fromRequest.long) return { cacheWriteTokens: written, cacheWrite5mTokens: 0, cacheWrite1hTokens: written };
+  return { cacheWriteTokens: written };
 }
 
 /**
@@ -480,6 +584,64 @@ export interface GatewayUsage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Present only when the provider reports the cache-write TTL split. */
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
+  /** Anthropic's `usage.speed`, when the response named it: fast mode bills at a multiple. */
+  speed?: string;
+  /** OpenAI's `service_tier`, the tier that actually answered: each has its own table. */
+  serviceTier?: string;
+  /** Anthropic's `usage.inference_geo`, the geography that ran: "us" bills 1.1x on Claude 4.6 and later. */
+  inferenceGeo?: string;
+  /** Anthropic's `usage.server_tool_use.web_search_requests`: each search bills $10 per 1,000 on top. */
+  webSearchRequests?: number;
+}
+
+/** The searches a usage object counts, when it counts a readable number of them. */
+const webSearchesIn = (usage: Record<string, unknown>): number | undefined => {
+  const tools = usage.server_tool_use;
+  if (typeof tools !== 'object' || tools === null) return undefined;
+  const searches = (tools as Record<string, unknown>).web_search_requests;
+  return typeof searches === 'number' && Number.isFinite(searches) && searches >= 0 ? searches : undefined;
+};
+
+/**
+ * OpenAI's cache writes, inside `prompt_tokens` like its cached reads.
+ *
+ * GPT-5.6 and later bill a write at 1.25x input for the default 30-minute
+ * entry (2.5x for the Responses API's 12-hour one) and report it in
+ * `prompt_tokens_details.cache_write_tokens`. Left inside the prompt it was
+ * priced as plain input, under the bill. A split by lifetime is read when
+ * present; without one every write is the 30-minute kind, the only one Chat
+ * Completions sells. A split that contradicts its total leaves the lifetime
+ * unknown, which the ledger reports rather than prices.
+ */
+function openAiWrites(details: unknown): Partial<GatewayUsage> & { cacheWriteTokens: number } {
+  const n = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0);
+  if (typeof details !== 'object' || details === null) return { cacheWriteTokens: 0 };
+  const d = details as Record<string, unknown>;
+  const written = n(d.cache_write_tokens);
+  if (written === 0) return { cacheWriteTokens: 0 };
+  const split = d.cache_write_tokens_details;
+  if (typeof split === 'object' && split !== null) {
+    const short = n((split as Record<string, unknown>).ttl_30m_tokens);
+    const long = n((split as Record<string, unknown>).ttl_12h_tokens);
+    return short + long === written
+      ? { cacheWriteTokens: written, cacheWrite5mTokens: short, cacheWrite1hTokens: long }
+      : { cacheWriteTokens: written };
+  }
+  return { cacheWriteTokens: written, cacheWrite5mTokens: written, cacheWrite1hTokens: 0 };
+}
+
+function cacheWriteBreakdown(usage: Record<string, unknown>): Partial<GatewayUsage> {
+  const creation = usage.cache_creation;
+  if (typeof creation !== 'object' || creation === null) return {};
+  const values = creation as Record<string, unknown>;
+  const short = values.ephemeral_5m_input_tokens;
+  const long = values.ephemeral_1h_input_tokens;
+  if (typeof short !== 'number' || typeof long !== 'number' ||
+      !Number.isFinite(short) || !Number.isFinite(long) || short < 0 || long < 0) return {};
+  return { cacheWrite5mTokens: short, cacheWrite1hTokens: long };
 }
 
 /**
@@ -518,7 +680,40 @@ export interface StreamingUsageReader {
  */
 const MAX_SSE_LINE_BYTES = 1024 * 1024;
 
-export function streamingUsageReader(provider: string): StreamingUsageReader {
+/** Strict accounting cannot turn missing or malformed token counts into zero. */
+function completeUsage(shape: WireShape, usage: Record<string, unknown>): boolean {
+  const count = (value: unknown): boolean => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  const required = shape === 'anthropic' ? ['input_tokens', 'output_tokens']
+    : shape === 'openai' ? ['prompt_tokens', 'completion_tokens']
+      : ['promptTokenCount', 'candidatesTokenCount'];
+  if (!required.every((key) => count(usage[key]))) return false;
+  const optional = shape === 'anthropic' ? ['cache_read_input_tokens', 'cache_creation_input_tokens']
+    : shape === 'google' ? ['cachedContentTokenCount', 'thoughtsTokenCount', 'toolUsePromptTokenCount'] : [];
+  if (optional.some((key) => usage[key] !== undefined && !count(usage[key]))) return false;
+  if (shape === 'anthropic' && usage.cache_creation !== undefined) {
+    const breakdown = cacheWriteBreakdown(usage);
+    if (breakdown.cacheWrite5mTokens === undefined || breakdown.cacheWrite1hTokens === undefined ||
+        breakdown.cacheWrite5mTokens + breakdown.cacheWrite1hTokens !== (usage.cache_creation_input_tokens ?? 0)) return false;
+  }
+  if (shape === 'openai' && usage.prompt_tokens_details !== undefined) {
+    const details = usage.prompt_tokens_details;
+    if (typeof details !== 'object' || details === null || Array.isArray(details)) return false;
+    const cached = (details as Record<string, unknown>).cached_tokens;
+    if (cached !== undefined && (!count(cached) || (cached as number) > (usage.prompt_tokens as number))) return false;
+    const written = (details as Record<string, unknown>).cache_write_tokens;
+    if (written !== undefined &&
+        (!count(written) || (written as number) + ((cached as number | undefined) ?? 0) > (usage.prompt_tokens as number))) return false;
+  }
+  if (shape === 'google') {
+    if ((usage.cachedContentTokenCount as number | undefined ?? 0) > (usage.promptTokenCount as number)) return false;
+  }
+  return true;
+}
+
+export function streamingUsageReader(
+  provider: string,
+  options: UsageReadOptions = {},
+): StreamingUsageReader {
   /**
    * `google` is deliberately not among the shapes this reads.
    *
@@ -533,6 +728,10 @@ export function streamingUsageReader(provider: string): StreamingUsageReader {
   let pending = '';
   let seen = false;
   let overlong = false;
+  let invalid = false;
+  let completeStart = false;
+  let completeDelta = false;
+  let stopped = false;
   const usage: GatewayUsage = {
     inputTokens: 0,
     outputTokens: 0,
@@ -554,36 +753,61 @@ export function streamingUsageReader(provider: string): StreamingUsageReader {
     const doc = parsed as Record<string, unknown>;
 
     if (shape === 'anthropic') {
+      if (doc.type === 'message_stop') stopped = true;
       const message = doc.message;
       if (typeof message === 'object' && message !== null) {
         const u = (message as Record<string, unknown>).usage;
         if (typeof u === 'object' && u !== null) {
           const start = u as Record<string, unknown>;
+          if (options.requireComplete) {
+            completeStart = completeUsage('anthropic', start);
+            if (!completeStart) invalid = true;
+          }
           usage.inputTokens = num(start.input_tokens);
           usage.cacheReadTokens = num(start.cache_read_input_tokens);
           usage.cacheWriteTokens = num(start.cache_creation_input_tokens);
+          Object.assign(usage, cacheWriteBreakdown(start));
           // `message_start` also carries an output count, which is the tokens
           // emitted so far and therefore near zero. Taken anyway so a stream
           // that ends before any delta still reports what it reported.
           usage.outputTokens = num(start.output_tokens);
+          if (typeof start.speed === 'string' && start.speed !== '') usage.speed = start.speed;
+          if (typeof start.inference_geo === 'string' && start.inference_geo !== '') usage.inferenceGeo = start.inference_geo;
+          const searches = webSearchesIn(start);
+          if (searches !== undefined) usage.webSearchRequests = searches;
           seen = true;
         }
       }
       const delta = doc.usage;
       if (typeof delta === 'object' && delta !== null) {
         const d = delta as Record<string, unknown>;
+        if (options.requireComplete) {
+          const complete = completeUsage('anthropic', {
+            input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, ...d,
+          });
+          if (!complete || typeof d.output_tokens !== 'number') invalid = true;
+          if (doc.type === 'message_delta' && complete && typeof d.output_tokens === 'number') completeDelta = true;
+        }
         // Cumulative, so the last one wins rather than accumulating.
         if (typeof d.output_tokens === 'number') usage.outputTokens = num(d.output_tokens);
         if (typeof d.input_tokens === 'number') usage.inputTokens = num(d.input_tokens);
+        if (typeof d.speed === 'string' && d.speed !== '') usage.speed = d.speed;
+        if (typeof d.inference_geo === 'string' && d.inference_geo !== '') usage.inferenceGeo = d.inference_geo;
+        // Cumulative like the output count: the last delta's searches are the call's.
+        const searches = webSearchesIn(d);
+        if (searches !== undefined) usage.webSearchRequests = searches;
         seen = true;
       }
       return;
     }
 
     if (shape === 'openai') {
+      // Every chunk names the tier that answered; the last one before usage is as good as any.
+      if (typeof doc.service_tier === 'string' && doc.service_tier !== '') usage.serviceTier = doc.service_tier;
       const u = doc.usage;
       if (typeof u !== 'object' || u === null) return;
       const o = u as Record<string, unknown>;
+      if (options.requireComplete && !completeUsage('openai', o)) { invalid = true; return; }
       if (typeof o.prompt_tokens !== 'number' && typeof o.completion_tokens !== 'number') return;
       const details = o.prompt_tokens_details;
       const cached =
@@ -593,8 +817,10 @@ export function streamingUsageReader(provider: string): StreamingUsageReader {
       // `prompt_tokens` includes the cached ones, and pricing them twice would
       // report a bill above the invoice — the same subtraction the log reader
       // makes, for the same reason.
-      usage.inputTokens = Math.max(0, num(o.prompt_tokens) - cached);
+      const writes = writesOf(provider, details, options.cacheTtl);
+      usage.inputTokens = Math.max(0, num(o.prompt_tokens) - cached - writes.cacheWriteTokens);
       usage.cacheReadTokens = cached;
+      Object.assign(usage, writes);
       usage.outputTokens = num(o.completion_tokens);
       seen = true;
     }
@@ -619,6 +845,8 @@ export function streamingUsageReader(provider: string): StreamingUsageReader {
       }
     },
     done(): GatewayUsage | null {
+      if (options.requireComplete && (invalid || overlong ||
+          (shape === 'anthropic' && (!completeStart || !completeDelta || !stopped)))) return null;
       if (overlong && !seen) return null;
       return seen ? usage : null;
     },
@@ -638,7 +866,8 @@ export function streamingUsageReader(provider: string): StreamingUsageReader {
 export function usageFromResponse(
   provider: string,
   body: unknown,
-): { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } | null {
+  options: UsageReadOptions = {},
+): GatewayUsage | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
   const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 
@@ -658,6 +887,7 @@ export function usageFromResponse(
     : (body as { usage?: unknown }).usage;
   if (typeof carrier !== 'object' || carrier === null || Array.isArray(carrier)) return null;
   const u = carrier as Record<string, unknown>;
+  if (options.requireComplete && !completeUsage(shape, u)) return null;
 
   if (shape === 'anthropic') {
     if (typeof u.input_tokens !== 'number' && typeof u.output_tokens !== 'number') return null;
@@ -666,6 +896,10 @@ export function usageFromResponse(
       outputTokens: num(u.output_tokens),
       cacheReadTokens: num(u.cache_read_input_tokens),
       cacheWriteTokens: num(u.cache_creation_input_tokens),
+      ...cacheWriteBreakdown(u),
+      ...(typeof u.speed === 'string' && u.speed !== '' ? { speed: u.speed } : {}),
+      ...(typeof u.inference_geo === 'string' && u.inference_geo !== '' ? { inferenceGeo: u.inference_geo } : {}),
+      ...(webSearchesIn(u) === undefined ? {} : { webSearchRequests: webSearchesIn(u) }),
     };
   }
   if (shape === 'openai') {
@@ -675,15 +909,24 @@ export function usageFromResponse(
       typeof details === 'object' && details !== null
         ? num((details as Record<string, unknown>).cached_tokens)
         : 0;
+    const writes = writesOf(provider, details, options.cacheTtl);
     return {
       // `prompt_tokens` includes the cached ones, so they are subtracted
       // before the fresh input is reported — counting them twice would put
       // the period's total above the invoice, and in the flattering
       // direction. Same correction the connector has made since 1.41.
-      inputTokens: Math.max(0, num(u.prompt_tokens) - cached),
+      inputTokens: Math.max(0, num(u.prompt_tokens) - cached - writes.cacheWriteTokens),
       outputTokens: num(u.completion_tokens),
       cacheReadTokens: cached,
-      cacheWriteTokens: 0,
+      // GPT-5.6 and later bill writes above input, and Kimi K3 by lifetime;
+      // taken out of the prompt the same way.
+      ...writes,
+      // The tier that answered, which is not always the one asked for: a Fast
+      // request downgraded under load says "default" and is billed as such.
+      ...(typeof (body as { service_tier?: unknown }).service_tier === 'string'
+        && (body as { service_tier: string }).service_tier !== ''
+        ? { serviceTier: (body as { service_tier: string }).service_tier }
+        : {}),
     };
   }
   if (shape === 'google') {
@@ -697,8 +940,12 @@ export function usageFromResponse(
       // part is subtracted rather than added. `usage.ts` has made this exact
       // correction for imported Gemini logs since the importer landed; the
       // gateway is not allowed to make it differently.
-      inputTokens: Math.max(0, num(u.promptTokenCount) - cached),
-      outputTokens: num(u.candidatesTokenCount),
+      // Tool results fed back to the model are input outside
+      // `promptTokenCount`, and a thinking model's reasoning is output
+      // outside `candidatesTokenCount`: both billed, both read here the way
+      // `usage.ts` reads them, so live spend and the imported log agree.
+      inputTokens: Math.max(0, num(u.promptTokenCount) - cached) + num(u.toolUsePromptTokenCount),
+      outputTokens: num(u.candidatesTokenCount) + num(u.thoughtsTokenCount),
       cacheReadTokens: cached,
       // Gemini's implicit cache reports no write count. Zero here is a fact
       // about the response, not a stand-in for one that failed to arrive.

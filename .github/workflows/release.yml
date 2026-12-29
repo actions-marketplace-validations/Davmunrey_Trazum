@@ -11,6 +11,15 @@ name: Release
 # tags the merge commit, and creates the GitHub release, with no further human
 # step. A pushed tag still works and is the manual override; every other push
 # to main is skipped by the decide job in seconds.
+#
+# Two channels. A release (`X.Y.Z`) publishes to npm's `latest`, which every
+# `npm install` resolves. A next prerelease (`X.Y.Z-next.N`) is committed on a
+# branch, tagged `vX.Y.Z-next.N`, and publishes to `next` only: the same gate,
+# the same `verify`, every upload with `--tag next`, and none of what a
+# release on `latest` adds (no GitHub release, no files, no MCP listing).
+# `scripts/npm-channel.mjs` decides which, once, in `decide`; a prerelease on
+# main and a tag that does not name the manifests' version are refused there.
+# `npm-channel.test.js` holds every place below that reads the answer.
 on:
   push:
     tags: ['v*.*.*']
@@ -45,14 +54,23 @@ jobs:
       contents: read
     outputs:
       publish: ${{ steps.versions.outputs.publish }}
+      channel: ${{ steps.channel.outputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: 26
+
+      # Which dist-tag this run publishes to, latest or next, on every run: the
+      # uploads take it as `--tag`, so a run with no answer must not reach
+      # them. It refuses a prerelease on main and a tag that does not name
+      # the manifests' version, which fails this job and so the release.
+      - name: Which npm channel?
+        id: channel
+        run: node scripts/npm-channel.mjs
 
       # The same preflight the release job runs before uploading, used here as
       # the routing decision. Dependency-free, so no install is needed. On a
@@ -67,8 +85,9 @@ jobs:
     name: Publish to npm
     needs: decide
     # Tags and dry runs always proceed; a push to main proceeds only when the
-    # manifests name a version the registry does not have.
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.decide.outputs.publish == 'true'
+    # manifests name a version the registry does not have. And only on one of
+    # the two channels: an empty answer would be an upload with an empty --tag.
+    if: (needs.decide.outputs.channel == 'latest' || needs.decide.outputs.channel == 'next') && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || needs.decide.outputs.publish == 'true')
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -106,9 +125,9 @@ jobs:
           # published nothing — the right red, and the wrong depth.
           fetch-depth: 0
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           registry-url: https://registry.npmjs.org
 
@@ -132,6 +151,27 @@ jobs:
       # authority. See scripts/npm-publish-preflight.mjs.
       - name: Can this workflow authenticate to npm?
         run: node scripts/npm-publish-preflight.mjs auth
+
+      # The step above asks about the credential this workflow would prefer. It
+      # answered "refused" at 1.86.0 and answers it still, and the uploads go
+      # through on the token below. Nothing asked about the token, and it has
+      # an expiry: 2.7.10's release pull request merged, this job ran five
+      # minutes of checks, and the first upload answered `E404 Not Found - PUT`
+      # with `main` already naming a version npm did not have.
+      #
+      # So npm is asked `whoami` with it here, before `verify`, and on
+      # `workflow_dispatch` too: a dry run from a release pull request's branch
+      # says whether the token is alive before it is merged. It reports and
+      # does not fail: a trusted publisher npm accepted would need no token,
+      # and an accepted token can still be refused the upload (EOTP, the same
+      # afternoon). The script's header has both measurements. The token
+      # reaches this one script, which has no dependency and sends it to npm's
+      # registry or nowhere.
+      - name: Is the stored npm token still alive?
+        id: token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/npm-publish-preflight.mjs token
 
       # The tag says what is being released. The manifests say what would
       # actually be published. A tag reading v1.2.0 against manifests reading
@@ -167,6 +207,22 @@ jobs:
           npm pack --dry-run -w @trazum/mcp
           npm pack --dry-run -w @trazum/tokenizer-openai
 
+      - name: Stress the packed release in an isolated installation
+        run: npm run verify:packages
+
+      # The software bill of materials attached to the GitHub release (OWASP
+      # ASVS 14.2.5): every workspace and every third-party package any of them
+      # needs at run time, read from the lockfile, as CycloneDX. Made here, on
+      # every run including the dry run and before anything is uploaded, so a
+      # bill that fails its own check stops the release while nothing is
+      # published. `test/sbom.test.mjs` makes and checks the same document on
+      # every pull request.
+      - name: Bill of materials
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          node scripts/sbom.mjs "/tmp/sbom/trazum-v$version.cdx.json"
+
       # The packages publish in dependency order, so a half-finished release is
       # the expensive shape: core uploads, the CLI fails, and core's number is
       # spent — npm never reuses a version, so the whole set has to move to the
@@ -200,6 +256,9 @@ jobs:
           # with the job's OIDC identity, which is independent of how the
           # upload authenticates. Evidence in docs/releasing.md, step 3.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # latest or next, from decide. Without --tag, npm moves latest to
+          # whatever it uploads, a prerelease included.
+          NPM_DIST_TAG: ${{ needs.decide.outputs.channel }}
         # Published from the package directory, not `-w @trazum/core` from the
         # root. With `-w`, npm builds the tarball with the README inside it (pack
         # --dry-run confirms it) but leaves the `readme` field of the version
@@ -209,7 +268,7 @@ jobs:
         # metadata. Provenance is unaffected: it is signed from the job's OIDC
         # identity and the Actions environment, not the cwd.
         working-directory: packages/core
-        run: npm publish --provenance --access public
+        run: npm publish --provenance --access public --tag "$NPM_DIST_TAG"
 
       # Second, and only if the first succeeded. @trazum/cli depends on
       # @trazum/core at an exact version, so publishing the CLI first would leave
@@ -219,10 +278,11 @@ jobs:
         env:
           # Same fallback as core's step, documented there.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_DIST_TAG: ${{ needs.decide.outputs.channel }}
         # From the package directory, so the README reaches the metadata — see
         # the note on core's step.
         working-directory: packages/cli
-        run: npm publish --provenance --access public
+        run: npm publish --provenance --access public --tag "$NPM_DIST_TAG"
 
       # Third, for the same reason the CLI is second: @trazum/mcp pins
       # @trazum/core at an exact version too, so publishing it before core exists
@@ -232,10 +292,11 @@ jobs:
         env:
           # Same fallback as core's step, documented there.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_DIST_TAG: ${{ needs.decide.outputs.channel }}
         # From the package directory, so the README reaches the metadata — see
         # the note on core's step.
         working-directory: packages/mcp
-        run: npm publish --provenance --access public
+        run: npm publish --provenance --access public --tag "$NPM_DIST_TAG"
 
       # Last, and the only one here that does not depend on @trazum/core at all:
       # it wraps a third-party tokenizer and is imported by nothing in this
@@ -252,10 +313,11 @@ jobs:
         env:
           # Same fallback as core's step, documented there.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_DIST_TAG: ${{ needs.decide.outputs.channel }}
         # From the package directory, so the README reaches the metadata — see
         # the note on core's step.
         working-directory: packages/tokenizer-openai
-        run: npm publish --provenance --access public
+        run: npm publish --provenance --access public --tag "$NPM_DIST_TAG"
 
       # A release is not the moment `npm publish` returns. It is the moment a
       # stranger typing `npm install` gets what RELEASES.md says they will, and
@@ -267,6 +329,9 @@ jobs:
       # package it cannot fetch.
       - name: npm actually serves every package
         if: github.event_name == 'push' && steps.versions.outputs.publish == 'true'
+        env:
+          # On next it waits for the next tag, and fails at once if latest moved.
+          NPM_DIST_TAG: ${{ needs.decide.outputs.channel }}
         run: node scripts/npm-serves.mjs
 
       # npm reports a write you are not authorised for as `404 Not Found`, which
@@ -278,17 +343,26 @@ jobs:
       # `failure()` rather than a specific step id: any publish failing here is
       # worth this note, and naming one step would go quiet the moment the
       # failure moved to the next package.
+      #
+      # This note used to end "if the release environment carries the npm
+      # token secret, auth came from it and this failure is something else".
+      # 2.7.10 failed with the secret set and the token no longer accepted,
+      # so the note sent its reader away from the cause. Two credentials can
+      # authenticate an upload, and the script asks npm about both again here,
+      # the token last: a failed job ends on the line that most often explains
+      # it. Hence the token in this step's environment.
       - name: What that failure probably means
         if: failure()
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          echo "::error::A publish step failed. If the log says 'E404 Not Found - PUT', that is"
-          echo "::error::an authentication failure, not a missing package — npm reports them the same way."
-          echo "::error::Check the trusted publisher on each package: npm settings -> Publishing access"
-          echo "::error::-> Trusted publisher, with Environment set to 'release'. It is the field people"
-          echo "::error::leave blank, and this workflow declares 'environment: release', so a blank one"
-          echo "::error::is a claims mismatch. Full procedure in docs/releasing.md."
-          echo "::error::If the release environment carries the npm token secret, auth came from it"
-          echo "::error::and this failure is something else - read the npm error above, not this note."
+          echo "::error::A step failed. If the log says 'E404 Not Found - PUT', that is an"
+          echo "::error::authentication failure, not a missing package: npm reports them the same way."
+          echo "::error::Two credentials can authenticate an upload. The trusted publisher: npm settings"
+          echo "::error::-> Publishing access -> Trusted publisher on each package, with Environment set"
+          echo "::error::to 'release', the field people leave blank. And the npm token stored on the"
+          echo "::error::release environment, which is the one that has uploaded every release so far"
+          echo "::error::and which expires. The lines below say how npm answers each of them now."
           echo "::error::Nothing is half-published: the preflight checks all versions before the first upload."
           node scripts/npm-publish-preflight.mjs claims
 
@@ -301,42 +375,277 @@ jobs:
       # release whose notes were never written fails here rather than shipping
       # with a blank page. `publish.test.js` refuses the same thing earlier, at
       # the point of commit; this is the backstop for a tag pushed by hand.
+      # A release on latest only: a next has no notes in RELEASES.md, and a
+      # GitHub release would be marked the newest one.
       - name: Publish the GitHub release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && needs.decide.outputs.channel == 'latest'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           node scripts/release-notes.mjs "${GITHUB_REF_NAME#v}" > /tmp/release-notes.md
           gh release create "$GITHUB_REF_NAME" \
+            "/tmp/sbom/trazum-$GITHUB_REF_NAME.cdx.json" \
             --title "$GITHUB_REF_NAME" \
             --notes-file /tmp/release-notes.md \
             --verify-tag
 
       # The same release when the trigger was the merge rather than a tag.
-      # `gh release create --target` creates the tag itself, pointing at the
-      # merged commit — and a tag created with GITHUB_TOKEN does not retrigger
-      # this workflow, so there is no second run racing this one.
+      #
+      # The tag goes over git first and the release is then created on it.
+      # **What can refuse the tag, and why a person then pushes it.** GitHub
+      # will not let a token without the `workflows` permission create a ref
+      # whose workflow files differ from main's, and GITHUB_TOKEN can never
+      # hold that permission. So if a pull request that touches
+      # `.github/workflows/` merges while this run is publishing, the tag is
+      # refused: 2.7.2 published all four packages and lost its tag and release
+      # that way, to a one-line comment change in ci.yml. Through the releases
+      # API (`gh release create --target`, the old form of this step) the same
+      # refusal read as a bare HTTP 403; over git it names the file, and the
+      # step below says what to run. The packages are already on npm by then,
+      # so the fix is a tag pushed by a person, never a re-run: the tag-triggered
+      # run skips the uploads and creates the release.
+      #
+      # Don't merge a pull request that touches `.github/workflows/` while a
+      # Release run is in progress, and none of this happens.
+      #
+      # The token reaches git for this one push and nothing else: the checkout
+      # keeps no credential, so it is passed as a header on the command line,
+      # where Actions masks it. A tag pushed with GITHUB_TOKEN does not
+      # retrigger this workflow, and a tag that already exists (a re-run) is
+      # left as it is.
       - name: Publish the GitHub release and the tag (from main)
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.versions.outputs.publish == 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.versions.outputs.publish == 'true' && needs.decide.outputs.channel == 'latest'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
           node scripts/release-notes.mjs "$version" > /tmp/release-notes.md
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if ! git -c "http.https://github.com/.extraheader=$auth" ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            if ! git -c "http.https://github.com/.extraheader=$auth" push origin "$GITHUB_SHA:refs/tags/v$version"; then
+              echo "::error::v$version is on npm and GitHub refused this token its tag, most likely because a pull request changing .github/workflows/ merged while this run was publishing. Push the tag yourself and the tag-triggered run creates the release: git tag v$version $GITHUB_SHA && git push origin v$version"
+              exit 1
+            fi
+          fi
           gh release create "v$version" \
-            --target "$GITHUB_SHA" \
+            "/tmp/sbom/trazum-v$version.cdx.json" \
+            --verify-tag \
             --title "v$version" \
             --notes-file /tmp/release-notes.md
 
       # Checked on manual runs, so a missing notes section is caught by the
       # dry run rather than discovered while releasing.
+      #
+      # It ends on what npm said about the stored token, because a dry run from
+      # a release branch is how that is known before the merge and the end of
+      # the log is what the API returns: the verdict is printed forty thousand
+      # lines earlier, above `verify`. One of four words the preflight wrote
+      # (accepted, refused, absent, unknown), passed through the environment
+      # and never spliced into the script.
       - name: Dry run finished
         if: github.event_name == 'workflow_dispatch'
+        env:
+          TOKEN_VERDICT: ${{ steps.token.outputs.token }}
+          CHANNEL: ${{ needs.decide.outputs.channel }}
         run: |
-          node scripts/release-notes.mjs "$(node -p "require('./package.json').version")" > /dev/null
-          echo "Dry run — nothing published. Release notes present."
+          if [ "$CHANNEL" = "latest" ]; then node scripts/release-notes.mjs "$(node -p "require('./package.json').version")" > /dev/null; fi
+          echo "Dry run: nothing published. Release notes present, or not needed on next. A tag would publish to: $CHANNEL."
+          echo "The npm token stored for uploads: ${TOKEN_VERDICT:-not checked}. See the step that asked, or the job summary, for what that means."
+
+  # The files a person downloads from the release page instead of from a
+  # package manager: the editor extension as a `.vsix` (Install from VSIX, in VS
+  # Code and Cursor), the MCP server as a `.mcpb` bundle (Claude Desktop), and
+  # the SHA-256 of each, with the bill of materials, in `SHA256SUMS`. Nothing
+  # here is published to a marketplace and no token for one is added.
+  #
+  # **A separate job after `release`, on purpose.** `release` is where npm
+  # serves every package (`npm actually serves every package`) and where the
+  # GitHub release is created, so by the time this job starts the packages
+  # exist and the page it attaches to exists; the order of the publish steps is
+  # not touched. The job also runs two packagers fetched by `npx` at an exact
+  # version (see `scripts/release-assets.mjs`), which are third-party code, and
+  # it keeps them out of the job that holds `NPM_TOKEN` and `id-token: write`
+  # for the same reason the MCP registry listing below is its own job. What it
+  # holds is `contents: write`, to attach files to a release, and the token
+  # reaches one step: the one that downloads the bill, sums and uploads. The
+  # steps that run the packagers have no token in their environment.
+  #
+  # This job does not attest the files; the `attest` job below does, so that the
+  # OIDC token that signs never shares a job with the packagers. `SHA256SUMS`
+  # says the files are the ones this job made, to anybody who trusts the
+  # release page; the attestation says which workflow, run and commit made them.
+  #
+  # A manual run builds the files, prints their sums and attaches nothing, so
+  # a broken packager is found by a dry run rather than during a release.
+  assets:
+    name: Attach the downloadable files to the release
+    needs: [decide, release]
+    # A release on latest: a next has no GitHub release to attach to.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.decide.outputs.channel == 'latest'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # The three workspaces the files are made from, built from this commit:
+      # the one `release` published. The extension and the bundle carry
+      # `@trazum/core`'s built files, which the lockfile names, and the
+      # pricing dataset is checked against the catalogue core was built from.
+      - name: Build the workspaces
+        run: |
+          npm run build -w @trazum/core
+          npm run build -w @trazum/mcp
+          npm run build -w trazum-vscode
+
+      # The pricing dataset is the file the site serves for this version,
+      # copied once it is byte for byte what the catalogue builds; a document
+      # that is not the catalogue stops the job here, before any upload.
+      - name: Make the .vsix, the .mcpb and the pricing dataset
+        run: node scripts/release-assets.mjs build --out /tmp/assets
+
+      - name: Checksums, from a manual run
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          node scripts/release-assets.mjs sums /tmp/assets
+          cat /tmp/assets/SHA256SUMS
+          echo "Dry run: nothing attached."
+
+      # The one step that holds the token. The bill of materials is already on
+      # the release and is downloaded so that `SHA256SUMS` covers it too; the
+      # four files named are uploaded, and `--clobber` lets a re-run of this
+      # job replace what an earlier attempt left.
+      - name: Attach them with their checksums
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          gh release download "v$version" --pattern "trazum-v$version.cdx.json" --dir /tmp/assets
+          node scripts/release-assets.mjs sums /tmp/assets
+          cat /tmp/assets/SHA256SUMS
+          gh release upload "v$version" \
+            "/tmp/assets/trazum-vscode-$version.vsix" \
+            "/tmp/assets/trazum-mcp-$version.mcpb" \
+            "/tmp/assets/trazum-pricing-$version.json" \
+            /tmp/assets/SHA256SUMS \
+            --clobber
+
+  # Who made the files on the release page, and from which commit (#875). The
+  # npm packages carry npm's provenance; the files a person downloads from the
+  # release page carried nothing but `SHA256SUMS`, which says what the bytes
+  # are and not who built them.
+  #
+  # This job signs one build-provenance attestation over every file the
+  # release carries (the extension, the bundle, the dataset, the bill of
+  # materials and `SHA256SUMS`), with GitHub's `actions/attest` and this run's
+  # OIDC identity, and attaches the Sigstore bundle to the release as
+  # `trazum-v<version>.sigstore.json`, and the same bundle on one line as
+  # `trazum-v<version>.intoto.jsonl`, the name a SLSA provenance file goes by
+  # (#908). `gh attestation verify` checks a file
+  # against it, or against GitHub's attestations API, which holds the same
+  # attestation (RELEASES.md, "Checking them").
+  #
+  # **Its own job, on purpose.** `id-token: write` is the permission that
+  # signs, and the `assets` job runs two packagers fetched by `npx`; in the same
+  # job they would hold the means to sign anything. Here nothing runs but
+  # `gh`, `sha256sum` and GitHub's own action. The files are read back from the
+  # release, checked against its `SHA256SUMS` with no file missing, attested,
+  # and the bundle is verified against every file before it is attached.
+  #
+  # After `assets`, so the order of the publishes is untouched: npm first,
+  # then the release page, then its files, then this. A manual run builds no
+  # release and attests nothing.
+  attest:
+    name: Attest the files on the release
+    needs: [decide, assets]
+    if: github.event_name == 'push' && needs.decide.outputs.channel == 'latest'
+    runs-on: ubuntu-latest
+    permissions:
+      # To read the files back and attach the bundle.
+      contents: write
+      # The OIDC token Sigstore exchanges for the certificate that signs.
+      id-token: write
+      # To store the attestation where `gh attestation verify` finds it.
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Read the files back from the release and check their sums
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p /tmp/release
+          # The sums name the files relative to their directory, so the check
+          # runs there. Outside the checkout `gh` cannot tell which repository
+          # it is in, so every `gh` call here names it (#895).
+          cd /tmp/release
+          for name in "trazum-vscode-$version.vsix" "trazum-mcp-$version.mcpb" "trazum-pricing-$version.json" "trazum-v$version.cdx.json" SHA256SUMS; do
+            gh release download "v$version" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir /tmp/release --clobber
+          done
+          sha256sum --check --strict SHA256SUMS
+
+      - name: Attest them
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            /tmp/release/trazum-vscode-${{ steps.files.outputs.version }}.vsix
+            /tmp/release/trazum-mcp-${{ steps.files.outputs.version }}.mcpb
+            /tmp/release/trazum-pricing-${{ steps.files.outputs.version }}.json
+            /tmp/release/trazum-v${{ steps.files.outputs.version }}.cdx.json
+            /tmp/release/SHA256SUMS
+
+      # The bundle is checked the way RELEASES.md tells a person to check it,
+      # against every file, before it is attached: a bundle that verifies
+      # nothing is never put on the release page.
+      #
+      # It goes up twice, under two names, with nothing new signed. The
+      # attestation is SLSA provenance (an in-toto Statement v1 with predicate
+      # https://slsa.dev/provenance/v1), and `*.intoto.jsonl`, one bundle a
+      # line, is where slsa-verifier and Scorecard's Signed-Releases look for
+      # one: a `.sigstore.json` scores 8 there, a provenance file 10 (#908).
+      # `jq -c` only drops the whitespace, so both files hold the same bytes
+      # of signature, and each is verified against every file.
+      - name: Verify the bundle against every file, then attach it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.files.outputs.version }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp "$BUNDLE" "/tmp/release/trazum-v$VERSION.sigstore.json"
+          jq -c . "$BUNDLE" > "/tmp/release/trazum-v$VERSION.intoto.jsonl"
+          test "$(wc -l < "/tmp/release/trazum-v$VERSION.intoto.jsonl")" -eq 1
+          for bundle in "trazum-v$VERSION.sigstore.json" "trazum-v$VERSION.intoto.jsonl"; do
+            for name in "trazum-vscode-$VERSION.vsix" "trazum-mcp-$VERSION.mcpb" "trazum-pricing-$VERSION.json" "trazum-v$VERSION.cdx.json" SHA256SUMS; do
+              gh attestation verify "/tmp/release/$name" \
+                --bundle "/tmp/release/$bundle" \
+                --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+            done
+          done
+          gh release upload "v$VERSION" "/tmp/release/trazum-v$VERSION.sigstore.json" "/tmp/release/trazum-v$VERSION.intoto.jsonl" --repo "$GITHUB_REPOSITORY" --clobber
 
   # The listing on the official MCP registry, which is a separate publish to a
   # separate service and was a manual step until it failed twice in a row.
@@ -353,15 +662,16 @@ jobs:
   # nothing lists nothing.
   mcp-registry:
     name: List on the MCP registry
-    needs: [decide, release]
-    if: github.event_name == 'push' && needs.decide.outputs.publish == 'true'
+    needs: [decide, release, assets]
+    # Never for a next: the registry would list the prerelease as the server's newest version.
+    if: github.event_name == 'push' && needs.decide.outputs.publish == 'true' && needs.decide.outputs.channel == 'latest'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       # The whole reason this can work without a stored credential. The registry
       # exchanges this job's OIDC token for a short-lived registry token, and
       # grants it the namespace matching the token's `repository_owner` claim —
-      # `io.github.Davmunrey/*` for this repository. Nothing to rotate, nothing
+      # `io.github.TrazumAPP/*` for this repository. Nothing to rotate, nothing
       # to leak, and a fork cannot mint it.
       id-token: write
     env:
@@ -381,9 +691,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: 26
 
       # The race this job exists to avoid. The registry verifies a listing by
       # reading `mcpName` off the package on npm, and npm serves a new version
@@ -403,6 +713,28 @@ jobs:
 
       - name: Authenticate to the MCP registry
         run: ./mcp-publisher login github-oidc
+
+      # The bundle the `assets` job attached, listed with its own digest. The
+      # committed `server.json` names the npm package only, because the digest
+      # of a file built after the release pull request merged cannot be in it;
+      # this adds the entry to the copy the publisher sends. It downloads the
+      # bundle and `SHA256SUMS` from the release and refuses, writing nothing,
+      # when the two disagree, so the listing never carries a digest the file
+      # does not have. See `scripts/mcpb-registry-entry.mjs`. This job needs
+      # `assets`, so a failed attachment holds the listing back until the job
+      # is re-run, and the version is never listed without its bundle.
+      - name: List the bundle the release carries
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./packages/mcp/server.json').version")"
+          base="https://github.com/TrazumAPP/Trazum/releases/download/v$version"
+          mkdir -p /tmp/bundle
+          curl -fsSL "$base/trazum-mcp-$version.mcpb" -o "/tmp/bundle/trazum-mcp-$version.mcpb"
+          curl -fsSL "$base/SHA256SUMS" -o /tmp/bundle/SHA256SUMS
+          node scripts/mcpb-registry-entry.mjs \
+            --file "/tmp/bundle/trazum-mcp-$version.mcpb" \
+            --sums /tmp/bundle/SHA256SUMS \
+            --server packages/mcp/server.json
 
       - name: Publish the listing
         working-directory: packages/mcp
@@ -430,6 +762,11 @@ jobs:
       # `mcp-registry-preflight.mjs` already learned this about npm and polls
       # until the answer arrives. The same lesson had not been applied one step
       # further down.
+      #
+      # **And it read one page.** The search answers 30 entries at a time and
+      # names the next page in `metadata.nextCursor`. 3.0.0 was the thirtieth
+      # version, so it was found; 3.0.1, the thirty-first, published correctly
+      # and the check failed a minute later, reading only the first page.
       - name: The registry serves what we just sent
         run: |
           set -euo pipefail
@@ -437,20 +774,30 @@ jobs:
           want="$(node -p "require('./packages/mcp/server.json').version")"
 
           for attempt in $(seq 1 12); do
-            listed="$(curl -fsSL "https://registry.modelcontextprotocol.io/v0.1/servers?search=$name" \
-              | node -e "
-                let raw = '';
-                process.stdin.on('data', (chunk) => { raw += chunk; });
-                process.stdin.on('end', () => {
-                  const [name, want] = process.argv.slice(1);
-                  const versions = (JSON.parse(raw).servers ?? [])
-                    .map((entry) => entry.server)
-                    .filter((server) => server?.name === name)
-                    .map((server) => server.version);
+            listed="$(node -e "
+                const [name, want] = process.argv.slice(1);
+                const versions = [];
+                let cursor;
+                (async () => {
+                  // Every page: the registry answers 30 entries at a time and
+                  // names the next page in metadata.nextCursor, so the version
+                  // just sent can sit past the first page.
+                  do {
+                    const url = new URL('https://registry.modelcontextprotocol.io/v0.1/servers');
+                    url.searchParams.set('search', name);
+                    if (cursor) url.searchParams.set('cursor', cursor);
+                    const response = await fetch(url);
+                    if (!response.ok) throw new Error('HTTP ' + response.status);
+                    const page = await response.json();
+                    for (const entry of page.servers ?? []) {
+                      if (entry.server?.name === name) versions.push(entry.server.version);
+                    }
+                    cursor = page.metadata?.nextCursor;
+                  } while (cursor);
                   // Every version the registry holds, so the answer cannot
                   // depend on which one the search happens to return first.
                   console.log(versions.includes(want) ? 'yes' : versions.join(',') || 'none');
-                });
+                })().catch(() => console.log('unreachable'));
               " "$name" "$want")" || listed='unreachable'
 
             if [ "$listed" = "yes" ]; then

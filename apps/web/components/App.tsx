@@ -2,12 +2,17 @@
 
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowUpRight,
   BookMarked,
   BookOpen,
   Compass,
+  ClipboardCheck,
   GitCompare,
   Menu,
+  Sun,
+  Moon,
+  Monitor,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
@@ -18,24 +23,13 @@ import {
   X,
 } from 'lucide-react';
 
-/**
- * The GitHub mark, inlined. lucide dropped brand icons in the major this app
- * ships, and a folder-with-a-branch metaphor under a link labelled "GitHub"
- * asks the reader to translate; the mark they already know does not. Same
- * `currentColor` contract as every lucide glyph, so the row's states apply.
- */
-function GitHubMark({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor" className={className}>
-      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
-    </svg>
-  );
-}
-
 import type { Locale } from '@trazum/core';
 
+import { BrandMark } from './BrandMark';
+import { GitHubButton } from './site/GitHub';
 import { Account, type SessionResponse } from './Account';
 import { Bill } from './Bill';
+import { Tasks } from './Tasks';
 import { Library } from './Library';
 import { Comparer } from './Comparer';
 import { Optimizer } from './Optimizer';
@@ -49,6 +43,8 @@ import { LOCALES, LOCALE_STORAGE_KEY, getWebMessages } from '../lib/i18n';
 import { TOUR_SEEN_KEY } from '../lib/tour';
 import { usePromptText } from '../lib/prompt-text';
 import { useScenario } from '../lib/scenario';
+import { applyTheme, saveTheme, storedTheme, type Theme } from '../lib/theme';
+import { DOCS_PATH, HOME_PATH, NPM_URL } from '../lib/site';
 
 /** Where the rail's expanded/collapsed preference lives between visits. */
 const RAIL_STORAGE_KEY = 'trazum:rail';
@@ -82,6 +78,18 @@ export function App({
   models: readonly { id: string; displayName: string }[];
 }) {
   const [locale, setLocale] = useState<Locale>(initialLocale);
+  const [theme, setTheme] = useState<Theme | null>(null);
+  useEffect(() => { setTheme(storedTheme()); }, []);
+  useEffect(() => {
+    if (theme === null) return;
+    applyTheme(theme);
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const update = () => { if (theme === 'system') applyTheme(theme); };
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, [theme]);
+  function chooseTheme(next: Theme) { saveTheme(next); setTheme(next); }
+
 
   /**
    * Two independent disclosures, and they are not the same thing.
@@ -102,7 +110,15 @@ export function App({
    * render has no storage), behind try/catch like every storage access here:
    * a private window shows the offer again, which is the right failure.
    */
-  const [activeTab, setActiveTab] = useState('optimise');
+  /*
+    The bill is the front door, decided in 2.4.2 as the product decision the
+    deep-link guard says it is. Since 2.4.0 the README, the landing page and
+    the CLI all open on one thing, `trazum bill`, and this page opened on a
+    prompt optimiser: a visitor sent here by the line they had just read
+    landed on a different product. The rail order below moved with it.
+  */
+  const DEFAULT_TAB = 'bill';
+  const [activeTab, setActiveTab] = useState(DEFAULT_TAB);
   const [tourOpen, setTourOpen] = useState(false);
   const [tourOffered, setTourOffered] = useState(false);
   useEffect(() => {
@@ -196,12 +212,15 @@ export function App({
     if (!drawerOpen) return;
 
     /*
-      Tab must not walk out of an open drawer.
-
-      Without this the first Tab left the drawer and landed on the page
-      underneath — a page the scrim says you cannot reach, being operated by a
-      keyboard that can. The pair is `aria-modal` and a real trap: claiming
-      modality and not enforcing it is the worse half on its own.
+      Tab cannot walk out of an open drawer, because there is nowhere for it to
+      go: the bar and the page are `inert` while it is open (the `inert`
+      attributes below, #860). That replaced a hand-written Tab trap, which
+      kept the keyboard in but left the page in the accessibility tree, so a
+      screen reader's own navigation could still read and operate what the
+      scrim covers. `inert` takes it out of both, which is what `aria-modal`
+      claims. Modern Web Guidance's `navigation-drawer`, the variant for a
+      drawer that is also a sidebar, is the pattern: "Mark the rest of the page
+      `inert` while the drawer is open".
     */
     /*
       Read the rail on every call, never once at the top.
@@ -223,24 +242,7 @@ export function App({
     };
 
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setDrawerOpen(false);
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const stops = focusable();
-      if (stops.length === 0) return;
-      const first = stops[0]!;
-      const last = stops[stops.length - 1]!;
-      const active = document.activeElement;
-      const rail = railRef.current;
-      if (event.shiftKey && (active === first || !rail?.contains(active))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
+      if (event.key === 'Escape') setDrawerOpen(false);
     };
 
     // Where the reader was, so they can be put back. A drawer that closes and
@@ -394,33 +396,33 @@ export function App({
   */
   const GROUPS = [
     {
-      label: t.page.groupWork,
+      label: t.page.groupMeasure,
       items: [
         /*
-          Optimise stays first because it is what `defaultValue` opens.
+          The bill stays first because it is what a bare visit opens.
 
-          Write was first in this list for a moment, which put a rail whose top
-          item is not the panel on screen — the reader lands on the second row
-          highlighted. The order of the rail and the default tab are one
-          decision, not two, and moving the front door is a product change
-          rather than something to smuggle in with a new mode.
+          Write was once first in the other group for a moment, which put a
+          rail whose top item is not the panel on screen: the reader lands on
+          the second row highlighted. The order of the rail and the default
+          tab are one decision, not two.
         */
+        { value: 'bill', label: t.bill.tab, Icon: Receipt },
+        { value: 'tasks', label: t.tasks.tab, Icon: ClipboardCheck },
+        // The playground demonstrates the tool the tabs here only allude to:
+        // the CLI's pure subset, run in the page on sample data. Public on
+        // purpose — it is the demo, and it holds nothing personal.
+        { value: 'playground', label: t.playground.tab, Icon: SquareTerminal },
+      ],
+    },
+    {
+      label: t.page.groupWork,
+      items: [
         { value: 'optimise', label: t.compare.optimiseTab, Icon: Wand2 },
         { value: 'write', label: t.write.tab, Icon: PenLine },
         { value: 'compare', label: t.compare.tab, Icon: GitCompare },
         // The library holds prompt text, so it lives with the text tools —
         // and only for a signed-in reader, same rule as its panel.
         ...(signedIn ? [{ value: 'library', label: t.library.tab, Icon: BookMarked }] : []),
-      ],
-    },
-    {
-      label: t.page.groupMeasure,
-      items: [
-        { value: 'bill', label: t.bill.tab, Icon: Receipt },
-        // The playground demonstrates the tool the tabs above only allude to:
-        // the CLI's pure subset, run in the page on sample data. Public on
-        // purpose — it is the demo, and it holds nothing personal.
-        { value: 'playground', label: t.playground.tab, Icon: SquareTerminal },
       ],
     },
   ];
@@ -442,11 +444,11 @@ export function App({
    * The README could send somebody to the Playground and could not land them
    * on it: the demo that runs without installing anything was a link plus an
    * instruction to find a tab. A visitor who does not take the second step
-   * lands on Optimise and never sees the thing they were sent for.
+   * landed on Optimise and never saw the thing they were sent for.
    *
-   * The default is untouched. With no parameter this still opens Optimise,
-   * because which panel a bare visit lands on is a product decision and this
-   * is a way to bypass it deliberately, not to move it.
+   * The default is untouched. With no parameter this opens the bill, because
+   * which panel a bare visit lands on is a product decision and this is a way
+   * to bypass it deliberately, not to move it.
    *
    * The set is read off `GROUPS` rather than listed here, so a panel added to
    * the rail is linkable the day it lands. An unknown value is ignored rather
@@ -470,6 +472,23 @@ export function App({
   });
 
   /**
+   * Says the page has started: every effect of the first render has run, so
+   * each request the page makes on its own has been sent (the session check
+   * above, the optimizer's settings, the writer's first question). React runs
+   * a parent's effects after its children's, and one component's in the
+   * order they are written, which is why this is the last effect here.
+   *
+   * `scripts/privacy-probe.mjs` waits for it before it pastes a log, and
+   * `test/privacy-probe.test.mjs` keeps it last. Waiting for the network to go
+   * quiet was not enough: on a slow runner React hydrated more than 500 ms
+   * after the last asset arrived, those three requests went out after the
+   * probe had started reading, and the probe counted them against the bill.
+   */
+  useEffect(() => {
+    document.documentElement.dataset.started = 'true';
+  }, []);
+
+  /**
    * Selecting a tab rewrites the address, so the tab somebody is looking at is
    * the tab they can send to somebody else. `replaceState`, not `pushState`:
    * the rail is navigation within one page, and filling the back button with
@@ -479,7 +498,7 @@ export function App({
     setActiveTab(value);
     try {
       const url = new URL(window.location.href);
-      if (value === 'optimise') url.searchParams.delete('tab');
+      if (value === DEFAULT_TAB) url.searchParams.delete('tab');
       else url.searchParams.set('tab', value);
       window.history.replaceState(null, '', url);
     } catch {
@@ -488,15 +507,20 @@ export function App({
   };
 
   /**
-   * Straight to the repository, the package and the docs — the places this
-   * page otherwise only alludes to. External on purpose and marked as such:
-   * `no-referrer` is already site-wide, so a share token can never ride
-   * along, and the arrow glyph says "this leaves the app" before the click.
+   * The way back to the public site, then the package and the docs: the
+   * places this page otherwise only alludes to. The docs are a page of the
+   * site and stay in this tab. The package leaves, external on purpose and
+   * marked as such: `no-referrer` is already site-wide, so a share token
+   * can never ride along, and the arrow glyph says "this leaves the app"
+   * before the click. The repository is not a
+   * row here: it is the same GitHub button every page of the site carries,
+   * at the foot of the rail. The addresses are `lib/site.ts`'s, the same the
+   * site's header and footer use.
    */
   const RESOURCES = [
-    { href: 'https://github.com/Davmunrey/Trazum', label: t.page.linkGitHub, Icon: GitHubMark },
-    { href: 'https://www.npmjs.com/package/@trazum/cli', label: t.page.linkNpm, Icon: Package },
-    { href: 'https://github.com/Davmunrey/Trazum/tree/main/docs', label: t.page.linkDocs, Icon: BookOpen },
+    { href: HOME_PATH, label: t.page.backToSite, Icon: ArrowLeft, external: false },
+    { href: NPM_URL, label: t.page.linkNpm, Icon: Package, external: true },
+    { href: DOCS_PATH, label: t.page.linkDocs, Icon: BookOpen, external: false },
   ];
 
   /**
@@ -525,7 +549,7 @@ export function App({
         than by a number somebody has to keep in step. Collapsed, both are
         dropped and the glyph is simply centred, like every other glyph.
       */}
-      <div className={cn('flex h-14 items-center', railCollapsed ? 'justify-center' : 'px-2')}>
+      <div className={cn('flex h-24 items-center', railCollapsed ? 'justify-center' : 'px-2')}>
         <div
           className={cn(
             'flex min-w-0 items-center gap-2.5',
@@ -538,21 +562,23 @@ export function App({
             'pr-10 lg:pr-2.5',
           )}
         >
-          <svg
-            viewBox="0 0 22 22"
-            aria-hidden="true"
-            className="size-[17px] shrink-0 text-terracotta"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M4.5 5 11 11l-6.5 6" />
-            <path d="M14 17h4.5" />
-          </svg>
+          {/*
+            The wordmark goes home to the site, as a wordmark does. The rail's
+            Resources group says so in words as well, for a reader who would
+            not think to press a logo.
+          */}
+          {railCollapsed && (
+            <a href={HOME_PATH} aria-label={`Trazum, ${t.page.backToSite}`} title={t.page.backToSite} className={FOCUS_RING}>
+              <BrandMark className="size-8 shrink-0 text-terracotta" />
+            </a>
+          )}
           {!railCollapsed && (
-            <span className="flex min-w-0 flex-col">
+            <a
+              href={HOME_PATH}
+              aria-label={`Trazum, ${t.page.backToSite}`}
+              title={t.page.backToSite}
+              className={cn('flex min-w-0 flex-col', FOCUS_RING)}
+            >
               {/*
                 A wordmark, not the document's heading.
 
@@ -562,13 +588,13 @@ export function App({
                 walking the headings should land on what this page is, not on
                 what the product is called.
               */}
-              <span className="font-display text-[19px] leading-none font-semibold tracking-[-0.01em]">
+              <span className="trazum-wordmark font-display text-[29px] leading-none font-bold tracking-[-0.025em]">
                 Trazum
               </span>
               <span className="truncate text-[11px] text-faint" title={t.meta.tagline}>
               {t.meta.tagline}
             </span>
-            </span>
+            </a>
           )}
         </div>
       </div>
@@ -667,14 +693,14 @@ export function App({
             {t.page.groupResources}
           </div>
         )}
-        {RESOURCES.map(({ href, label, Icon }) => (
+        {RESOURCES.map(({ href, label, Icon, external }) => (
           <a
             key={href}
             href={href}
-            target="_blank"
-            rel="noreferrer noopener"
+            {...(external
+              ? { target: '_blank', rel: 'noreferrer noopener', 'aria-label': `${label}, ${t.page.opensExternal}` }
+              : { 'aria-label': label, 'data-back-to-site': '' })}
             title={railCollapsed ? label : undefined}
-            aria-label={`${label}, ${t.page.opensExternal}`}
             className={cn(
               'group/link flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-layer-hover hover:text-foreground',
               FOCUS_RING,
@@ -685,10 +711,12 @@ export function App({
             {!railCollapsed && (
               <>
                 <span className="min-w-0 flex-1 truncate">{label}</span>
-                <ArrowUpRight
-                  className="size-[13px] shrink-0 text-faint opacity-0 transition-opacity group-hover/link:opacity-100 group-focus-visible/link:opacity-100"
-                  aria-hidden="true"
-                />
+                {external && (
+                  <ArrowUpRight
+                    className="size-[13px] shrink-0 text-faint opacity-0 transition-opacity group-hover/link:opacity-100 group-focus-visible/link:opacity-100"
+                    aria-hidden="true"
+                  />
+                )}
               </>
             )}
           </a>
@@ -699,6 +727,7 @@ export function App({
         */}
         <button
           type="button"
+          data-tour-launch=""
           onClick={() => {
             markTourSeen();
             setTourOpen(true);
@@ -719,7 +748,34 @@ export function App({
       {/* Account and language live at the foot of the rail: page-level controls,
           not part of the navigation, and reached last rather than first. */}
       <div className={cn('mt-auto flex flex-col gap-2 border-t p-2', railCollapsed && 'items-center')}>
+        {/*
+          The same GitHub button the site's header and footer carry, so the
+          repository is one recognisable control wherever a visitor is.
+          Collapsed, it is the mark alone, and its name still says where it
+          goes.
+        */}
+        <GitHubButton
+          label={t.page.linkGitHub}
+          opensExternal={t.page.opensExternal}
+          compact={railCollapsed}
+          className={cn('min-h-9', !railCollapsed && 'w-full')}
+        />
         <Account t={t} session={session} collapsed={railCollapsed} />
+        <div role="group" aria-label={t.page.themeLabel} className={cn('flex gap-1 border p-1', railCollapsed && 'flex-col')}>
+          {([
+            ['light', Sun, t.page.themeLight],
+            ['dark', Moon, t.page.themeDark],
+            ['system', Monitor, t.page.themeSystem],
+          ] as const).map(([value, Icon, label]) => (
+            <button key={value} type="button" aria-pressed={theme === value} aria-label={label} title={label}
+              onClick={() => chooseTheme(value)}
+              className={cn('flex min-h-9 flex-1 items-center justify-center gap-1 px-1 text-[11px] hover:bg-layer-hover',
+                theme === value && 'bg-primary font-semibold text-primary-foreground', FOCUS_RING)}>
+              <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+              {!railCollapsed && <span>{label}</span>}
+            </button>
+          ))}
+        </div>
         <div
           className={cn('flex gap-0.5 rounded-lg border p-0.5', railCollapsed && 'flex-col')}
           role="group"
@@ -767,14 +823,17 @@ export function App({
       value={activeTab}
       onValueChange={selectTab}
       orientation="vertical"
-      className="min-h-screen flex-col gap-0 lg:flex-row"
+      className="trazum-app min-h-screen flex-col gap-0 lg:flex-row"
     >
       {/*
         A bar that exists only where the rail cannot: below `lg` there is no
         room for a persistent 236px column, so the same navigation arrives as a
         drawer and this bar is what opens it.
       */}
-      <div className="sticky top-0 z-30 flex h-12 items-center gap-2 border-b border-rule-strong bg-background/90 px-3 backdrop-blur-md lg:hidden">
+      <div
+        inert={drawerOpen}
+        className="sticky top-0 z-30 flex h-12 items-center gap-2 border-b border-rule-strong bg-background/90 px-3 backdrop-blur-md lg:hidden"
+      >
         <Button
           type="button"
           variant="ghost"
@@ -786,7 +845,15 @@ export function App({
         >
           <Menu className="size-[18px]" aria-hidden="true" />
         </Button>
-        <span className="font-display text-[17px] leading-none font-semibold">Trazum</span>
+        {/* The wordmark is the way back to the site, here as on the rail. */}
+        <a
+          href={HOME_PATH}
+          aria-label={`Trazum, ${t.page.backToSite}`}
+          className={cn('mr-auto font-display text-[23px] leading-none font-bold', FOCUS_RING)}
+        >
+          Trazum
+        </a>
+        <GitHubButton label={t.page.linkGitHub} opensExternal={t.page.opensExternal} compact className="size-9 min-h-9" />
       </div>
 
       {/* The scrim. Clicking it closes, which is the other half of Escape. Its
@@ -810,7 +877,7 @@ export function App({
           : {})}
         ref={railRef}
         className={cn(
-          'z-50 flex shrink-0 flex-col border-r bg-muted transition-[width] duration-150',
+          'trazum-rail z-50 flex shrink-0 flex-col border-r transition-[width] duration-150',
           /*
             The width animates; the contents do not. Every label re-renders at
             full size on the first frame while the box is still 60px wide, and
@@ -831,7 +898,7 @@ export function App({
           // sitting at x=-248. `visibility: hidden` takes them out of the tree
           // and is undone by a media query at `lg`, where the rail is real.
           drawerOpen ? 'translate-x-0' : '-translate-x-full invisible lg:visible',
-          collapsed ? 'lg:w-[60px]' : 'lg:w-[236px]',
+          collapsed ? 'lg:w-[72px]' : 'lg:w-[252px]',
         )}
       >
         {/*
@@ -874,7 +941,8 @@ export function App({
         </button>
       </aside>
 
-      <main className="min-w-0 flex-1 px-5 pt-6 pb-16 lg:px-8">
+      {/* Inert under the open drawer, with the bar above: see the drawer's effect. */}
+      <main inert={drawerOpen} className="trazum-workspace min-w-0 flex-1 px-5 pt-6 pb-16 lg:px-10 xl:px-14">
         {/*
           1080 was the whole page at every width. On a 1440 display it left
           180px of paper down each side while the Optimise panel's two columns
@@ -897,7 +965,7 @@ export function App({
               the least important thing on the page. The row earns its place
               through the surface it sits on and the weight of its action.
             */
-            <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border bg-muted/70 px-4 py-3 text-[13px]">
+            <div className="mb-7 flex flex-wrap items-center gap-x-4 gap-y-2 border-b pb-3 text-[13px]">
               <span className="text-muted-foreground">{t.tour.offer}</span>
               <span className="flex gap-3">
                 <button
@@ -934,8 +1002,8 @@ export function App({
             off `GROUPS` rather than typed here, so a panel added to the rail
             cannot arrive with a title that disagrees with its own nav entry.
           */}
-          <header className="mb-9 border-b pb-7">
-            <h1 className="font-display text-[29px] leading-[1.08] font-semibold tracking-[-0.025em] text-balance sm:text-[35px]">
+          <header className="mb-8 border-b-2 border-rule-strong pb-8">
+            <h1 className="trazum-panel-heading font-display text-[38px] leading-[1.08] font-bold tracking-[-0.035em] text-balance sm:text-[56px]">
               {activeLabel}
             </h1>
             <p className="mt-3 max-w-[66ch] text-[15px] leading-[1.65] text-muted-foreground">
@@ -967,10 +1035,14 @@ export function App({
               scenario={scenario}
               modelName={modelName}
               models={models}
+              signedIn={signedIn}
             />
           </TabsContent>
           <TabsContent value="bill" forceMount data-tour="panel-bill" className="data-[state=inactive]:hidden">
             <Bill t={t} />
+          </TabsContent>
+          <TabsContent value="tasks" forceMount data-tour="panel-tasks" className="data-[state=inactive]:hidden">
+            <Tasks t={t} />
           </TabsContent>
           {/*
             forceMount for the same reason as every other tab: the terminal's
@@ -984,7 +1056,6 @@ export function App({
             <TabsContent value="library">
               <Library
                 t={t}
-                locale={locale}
                 currentPrompt={promptText.value}
                 onRestore={(text) => promptText.set(text)}
               />
@@ -992,9 +1063,9 @@ export function App({
           )}
 
           <footer className="mt-8 border-t pt-3.5 text-xs text-faint">
-            {t.page.footerLead(pricingReviewed)}
+            {activeTab === 'tasks' ? t.tasks.footer : <>{t.page.footerLead(pricingReviewed)}
             <code className="font-mono">--exact-tokens</code>
-            {t.page.footerTail}
+            {t.page.footerTail}</>}
           </footer>
         </div>
       </main>

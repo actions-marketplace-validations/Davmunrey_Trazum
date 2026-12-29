@@ -1,13 +1,8 @@
-import {
-  parseName,
-  parseNote,
-  parseText,
-  privateJson,
-  promptJson,
-  requireCaller,
-  summaryJson,
-} from '../../../lib/prompts/api';
+import { PROMPT_CREATE, readBody } from '../../../lib/body-schemas';
+import { privateJson, promptJson, requireCaller, summaryJson } from '../../../lib/prompts/api';
 import { MAX_PROMPTS_PER_OWNER } from '../../../lib/store/prompts';
+import { saysJson } from '../../../lib/request-body';
+import { logsRefusedInput, routeOf, securityEvent, unreadableBody } from '../../../lib/security-log';
 
 export const runtime = 'nodejs';
 
@@ -21,39 +16,37 @@ export const runtime = 'nodejs';
  * compiler will not let you treat as one.
  */
 
-export async function GET(request: Request): Promise<Response> {
+async function handleGet(request: Request): Promise<Response> {
   const caller = await requireCaller(request, { write: false });
   if (caller instanceof Response) return caller;
 
   const prompts = await caller.store.prompts.listPrompts(caller.user.id);
+  securityEvent('library.read', 'success', { userId: caller.user.id, route: routeOf(request) });
   return privateJson({ prompts: prompts.map(summaryJson) });
 }
 
-export async function POST(request: Request): Promise<Response> {
+async function handlePost(request: Request): Promise<Response> {
   const caller = await requireCaller(request, { write: true });
   if (caller instanceof Response) return caller;
 
-  let body: { name?: unknown; text?: unknown; note?: unknown };
+  if (!saysJson(request)) return privateJson({ error: 'send the body as JSON, with content-type: application/json' }, 415);
+
+  let raw: unknown;
   try {
-    body = (await request.json()) as typeof body;
+    raw = await request.json();
   } catch {
-    return privateJson({ error: 'invalid JSON' }, 400);
+    return unreadableBody(privateJson({ error: 'invalid JSON' }, 400));
   }
 
-  const name = parseName(body.name);
-  if ('error' in name) return privateJson({ error: name.error }, 400);
-
-  const text = parseText(body.text);
-  if ('error' in text) return privateJson({ error: text.error }, 400);
-
-  const note = parseNote(body.note);
-  if ('error' in note) return privateJson({ error: note.error }, 400);
+  const read = readBody(PROMPT_CREATE, raw);
+  if (!read.ok) return privateJson({ error: read.message }, 400);
+  const { name, text } = read.value;
 
   const created = await caller.store.prompts.createPrompt({
     ownerId: caller.user.id,
-    name: name.value,
-    text: text.value,
-    note: note.value,
+    name,
+    text,
+    note: read.value.note || null,
     now: new Date(),
   });
 
@@ -69,7 +62,7 @@ export async function POST(request: Request): Promise<Response> {
      */
     return privateJson(
       {
-        error: `could not save: either you already have a prompt called “${name.value}”, or you have reached the limit of ${MAX_PROMPTS_PER_OWNER} saved prompts`,
+        error: `could not save: either you already have a prompt called “${name}”, or you have reached the limit of ${MAX_PROMPTS_PER_OWNER} saved prompts`,
       },
       409,
     );
@@ -81,3 +74,6 @@ export async function POST(request: Request): Promise<Response> {
   // gets on create is the same shape it gets on read, produced by the same code.
   return privateJson({ prompt: full && promptJson(full) }, 201);
 }
+
+export const GET = logsRefusedInput(handleGet);
+export const POST = logsRefusedInput(handlePost);

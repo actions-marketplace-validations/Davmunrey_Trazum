@@ -1,14 +1,10 @@
 import { authConfig } from '../../../lib/auth/config';
 import { privateJson, requireCaller } from '../../../lib/prompts/api';
-import {
-  MAX_SHARE_PROMPT_CHARS,
-  expiryFor,
-  mintShareToken,
-  parseSettings,
-  parseTtl,
-  shareUrl,
-} from '../../../lib/shares/api';
-import { MAX_SHARES_PER_OWNER } from '../../../lib/store/shares';
+import { SHARE_CREATE, readBody } from '../../../lib/body-schemas';
+import { expiryFor, mintShareToken, settingsFrom, shareUrl } from '../../../lib/shares/api';
+import { DEFAULT_SHARE_TTL, MAX_SHARES_PER_OWNER } from '../../../lib/store/shares';
+import { logsRefusedInput, routeOf, securityEvent, unreadableBody } from '../../../lib/security-log';
+import { saysJson } from '../../../lib/request-body';
 
 export const runtime = 'nodejs';
 
@@ -27,13 +23,14 @@ export const runtime = 'nodejs';
  * list of tokens.
  */
 
-export async function GET(request: Request): Promise<Response> {
+async function handleGet(request: Request): Promise<Response> {
   const caller = await requireCaller(request, { write: false });
   if (caller instanceof Response) return caller;
 
   const config = authConfig();
   const publicUrl = config.enabled ? config.publicUrl : '';
   const shares = await caller.store.shares.listShares(caller.user.id, new Date());
+  securityEvent('library.read', 'success', { userId: caller.user.id, route: routeOf(request) });
 
   return privateJson({
     shares: shares.map((share) => ({
@@ -46,32 +43,27 @@ export async function GET(request: Request): Promise<Response> {
   });
 }
 
-export async function POST(request: Request): Promise<Response> {
+async function handlePost(request: Request): Promise<Response> {
   const caller = await requireCaller(request, { write: true });
   if (caller instanceof Response) return caller;
 
   const config = authConfig();
   if (!config.enabled) return privateJson({ error: 'sign-in is not configured' }, 503);
 
-  let body: { before?: unknown; after?: unknown; settings?: unknown; ttl?: unknown };
+  if (!saysJson(request)) return privateJson({ error: 'send the body as JSON, with content-type: application/json' }, 415);
+
+  let raw: unknown;
   try {
-    body = (await request.json()) as typeof body;
+    raw = await request.json();
   } catch {
-    return privateJson({ error: 'invalid JSON' }, 400);
+    return unreadableBody(privateJson({ error: 'invalid JSON' }, 400));
   }
 
-  const { before, after } = body;
-  if (typeof before !== 'string' || !before.trim()) return privateJson({ error: 'before is required' }, 400);
-  if (typeof after !== 'string' || !after.trim()) return privateJson({ error: 'after is required' }, 400);
-  if (before.length > MAX_SHARE_PROMPT_CHARS || after.length > MAX_SHARE_PROMPT_CHARS) {
-    return privateJson({ error: `prompts are limited to ${MAX_SHARE_PROMPT_CHARS} characters` }, 400);
-  }
-
-  const ttl = parseTtl(body.ttl);
-  if (!ttl) return privateJson({ error: 'ttl must be 7, 30, 90 or never' }, 400);
-
-  const settings = parseSettings(body.settings);
-  if ('error' in settings) return privateJson({ error: settings.error }, 400);
+  const read = readBody(SHARE_CREATE, raw);
+  if (!read.ok) return privateJson({ error: read.message }, 400);
+  const { before, after } = read.value;
+  const ttl = read.value.ttl ?? DEFAULT_SHARE_TTL;
+  const settings = settingsFrom(read.value.settings);
 
   const now = new Date();
   const created = await caller.store.shares.createShare({
@@ -80,7 +72,7 @@ export async function POST(request: Request): Promise<Response> {
     ownerLogin: caller.user.login,
     beforeText: before,
     afterText: after,
-    settings: settings.value,
+    settings,
     now,
     expiresAt: expiryFor(ttl, now),
   });
@@ -91,6 +83,8 @@ export async function POST(request: Request): Promise<Response> {
       409,
     );
   }
+  // A publication: who made it is recorded, the link is not, since the token is the capability.
+  securityEvent('share.created', 'success', { userId: caller.user.id, route: routeOf(request) }, now);
 
   return privateJson(
     {
@@ -101,3 +95,6 @@ export async function POST(request: Request): Promise<Response> {
     201,
   );
 }
+
+export const GET = logsRefusedInput(handleGet);
+export const POST = logsRefusedInput(handlePost);

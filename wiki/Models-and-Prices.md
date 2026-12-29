@@ -1,4 +1,4 @@
-> Generated from [`README.md`](https://github.com/Davmunrey/Trazum/blob/main/README.md) by `scripts/build-wiki.mjs`.
+> Generated from [`README.md`](https://github.com/TrazumAPP/Trazum/blob/main/README.md) by `scripts/build-wiki.mjs`.
 > Edit that file, not this page: an edit here is overwritten by the next build,
 > and a wiki that has drifted from the repository is worse than no wiki.
 
@@ -18,7 +18,7 @@ because the question "how old is this table" is about its worst part.
 
 ```bash
 trazum optimize prompt.txt --model gpt-5 --calls 50000
-trazum optimize prompt.txt --model kimi-k2
+trazum optimize prompt.txt --model kimi-k3
 trazum models                      # the whole table, with each provider's terms
 ```
 
@@ -28,18 +28,19 @@ on text. What differs is the money, and **that is not one set of numbers**:
 
 | | |
 |---|---|
-| Cache read | 10% of input on Anthropic, OpenAI and Moonshot; **25%** on xAI. Two providers changed it **between generations**: DeepSeek V4 reads at about **3%** where V3 read at 10%, and Google's 3.6 Flash reads at 10% where the retired 2.5 models read at 25% |
-| Cache write | 125% of input on Anthropic; 100% elsewhere |
-| Cache minimum | **Per model, not per provider.** Anthropic alone spans 512 to 4,096; 1,024 on OpenAI, Moonshot, DeepSeek, xAI and Gemini Flash; 2,048 on the retired Gemini Pro |
-| How caching starts | You mark the prefix on Anthropic and Google; it is **automatic** on OpenAI, Moonshot, DeepSeek and xAI |
-| Batch API | 50% on Anthropic, OpenAI, Google and Mistral; **none at all** on Moonshot, DeepSeek and xAI |
-| Prompt caching | **None at all** on Mistral |
+| Cache read | 10% of input on OpenAI (5% on GPT-6.1 Sol), Google up to Gemini 3.8 (**5%** on Gemini 4), Mistral, Moonshot's Kimi K3 and Anthropic up to Opus 5 and Sonnet 5; **17% to 20%** on Moonshot's K2 series; **per model on xAI**, 15% on Grok 4.5, 16% on 4.3 and the 4.20 family, 20% on Build 0.1 and 25% on 4.6 and 4.7. Two providers changed it **between generations**: Anthropic's Opus 5.5 and Sonnet 5.5 read at **5%** and Fable 5.2, Fable 5.1 and their Mythos twins at **2.5%**, and DeepSeek V4.1 Flash reads at **2%** and V4 Pro at about **3%** where V3 read at 10% |
+| Cache write | 125% of input on Anthropic and on OpenAI's GPT-5.6 and later, whose entry lives at least 30 minutes; Kimi K3 bills it **as its own line by TTL** like Anthropic, 100% for five minutes and 200% for an hour; 100% on earlier OpenAI models, Google, Kimi's K2 series, DeepSeek and xAI; Mistral publishes no write price and reports no write tokens |
+| Cache minimum | **Per model, not per provider.** Anthropic alone spans 512 to 4,096; 1,024 on OpenAI and DeepSeek; 4,096 on Gemini 4, Gemini 3.6 Flash, 3.8 Flash and 3.1 Pro and 2,048 on the retired Gemini 2.5 models; Moonshot, xAI and Mistral publish none, nor does Google for Gemini 3.5 Flash-Lite, so their cache is priced from your log and the advice that needs a minimum stays quiet |
+| How caching starts | You mark the prefix on Anthropic; it is **automatic** on OpenAI, Google, Moonshot, DeepSeek and xAI; Mistral does not say, so Trazum gives no caching advice for it |
+| Batch API | 50% on Anthropic, OpenAI, Google and Mistral; 40% off on Kimi K2.7 Code and K2.6; 20% off on Grok 4.3 and the 4.20 family; **none at all** on DeepSeek, Kimi K3 and the rest of xAI |
+| Not one price | Claude Haiku 5.5, Gemini 3.1 Pro Preview, OpenAI's GPT-5.6 and later and every current Grok charge **each request by its prompt length**, dearer over 100,000, 200,000 and 272,000 tokens, and on xAI from exactly 200,000; DeepSeek V4 charges **by the clock**, half price off-peak. A call is billed in its own band; a usage report's summed row is billed at the dearer rate with the cheaper figure printed beside it. `grok-4`, retired on 2026-05-15, has billed at Grok 4.3's prices since, and `gemini-2.5-pro` bills at Gemini 3.8 Flash's from 2026-12-01, when Google routes it there; a log spanning either date is billed both ways |
 
 **The cache minimum is the row to read twice, and it used to be wrong here.** This
 table said *"512 on Anthropic"* flatly. Anthropic's floor is a property of the
-model: 512 on Fable 5, Mythos 5 and Opus 5; 1,024 on Opus 4.8, Sonnet 5 and
-Sonnet 4.6; 2,048 on Opus 4.7; **4,096 on Opus 4.6 and Haiku 4.5**. A reader on
-Haiku who trusted "512" would have built a prefix eight times too short and been
+model: 512 on Fable 5.2, Fable 5.1, Fable 5, Mythos 5.2, Mythos 5.1, Mythos 5, Opus 5.5, Opus 5,
+Sonnet 5.5 and Haiku 5.5; 1,024 on Opus 4.8, Sonnet 5 and Sonnet 4.6; 2,048 on Opus 4.7;
+**4,096 on Opus 4.6, Opus 4.5 and Haiku 4.5**. A reader on
+Haiku 4.5 who trusted "512" would have built a prefix eight times too short and been
 told caching would save money that could never arrive — the one direction this
 tool must never be wrong in. `trazum models` prints the real figure per model,
 and every cache advisory has always used it; only this table was wrong.
@@ -56,10 +57,10 @@ advisory only ever suggests models from the provider you are already on. Droppin
 a tier is a one-line change; switching vendor is a migration, and this advisory is
 a keyword heuristic — it has no business recommending that you change supplier.
 
-**Not covered: Cursor, Claude Code, Codex and other subscriptions.** They do not
-bill per token, so "saves $184/month" would be false for anyone inside their plan.
-The honest saving there is context-window and rate-limit headroom, which is a
-different report rather than a row in this table.
+**Not covered: subscription invoices.** API token prices cannot establish how
+much a subscription bill will change. Claude Code, Codex and Cursor identify
+the tool, not its payment mode; Trazum defaults to token figures in those hosts.
+An explicit `--cost` requests an API-price scenario, not guaranteed invoice savings.
 
 ### Optimising a prompt that lives in code
 
@@ -91,9 +92,8 @@ trazum where src/prompts.ts
 ```
 Running inside
   Claude Code (CLAUDECODE)
-  Claude Code bills by subscription, not by the token. A monthly saving below is
-  arithmetic about tokens, not money you get back — what you gain is context
-  window and rate-limit headroom.
+  Claude Code identifies the execution host only. Payment mode is unknown;
+  token prices do not establish invoice savings.
 
 Prompts in src/prompts.ts go to
   anthropic · Claude Sonnet 5
@@ -113,25 +113,25 @@ silently is how somebody budgets against the wrong provider for a month.
 Detection sits in the usual layering — a flag beats config, config beats
 detection, detection beats the built-in default.
 
-With no file it reports only the host — useful because that is what decides
-whether a monthly saving is money at all:
+With no file it reports only the host. Environment variables identify the tool,
+not whether a workload uses an API, a subscription, credits or a local model:
 
-| Host | Bills |
+| Host | Payment mode inferred from environment |
 |---|---|
-| Claude Code, Codex, Cursor | subscription — the saving is context and rate-limit headroom, not cash |
-| GitHub Actions, CI | per token |
-| VS Code, plain terminal | unknown, and it says so rather than guessing |
+| Claude Code, Codex, Cursor | unknown |
+| GitHub Actions, CI | unknown |
+| VS Code, plain terminal | unknown |
 
-### On a subscription, there is no bill to reduce
+### Agent harnesses default to tokens, not invoice savings
 
-Inside Claude Code, Codex or Cursor you pay the same whatever your prompt costs.
-A monthly figure there is arithmetic about tokens dressed as money, so Trazum
-stops printing one and reports what is actually scarce:
+Inside Claude Code, Codex or Cursor, Trazum conservatively defaults to token
+figures. This is a display policy, not a claim about your payment arrangement.
+Use `--cost` to request the API-price scenario; it is not a subscription invoice:
 
 ```
 What this buys on Claude Code
-  Claude Code bills by subscription, so there is no bill to reduce and no
-  monthly figure to print.
+  Claude Code identifies the tool, not your payment mode. Tokens are shown
+  by default; invoice savings are unknown.
 
   1,001 tokens back, every call.
   Context window: 12.4% → 2.1% of Claude Opus 5's 1,000,000 tokens — room the
@@ -142,8 +142,8 @@ What this buys on Claude Code
 The context window is the real currency in an agent: every token the system
 prompt holds is one the conversation cannot.
 
-**Advisories whose only pitch is money go too.** "Use a cheaper model" is not
-weaker advice on a flat plan — it is not advice. `model-downgrade`, `batch-api`,
+**Advisories whose only pitch is money are hidden in this view.** Whether they
+reduce your invoice depends on your payment arrangement. `model-downgrade`, `batch-api`,
 `output-dominated` and `promo-pricing` are dropped; caching, context overflow,
 contradictions and redundant examples stay, because latency, headroom and
 correctness are still real.

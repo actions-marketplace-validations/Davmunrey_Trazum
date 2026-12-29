@@ -39,12 +39,77 @@ export interface SlotCopy {
   unlocks: string;
 }
 
+/**
+ * Why an item of `trazum proactive` is in the state it is in. Data, not a sentence:
+ * the command renders each in the reader's language, and a test holds the list
+ * to both catalogues.
+ */
+export type ProactiveCode =
+  | 'statusline.on'
+  | 'statusline.off'
+  | 'statusline.partial'
+  | 'statusline.stale'
+  | 'statusline.windows'
+  | 'statusline.noClaude'
+  | 'statusline.foreign'
+  | 'watch.on'
+  | 'watch.off'
+  | 'watch.stale'
+  | 'watch.windows'
+  | 'watch.noCrontab'
+  | 'watch.crontabError'
+  | 'watch.configError'
+  | 'watch.noStore'
+  | 'watch.noBudget'
+  | 'watch.noStoreNoBudget'
+  | 'watch.scheduledNotReady'
+  | 'watch.otherProjects'
+  | 'mcp.on'
+  | 'mcp.off'
+  | 'mcp.noClient'
+  | 'mcp.noClientClaude'
+  | 'mcp.other'
+  | 'mcp.changed'
+  | 'mcp.notAdded'
+  | 'cli.unstable'
+  | 'cli.unsafe'
+  | 'cli.notExecutable'
+  | 'statusline.scriptChanged'
+  | 'file.unparseable'
+  | 'file.symlink'
+  | 'file.shape'
+  | 'file.notExact'
+  | 'file.reformat'
+  | 'file.unreadable'
+  | 'file.outside'
+  | 'write.not-allowed'
+  | 'write.symlink'
+  | 'write.outside'
+  | 'write.changed'
+  | 'write.unreadable'
+  | 'write.partial'
+  | 'write.failed';
+
 export interface CliMessages {
   locale: Locale;
   /** BCP 47 tag used to format numbers. */
   numberLocale: string;
 
   help(defaults: HelpDefaults, bold: (s: string) => string): string;
+  /** Closes `trazum <command> --help`, which shows one command's part of the help: where the rest is. */
+  commandHelpMore: string;
+
+  /**
+   * `trazum task` and `trazum filter`, which parse their own arguments. They
+   * were dispatched before the language was read, so `--locale` broke them and
+   * `LANG` did nothing (#871). Their messages, and those of the core's task
+   * analysis, are raised in English; `say` gives one in this language.
+   */
+  taskFilter: {
+    taskHelp: (maxChars: number) => string;
+    filterHelp: string;
+    say: (message: string) => string;
+  };
 
   /**
    * The interview behind `trazum write`, one entry per slot in
@@ -95,6 +160,16 @@ export interface CliMessages {
     /** Node reports EISDIR from `read` with no path on it, so this one names none. */
     fileIsDirectoryUnnamed(): string;
     fileNotReadable(path: string): string;
+    /**
+     * A command that reads one usage log, handed something else. Each names
+     * the file, what it is, and the command that reads it: a refusal that
+     * only said "no usage records" read as a broken file.
+     */
+    logIsDirectory(path: string): string;
+    /** `command` is the converter for the shape, null where none exists. `billPath` is what `bill` should be pointed at. */
+    logIsOtherShape(path: string, shape: string, command: string | null, billPath: string): string;
+    logIsAmbiguous(path: string, shapes: string): string;
+    logIsCostReport(path: string): string;
     livePricingFailed: (url: string, detail: string) => string;
     optionNeedsValue(name: string): string;
     mustBeNonNegative(name: string, raw: string): string;
@@ -115,6 +190,8 @@ export interface CliMessages {
     unknownCommand(command: string): string;
     unknownFlag(name: string, allowed: string): string;
     unknownFlagDidYouMean(name: string, suggestion: string): string;
+    /** More positional arguments than the command reads; `first` is the first one it would have ignored. */
+    extraPositional(command: string, limit: number, given: number, first: string): string;
     missingInputFile(): string;
     llmNotConfigured(): string;
     applyNeedsSuggest(): string;
@@ -135,6 +212,8 @@ export interface CliMessages {
      * tool when the answer ships under the same scope is a worse refusal than
      * the one it replaced.
      */
+    /** The optional counter is installed and has no rank table for this model. */
+    exactTokensNoEncoding(model: string, packageName: string, known: string): string;
     exactTokensNeedsPackage(model: string, packageName: string): string;
     checkNeedsMaxTokens(): string;
     evalNeedsCases(): string;
@@ -299,6 +378,8 @@ export interface CliMessages {
     suggestHowToApply(): string;
     pricingOverlaid(models: string, lastReviewed: string): string;
     wroteTo(path: string): string;
+    /** A report file written by `profile` or `bill`, which is not an optimised prompt. */
+    reportWritten(path: string): string;
   };
 
   /**
@@ -494,6 +575,8 @@ export interface CliMessages {
     listening(where: string, provider: string): string;
     unmeasured(cause: 'stream-broke' | 'no-usage-event' | 'no-usage-in-body', sofar: number): string;
     pointYourSdk(where: string): string;
+    metrics(where: string): string;
+    badMetricsPort(given: string): string;
     credential(): string;
     neverSubstitutes(): string;
     standing(consumed: string, limit: string): string;
@@ -595,6 +678,22 @@ export interface CliMessages {
     quality(routeCommand: string): string;
   };
 
+  /** `model-pricing` — Claude Code's `modelPricing` managed setting as a pricing overlay (#856). */
+  modelPricing: {
+    noFile(): string;
+    noReviewed(): string;
+    notFound(file: string): string;
+    tooLarge(file: string, bytes: number): string;
+    notJson(file: string, detail: string): string;
+    skipped(key: string, reason: 'invalid' | 'zero' | 'unknown-model' | 'duplicate', detail?: string): string;
+    empty(): string;
+    summary(fromRows: number, fromMultiplier: number, multiplier?: number): string;
+    batch(models: number): string;
+    fastKept(models: string): string;
+    usOnly(models: string): string;
+    written(file: string, models: number): string;
+  };
+
   ownrate: {
     missing(): string;
     invalid(flag: string): string;
@@ -612,9 +711,41 @@ export interface CliMessages {
     written(file: string, lines: number): string;
     summary(lines: number, usd: string): string;
     unpriced(models: number, calls: number): string;
+    /** The same, where the records are rows of a ccusage report rather than calls. */
+    unpricedRecords(models: number, records: number): string;
     unread(count: number): string;
     noClock(): string;
+    /** Calls a --since/--until window left out because they carry no timestamp. */
+    undatedExcluded(calls: number): string;
+    /** Web searches billed at the provider's per-search fee, inside the total. */
+    webSearch(requests: number, usd: string): string;
+    /** Web searches on models whose row publishes no per-search fee, left out of the total. */
+    unpricedWebSearch(requests: number, models: string): string;
     nothingToBill(): string;
+  };
+
+  fromCodex: {
+    noPath(): string;
+    notFound(path: string): string;
+    noFiles(path: string): string;
+    noUsage(): string;
+    summary(files: number, records: number, duplicates: number): string;
+    gaps(missingModel: number, unsupported: number, unparseable: number): string;
+    caveat(): string;
+    written(file: string): string;
+  };
+
+  fromGeminiCli: {
+    noPath(): string;
+    notFound(path: string): string;
+    noFiles(path: string): string;
+    noUsage(): string;
+    summary(files: number, records: number, repeats: number): string;
+    gaps(missingModel: number, unsupported: number, unparseable: number): string;
+    /** Replies whose total exceeded the parts an older recorder kept; the remainder is priced as output. */
+    remainder(replies: number): string;
+    caveat(): string;
+    written(file: string): string;
   };
 
   fromOtel: {
@@ -646,8 +777,10 @@ export interface CliMessages {
     notAReport(file: string): string;
     summary(computed: number, billed: number, difference: number): string;
     /** Billed for what no token rate covers. Named, never blamed. */
-    notTokens(usd: number): string;
-    batch(usd: number): string;
+    notTokens(billed: number, computed: number): string;
+    batch(billed: number, computed: number): string;
+    /** The receipt does not say what its batch calls and searches cost. */
+    splitUnknown(): string;
     /** The only figure worth arguing about, never folded into the others. */
     remainder(usd: number): string;
     /** Without group_by[]=description nothing can be attributed. */
@@ -674,10 +807,19 @@ export interface CliMessages {
     unnamedModel(count: number): string;
     /** Batch and priority are not billed at a catalogue rate. */
     nonStandardTier(count: number): string;
+    batchPriced(count: number): string;
     /** Said when the report never named a tier: the question was not asked. */
     tierUnknown(): string;
     /** Server tools are billed per request, and no token rate reaches them. */
+    fastPriced(count: number): string;
+    fastUnpriced(count: number, models: string): string;
+    speedUnknown(count: number): string;
+    usOnly(count: number): string;
+    usOnlyFloor(count: number): string;
+    geoUnknown(count: number): string;
     webSearch(count: number): string;
+    /** Web searches on rows that were left out, so in no bill. */
+    webSearchLeftOut(count: number): string;
     /** One page of several: the bill from it is understated. */
     truncated(): string;
     unparseable(): string;
@@ -699,13 +841,17 @@ export interface CliMessages {
     unnamedModel(count: number): string;
     /** batch: true rows are billed at a discount no catalogue rate is. */
     batch(count: number): string;
+    batchPriced(count: number): string;
     /** The report never said whether anything was batch. */
     batchUnknown(): string;
     /** Any tier but default, named rather than counted. */
     nonDefaultTier(count: number, tiers: string): string;
+    serviceTierPriced(count: number, tiers: string): string;
     tierUnknown(): string;
     /** Rows reduced to their text part; audio and image tokens set aside. */
     mixed(rows: number, tokens: number, cacheWrites: number): string;
+    /** 12-hour cache writes: in the prompt total at the plain input rate, a floor. */
+    cacheWrite12h(tokens: number): string;
     /** Mixed rows the report gave no text split for, refused whole. */
     unsplit(count: number): string;
     truncated(): string;
@@ -720,11 +866,88 @@ export interface CliMessages {
   };
 
   bill: {
-    noPath(): string;
+    /** No path given and no Claude Code folder where Claude Code keeps one. */
+    noPath(tried: string): string;
+    /** No path given: the folders found and read instead, named. */
+    /** One line per agent folder found when no path was given. */
+    defaultPathFor(agent: string, dir: string): string;
+    /** Claude Code sessions took their label from their project folder. */
+    labelledByProject(files: number): string;
+    /** The unclaimed files past the first few, counted rather than listed. */
+    unknownMore(count: number): string;
+    /** Files a Claude Code session keeps beside its transcript, inside its own folder: not usage. */
+    sessionSideFiles(count: number): string;
+    /** Many files of one shape: one line for the shape, not one per file. */
+    shapeSummary(shape: string, files: number, records: number | null, leftOut: number, command: string | null): string;
+    /** The human statement a terminal gets instead of the JSON receipt. */
+    statementHeading(): string;
+    statementTotal(usd: string, calls: number): string;
+    /** Every record is a row of a ccusage report: a period's total for one model, not a call (#786). */
+    statementTotalRows(usd: string, rows: number): string;
+    /** Calls and ccusage rows in one bill, counted together and said so. */
+    statementTotalMixed(usd: string, records: number): string;
+    statementMixedRows(): string;
+    colProject(): string;
+    colWorkload(): string;
+    colModel(): string;
+    /** The By-agent table's first column, shown once more than one agent's sessions were read. */
+    colAgent(): string;
+    /** `--by day|week`: the first column, the rows past the screen, the undated remainder, the hint. */
+    colPeriod(unit: 'day' | 'week' | 'month'): string;
+    earlierPeriods(count: number, unit: 'day' | 'week' | 'month'): string;
+    periodsUndated(calls: number, usd: string, unit: 'day' | 'week' | 'month'): string;
+    periodHint(since: string, until: string, unit: 'day' | 'week' | 'month'): string;
+    badBy(value: string): string;
+    /** `--agent` named an agent `bill` does not know: refused by name, with the ones it does. */
+    badAgent(value: string, known: string): string;
+    /** `--agent` named a known agent whose records were not among what was read. */
+    agentNoRecords(name: string, known: string): string;
+    /** What `--agent` kept, and how many records of other agents or sources were left out. */
+    agentOnly(name: string, kept: number, leftOut: number): string;
+    /** `--timezone` named a zone the platform does not know: refused by name. */
+    badTimezone(value: string): string;
+    /** `--timezone` cannot be combined with an output that cuts its days in UTC. */
+    timezoneConflict(flag: string): string;
+    /** The statement's own note: which calendar the days are on. */
+    zoneLine(zone: string): string;
+    /** The sentence that names the zone beside a `--since`/`--until` hint. */
+    periodHintZone(zone: string): string;
+    /** On a receipt there is no day to cut: what `--timezone` did decide. */
+    zoneReceiptNote(zone: string): string;
+    colCalls(): string;
+    colRows(): string;
+    colRecords(): string;
+    colShare(): string;
+    moreRows(count: number): string;
+    /** The by-month table, shown when a bill spans two calendar months or more. */
+    colMonth(): string;
+    earlierMonths(count: number): string;
+    /** Priced calls with no timestamp: in the total, in no month. */
+    monthsUndated(calls: number, usd: string): string;
+    /** How to bill the newest month on its own. */
+    monthHint(since: string, until: string): string;
+    statementUnpriced(models: string, calls: number): string;
+    /** The same, where the records are not all calls. */
+    statementUnpricedRecords(models: string, records: number): string;
+    /** A bill with --since or --until over a ccusage report: the comparison is the whole file's. */
+    ccusageWindowed(): string;
+    /** `--timezone` over a ccusage report: refused, because a row is a whole period ccusage already cut. */
+    ccusageTimezone(): string;
+    /** A side file that counts calls and splits by day, asked for over a ccusage report: refused. */
+    ccusageSideFile(flag: string): string;
+    /** `--since`/`--until` falls inside rows of a ccusage report: refused, never billed as if it fell on an edge. */
+    ccusageWindowCuts(rows: number, startUnknown: number, report: 'daily' | 'weekly' | 'monthly' | 'session'): string;
+    /** `--by` would split rows of a ccusage report across periods: refused. */
+    ccusageByCuts(unit: 'day' | 'week' | 'month', rows: number, startUnknown: number, report: 'daily' | 'weekly' | 'monthly' | 'session'): string;
+    /** The by-month table left out, because rows of a ccusage report run across a month's edge. */
+    ccusageMonthsCut(rows: number): string;
+    statementUnread(lines: number): string;
+    statementNext(): string;
+    statementNextReceipt(): string;
     notFound(path: string): string;
     noFiles(path: string): string;
     /** One line per file: its shape, what it became, what was left out. */
-    file(path: string, shape: string, records: number | null, leftOut: number): string;
+    file(path: string, shape: string, records: number | null, leftOut: number, command: string | null): string;
     /** No shape claimed it: named, never guessed. */
     unknown(path: string): string;
     /** Two shapes claimed it: named, never picked between. */
@@ -735,7 +958,56 @@ export interface CliMessages {
     sources(read: number, seen: number): string;
     /** An unpriced slug with a slash is OpenRouter's, and --pricing-live prices it. */
     pricingLiveHint(count: number): string;
+    /** `--send` without `--receipt`: refused, naming both. */
+    sendNeedsReceipt(): string;
+    /** The URL or the key `--send` would use is one the receipt will not be sent with. Names the variable, never its value. */
+    badSendTarget(reason: 'invalid-url' | 'credentials-in-url' | 'insecure-scheme' | 'bad-key', keyVariable: string): string;
+    /** The endpoint answered 2xx. `where` is the host only: a path or query can carry a secret. */
+    sendDelivered(where: string, status: string): string;
+    /** The receipt is written here and was not delivered; `status` is null when no answer arrived. */
+    sendFailed(where: string, status: string | null): string;
+    /** Prefixed ids whose part after the slash the catalogue prices under its own name. */
+    prefixedKnown(ids: string): string;
+    /** Unpriced ids that are Claude models as Bedrock or Vertex names them (#858). */
+    partnerUnpriced(ids: string): string;
+    partnerModel(platform: 'bedrock' | 'vertex', model: string | undefined): string;
+    /** Claude Code transcripts are priced at API list rates; on a plan, that is not what was paid. */
+    apiEquivalent(): string;
+    /** A --since/--until window no record falls in: refused, never a $0 bill. */
+    windowMatchesNothing(from: string, to: string): string;
+    /** The same, where what was read is rows of a ccusage report, alone or beside calls. */
+    windowMatchesNothingRows(from: string, to: string, mixed: boolean): string;
     written(file: string): string;
+    /** --git-range cannot be combined with a flag that sets the period, the project or an output. */
+    rangeConflict(flag: string): string;
+    /** git could not be run, or the directory is not inside a repository. */
+    rangeNoGit(): string;
+    rangeNoRepository(): string;
+    /** git did not know the range. */
+    rangeBad(range: string): string;
+    /** The range holds no commit, so it has no span. */
+    rangeEmpty(range: string): string;
+    rangeHeading(range: string): string;
+    rangeWindow(from: string, to: string, commits: number): string;
+    rangeInside(usd: string, calls: number, sessions: number): string;
+    rangeNothingInside(): string;
+    rangeStraddleHeading(count: number): string;
+    rangeStraddleRow(session: string, from: string, to: string, insideUsd: string, insideCalls: number, outsideUsd: string, outsideCalls: number): string;
+    rangeNoStraddle(): string;
+    /** What the figure is, and that it is not the cost of the change. */
+    rangeMeaning(): string;
+    rangeLeftOut(outsideCalls: number, otherProjects: number, otherSources: number, undated: number): string;
+    rangeUnpriced(calls: number): string;
+    /** --delivery without --git-range. */
+    deliveryNeedsRange(): string;
+    /** What git shows landed in the range: counts only (#825). */
+    rangeDelivered(commits: number, merges: number, pullRequests: number, days: number): string;
+    /** The figure divided by each count; null where the count is zero. */
+    rangeDividedBy(perCommit: string | null, perPullRequest: string | null, perDay: string | null): string;
+    /** No session inside the span, so nothing to divide. */
+    rangeDividedNothing(): string;
+    /** No record of any session read belongs to this repository's project folder. */
+    rangeNoProject(): string;
   };
 
   fromOpenrouter: {
@@ -756,6 +1028,52 @@ export interface CliMessages {
     ruleBad(file: string, at: number): string;
     rulesEmpty(file: string): string;
     written(file: string): string;
+  };
+
+  fromCcusage: {
+    noPath(): string;
+    notFound(path: string): string;
+    unparseable(): string;
+    written(file: string): string;
+    /** What was read, and what a row is: a period's total, never a call. */
+    summary(report: 'daily' | 'weekly' | 'monthly' | 'session', rows: number, records: number): string;
+    /** A report across every agent ccusage found. */
+    unified(agents: string): string;
+    /** Other reports in the same file, not added. */
+    sectionsLeftAside(report: string, others: string): string;
+    sessionsAcrossDays(count: number): string;
+    unnamedModel(count: number): string;
+    unreadable(count: number): string;
+    noBreakdown(count: number): string;
+    undated(count: number): string;
+    fastUnpriced(count: number, models: string): string;
+    unsplitTokens(tokens: number): string;
+    writeTtlUnsplit(count: number): string;
+    labelledByProject(count: number): string;
+    unruledProject(count: number): string;
+    projectNotGrouped(): string;
+    /** What ccusage's report never carried, which makes the bill a floor on it. */
+    notCarried(): string;
+    /** The log written is read as any other: its records are counted as calls downstream. */
+    logCountsCalls(): string;
+    comparisonHeading(): string;
+    colModel(): string;
+    colCcusage(): string;
+    colTrazum(reviewed: string): string;
+    colDifference(): string;
+    noFigure(): string;
+    unpriced(): string;
+    same(): string;
+    ceiling(model: string, ceiling: string, floor: string): string;
+    trazumUnpriced(models: string): string;
+    ccusageUnpriced(models: string): string;
+    allAgree(models: number, reviewed: string): string;
+    othersAgree(models: number): string;
+    /** Both sources named, and which one prices. */
+    sources(): string;
+    rulesUnreadable(file: string): string;
+    ruleBad(file: string, at: number): string;
+    rulesEmpty(file: string): string;
   };
 
   fromHelicone: {
@@ -882,6 +1200,8 @@ export interface CliMessages {
     noSessions(): string;
     byLabelHeading(): string;
     byModelHeading(): string;
+    /** Shown once a report spans two calendar months; the column is `bill.colMonth`. */
+    byMonthHeading(): string;
     findingsHeading(): string;
     colLabel(): string;
     colModel(): string;
@@ -894,6 +1214,13 @@ export interface CliMessages {
     colOutput(): string;
     sharesLine(input: string, cacheRead: string, cacheWrite: string, output: string): string;
     footer(): string;
+    written(path: string): string;
+  };
+
+  /** The PDF door: the HTML report's sentences, plus what only paper needs. */
+  pdf: {
+    /** The footer's page counter, on every page, because printed pages get separated. */
+    page(current: number, total: number): string;
     written(path: string): string;
   };
 
@@ -926,7 +1253,7 @@ export interface CliMessages {
 
   where: {
     hostHeading(): string;
-    subscription(host: string): string;
+    billingUnknown(host: string): string;
     noTarget(): string;
     sourceHeading(path: string): string;
     conflict(): string;
@@ -1179,6 +1506,43 @@ export interface CliMessages {
   };
 
   /**
+   * `check --base` (#785): each changed prompt's cost on the base branch and
+   * on the head. One section for the terminal and the Markdown report, so
+   * the two say the same thing about the same figures.
+   */
+  againstBase: {
+    /** `ref` as given, `sha` its short commit. */
+    heading(ref: string, sha: string): string;
+    columnTokens(): string;
+    columnCalls(): string;
+    columnBase(): string;
+    columnHead(): string;
+    columnPrice(): string;
+    notStated(): string;
+    perMonth(usd: string): string;
+    perCall(usd: string): string;
+    /** Every figure's price, and who said so on which day. */
+    price(perMTok: string, model: string, provider: string, readOn: string): string;
+    priceOverlay(perMTok: string, model: string, readOn: string): string;
+    promo(until: string): string;
+    totals(base: string, head: string, change: string): string;
+    perCallNote(count: number): string;
+    inputOnly(): string;
+    modelDefault(model: string): string;
+    unchanged(count: number): string;
+    nothingChanged(): string;
+    gateWithin(change: string, limit: string): string;
+    gateBreached(change: string, limit: string): string;
+    gateNotJudged(count: number): string;
+    unavailable(why: 'no-git' | 'not-a-repository' | 'no-commit', ref: string): string;
+    gateUnavailable(limit: string): string;
+    /** `--max-monthly-increase-usd` compares with a base, so it needs one. */
+    gateNeedsBase(): string;
+    /** Standard input has no base side to read. */
+    noStdin(): string;
+  };
+
+  /**
    * The cost baseline: recording one, and reporting drift from it.
    *
    * Separate from `check` because it answers a different question — "did this
@@ -1205,6 +1569,10 @@ export interface CliMessages {
     partCacheRead(): string;
     partCacheWrite(): string;
     partOutput(): string;
+    /** Web searches, a part billed per search rather than per token. */
+    partWebSearch(): string;
+    /** The same row as `part`, counting searches where `part` counts tokens. */
+    partSearches(name: string, usd: string, pct: string, searches: number): string;
     byLabelHeading(): string;
     byModelHeading(): string;
     row(name: string, usd: string, pct: string, calls: string): string;
@@ -1314,7 +1682,7 @@ export interface CliMessages {
      * history, and a total shows the sum and not the shape.
      */
     historyHeading(): string;
-    historyGrowth(label: string, model: string, first: string, last: string, turns: string): string;
+    historyGrowth(label: string, model: string, first: string, last: string, turns: string, conversations: number): string;
     /** A ceiling, and it says so — part of the growth is the user's own messages. */
     historyCeiling(usd: string, pct: string, flat: string, spent: string): string;
     /** No session field in the log, so the question cannot be asked. */
@@ -1467,6 +1835,12 @@ export interface CliMessages {
     inputFullRate(): string;
     assumedWriteTtl(calls: number): string;
     /**
+     * Rows billed at the dearer of two rates: a model priced by prompt length,
+     * and rows that sum requests without giving one prompt's length. The total
+     * is a ceiling on them, and the cheaper figure is printed beside it.
+     */
+    tierCeiling(rows: number, models: string, ceiling: string, floor: string): string;
+    /**
      * The period the log covers, when its records carry a clock. Stated and
      * never extrapolated: naming the span makes the reader's own monthly
      * arithmetic valid, while a per-month figure from a partial month would be
@@ -1484,6 +1858,8 @@ export interface CliMessages {
      */
     ttlFitExpires(label: string, model: string, gap: string): string;
     ttlFitExpiresBoth(label: string, model: string, gap: string): string;
+    /** A provider that sells one kind of entry: there is no longer TTL to suggest. */
+    ttlFitExpiresOnly(label: string, model: string, gap: string, ttl: string): string;
     ttlFitOverlong(label: string, model: string, gap: string, usd: string): string;
     ttlFitUnsettledGap(label: string, model: string, gap: string): string;
     ttlFitFits(label: string, model: string, gap: string): string;
@@ -1715,6 +2091,8 @@ export interface CliMessages {
      * summed with the move.
      */
     whatIfBatchOnTarget(batched: string, moved: string): string;
+    /** The target is priced by prompt length and some slices could not be placed in a band. */
+    whatIfTierCeiling(slices: number, target: string, floor: string): string;
     whatIfCacheBeyond(largest: string, min: string, noCache: string): string;
     whatIfSlice(label: string, model: string, current: string, target: string): string;
     /** A call the target's context window could not have accepted. */
@@ -1729,6 +2107,18 @@ export interface CliMessages {
       * a skip: a total quietly missing a day is the failure this refuses.
       */
     badGzip(file: string, detail: string): string;
+    /**
+     * A file too large to hold whole, read line by line with its message
+     * text set aside. Said, because a bill read differently from the others
+     * should say how.
+     */
+    readInParts(file: string, megabytes: number, slimmed: number): string;
+    /**
+     * A file that even line by line, with its text set aside, is more than
+     * one read can hold. An error naming the file and what to do, never the
+     * runtime's own "Invalid string length".
+     */
+    tooLargeToRead(file: string, megabytes: number): string;
     /**
      * `--dry-run`: readiness per capability, no bill. The question somebody
      * has before wiring CI, answered without making them read a report to
@@ -1796,7 +2186,8 @@ export interface CliMessages {
     /** What the answers that finished actually needed, for setting the cap. */
     truncatedCeiling(p95: string): string;
     readFiles(files: number, directory: string): string;
-    noLogsInDirectory(directory: string, extensions: string): string;
+    /** `folders`: it holds folders the walk did not go into, which is where coding agents keep their sessions. */
+    noLogsInDirectory(directory: string, extensions: string, folders: boolean): string;
     /**
      * The time window — the drill-down in time. Every figure below the line
      * describes a slice, so the line prints before any of them; clockless
@@ -1861,16 +2252,31 @@ export interface CliMessages {
     staked(usd: string): string;
     /** One action line: what to do, to which workload, on which model. */
     action(kind: PlanActionKind, label: string, model: string): string;
-    routeTo(model: string): string;
+    /** Where the calls go. `withBatch` is false when the action only routes: nothing is combined then. */
+    routeTo(model: string, withBatch: boolean): string;
     /** One assumption the log cannot confirm, localized from its typed form. */
     assume(assumption: PlanAssumption): string;
     /** The command that can check the assumption, when one exists. */
     check(command: string): string;
     /** Actions below --min-usd, counted out loud rather than dropped silently. */
     filtered(count: string, minUsd: string, worth: string): string;
+    /** Input and output the batch lever left out, and why. */
+    batchExcluded(usd: string): string;
     footer(): string;
     /** The plan saved as dated JSON — what 1.39's verify will hold it to. */
     wrote(path: string): string;
+    /** `--edits` with no `labels` in the configuration: there is no file to read. */
+    editsNeedLabels(): string;
+    /** `--reorder` without `--edits`: it is a step of an edit, not a plan of its own. */
+    reorderNeedsEdits(): string;
+    /** An edit's measured figure: the workload's bill as the log measured it. */
+    editMeasured(usd: string, calls: string, inputPerCall: string): string;
+    /** What the edit does to which file, with the estimator's tokens labelled as estimated. */
+    editChange(path: string, reordered: boolean, tokensBefore: string, tokensAfter: string): string;
+    /** How verify checks an edit. */
+    editCheck(): string;
+    /** A label the configuration maps to a file that produced no edit, and why. */
+    editSkipped(why: 'no-traffic' | 'unreadable' | 'not-tracked' | 'source-file' | 'unchanged', label: string, path: string): string;
   };
 
   /**
@@ -1928,6 +2334,16 @@ export interface CliMessages {
     allWithin(gates: string): string;
     webhookFailed(status: string): string;
     watching(minutes: string): string;
+    /** `--sessions` names each folder it reads, so nothing is read silently. */
+    readingSessions(agent: string, dir: string): string;
+    /** `--sessions` and `--payload` name two sources, and a cycle has one. */
+    sessionsAndPayload(): string;
+    /** Sessions were found and none of them holds usage a price can be put on. */
+    noSessionUsage(): string;
+    /** `--notify` on a platform with no notifier: said, and the other transports carry on. */
+    notifyUnavailable(command: string): string;
+    /** The notifier is there and refused, usually because nobody is at a desktop. */
+    notifyFailed(command: string, why: string): string;
   };
 
   /**
@@ -2081,6 +2497,10 @@ export interface CliMessages {
     batchUnobservable(): string;
     truncationObserved(retryBillUsd: string): string;
     cacheObserved(deltaUsd: string, outcome: VerifyOutcome): string;
+    /** An edit landed: the workload's input per call, before and after, measured. */
+    editObserved(before: string, after: string): string;
+    /** An edit did not land: the file still holds the text the plan was made from. */
+    editNotMade(path: string): string;
     /** The world's movement, measured: never a verdict, always both numbers. */
     attribution(callsBefore: string, callsAfter: string, outBefore: string, outAfter: string): string;
     gateFailed(failures: string, total: string): string;
@@ -2150,4 +2570,141 @@ export interface CliMessages {
     moneyIncomparableScenario(): string;
     moneyIncomparablePricing(was: string, now: string): string;
   };
+  /**
+   * `trazum weekly`: the week in Markdown, written to be read in an issue by
+   * somebody who did not run it.
+   *
+   * Every figure these sentences carry is handed in already formatted, and
+   * `strayFigures` reads the finished text back against the two weeks' bills,
+   * so a sentence here cannot introduce a number of its own. The three words a
+   * reader must never have to infer are in them: *measured* for the two
+   * weeks, *projected* for a saving that has not happened, and what `verify`
+   * will say afterwards.
+   */
+  weekly: {
+    heading(firstDay: string, lastDay: string): string;
+    billHeading(): string;
+    billTotal(usd: string, calls: string): string;
+    /** The week holds no call: said as that, never as a bill of nothing. */
+    noCalls(firstDay: string, lastDay: string): string;
+    colModel(): string;
+    colCalls(): string;
+    colUsd(): string;
+    moreModels(count: string): string;
+    unpriced(models: string, calls: string): string;
+    undated(count: string): string;
+    movedHeading(firstDay: string, lastDay: string): string;
+    /** The week before holds no call, so there is nothing to compare with. */
+    noWeekBefore(): string;
+    /** A ccusage report among what was read: refused, since the week counts calls and cuts at --until. */
+    ccusageRows(): string;
+    moved(delta: string, pct: string | null, now: string, before: string, calls: string): string;
+    unchanged(now: string, before: string): string;
+    moversHeading(): string;
+    mover(model: string, before: string, now: string, delta: string): string;
+    changesHeading(): string;
+    noChanges(): string;
+    projected(usd: string): string;
+    stake(usd: string): string;
+    measuredBefore(usd: string, calls: string): string;
+    moreChanges(count: string): string;
+    verifyHow(): string;
+    footer(): string;
+    /** The summary was not written: a figure in it is in neither week's bill. */
+    strayFigures(figures: string): string;
+    wrote(path: string): string;
+    /** The one sentence a desktop notification carries: the bill, and the movement when there is one to state. */
+    notifyUnavailable(command: string): string;
+    notifyFailed(command: string, why: string): string;
+    headline(usd: string, calls: string, delta: string | null, pct: string | null): string;
+  };
+  /** `trazum proactive`: what speaks first, turned on and off from one command. */
+  proactive: {
+    heading(): string;
+    item: Record<'statusline' | 'watch' | 'mcp', string>;
+    verdict: Record<'on' | 'off' | 'not-ready' | 'not-available' | 'could-not-tell', string>;
+    reason: Record<ProactiveCode, (params: Record<string, string>) => string>;
+    unknownAction(given: string): string;
+    unknownItem(given: string, allowed: string): string;
+    wouldTurnOn(item: string): string;
+    wouldTurnOff(item: string): string;
+    nothingToChange(item: string): string;
+    dryRunAsked(): string;
+    dryRunNoTerminal(): string;
+    askOn(item: string, files: string): string;
+    askOff(item: string, files: string): string;
+    didTurnOn(item: string): string;
+    didTurnOff(item: string): string;
+    declined(item: string): string;
+    failed(item: string, reason: string): string;
+    backupNote(suffix: string): string;
+    crontab(): string;
+  };
+  /** `trazum session-guard`: the Claude Code hook that warns and then stops at a dollar figure. */
+  sessionGuard: {
+    unknownAction(given: string): string;
+    /** The flags that were not given, by name: there is no default for any of them. */
+    refusedMissing(flags: string): string;
+    refusedAmount(flag: string, given: string): string;
+    refusedPolicy(given: string, allowed: string): string;
+    refusedWarnNotBelowStop(): string;
+    refusedFlag(flag: string): string;
+    /** What the hook says to the person; every figure is API-equivalent cost, never what was paid. */
+    warn(usd: string, warnUsd: string, stopUsd: string, atLeast: boolean): string;
+    block(usd: string, stopUsd: string, atLeast: boolean): string;
+    cannotTellOpen(why: string): string;
+    cannotTellClosed(why: string): string;
+    cause: Record<'no-transcript' | 'unreadable' | 'unparseable' | 'skipped', () => string>;
+    unpriced(models: string): string;
+    /** The settings file's shape, when it cannot be edited. */
+    settingsShape(file: string, key: string): string;
+    wouldInstall(): string;
+    wouldUninstall(): string;
+    askInstall(file: string): string;
+    askUninstall(file: string): string;
+    didInstall(file: string): string;
+    didUninstall(file: string): string;
+    declined(): string;
+    nothingToUninstall(): string;
+    alreadyInstalled(file: string): string;
+    dryRun(): string;
+    dryRunNoTerminal(): string;
+    failed(reason: string): string;
+    statusOn(file: string, warnUsd: string, stopUsd: string, policy: string): string;
+    statusOff(file: string): string;
+    statusPartial(file: string): string;
+    apiEquivalent(): string;
+    windows(): string;
+    noClaude(dir: string): string;
+  };
+  /** `trazum waste`: findings on a coding-agent session, priced from its own counts. */
+  waste: {
+    refusedFlag(flag: string): string;
+    noPath(): string;
+    notFound(path: string): string;
+    unreadable(path: string): string;
+    minReadsBad(given: string): string;
+    cannotTell(): string;
+    heading(calls: number, threads: number): string;
+    apiEquivalent(reviewed: string): string;
+    unpriced(models: string): string;
+    readsHeading(): string;
+    readsNone(minReads: number): string;
+    /** One path: reads, repeats, repeats measured, the prompt growth they caused, and the cost (null: nothing measured). */
+    readLine(reads: number, repeats: number, measured: number, tokens: number, usd: string | null): string;
+    readsOmitted(count: number): string;
+    readsTotal(usd: string, measured: number, repeats: number): string;
+    readsUnmeasured(repeats: number): string;
+    mcpHeading(): string;
+    mcpNoList(): string;
+    mcpAllCalled(loaded: number): string;
+    mcpSummary(loaded: number, called: number, source: 'transcript' | 'flag'): string;
+    mcpUnused(server: string, tools: number | null): string;
+    mcpNotPriced(): string;
+    claudeHeading(): string;
+    claudeNone(path: string): string;
+    claudeLine(bytes: number, tokens: number, calls: number, usd: string, low: string, high: string, bandPct: number): string;
+    nothingChanged(): string;
+  };
+
 }

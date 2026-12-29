@@ -55,12 +55,13 @@ const NAMED_AS = {
   email: /email addresses?\b/i,
   placeholder: /template placeholders?\b/i,
   'xml-tag': /XML\/HTML tags?\b/i,
+  quoted: /text inside quotation marks\b/i,
 };
 
 /** Every document that tells a reader what the optimiser will not touch. */
 const DOCUMENTS = [
   'README.md',
-  'ROADMAP.md',
+  'HISTORY.md',
   'packages/core/README.md',
   'docs/authoring-rules.md',
   '.claude/skills/trazum/SKILL.md',

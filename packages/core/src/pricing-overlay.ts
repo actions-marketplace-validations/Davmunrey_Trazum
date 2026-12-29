@@ -29,13 +29,17 @@ export const PRICING_MODEL_KEYS = [
   'outputPerMTok',
   'contextWindow',
   'cacheMinTokens',
-  'tier',
   'capability',
   'caching',
   'notes',
   'promo',
   'multipliers',
+  'inferenceGeoMultipliers',
+  'webSearchPerThousandUsd',
 ] as const;
+
+/** The geographies a provider prices differently, as `InferenceGeo` names them. */
+const INFERENCE_GEO_KEYS = ['us'] as const;
 
 const PROMO_KEYS = ['inputPerMTok', 'outputPerMTok', 'until'] as const;
 
@@ -54,9 +58,8 @@ const PROMO_KEYS = ['inputPerMTok', 'outputPerMTok', 'until'] as const;
  * has no batch API" should stop the advisory offering a discount nobody sells,
  * while "nobody has said" should fall back to the default.
  */
-const MULTIPLIER_KEYS = ['cacheRead', 'cacheWrite5m', 'cacheWrite1h', 'batch'] as const;
+const MULTIPLIER_KEYS = ['cacheRead', 'cacheWrite5m', 'cacheWrite1h', 'batch', 'batchCacheRead'] as const;
 
-const TIERS: ModelPricing['tier'][] = ['frontier', 'opus', 'sonnet', 'haiku', 'unknown'];
 const CAPABILITIES: Capability[] = ['small', 'mid', 'large', 'frontier', 'unknown'];
 const CACHING_MODES: CachingMode[] = ['explicit', 'automatic', 'none', 'unknown'];
 
@@ -160,7 +163,7 @@ function parseMultipliers(raw: unknown, label: string, source: string): CostMult
   }
 
   const multipliers: CostMultipliers = {};
-  for (const key of ['cacheRead', 'cacheWrite5m', 'cacheWrite1h'] as const) {
+  for (const key of ['cacheRead', 'cacheWrite5m', 'cacheWrite1h', 'batchCacheRead'] as const) {
     if (raw[key] === undefined) continue;
     /**
      * Zero is refused along with the negatives. A free cache read is not a price
@@ -177,6 +180,24 @@ function parseMultipliers(raw: unknown, label: string, source: string): CostMult
   return multipliers;
 }
 
+/**
+ * `tier` was a key on a model until 3.0.0, which removed it.
+ *
+ * Refused by name, ahead of the unknown-key check, so the reader is told what
+ * to write instead rather than offered the nearest spelling. Not ignored: a
+ * key somebody wrote and nothing reads is a setting that looks set. Checked on
+ * a parsed document and again on an overlay handed to `applyPricingOverlay` as
+ * an object, which no parser has read.
+ */
+function refuseTier(raw: unknown, id: string, source: string): void {
+  if (!isPlainObject(raw) || !('tier' in raw)) return;
+  throw new PricingOverlayError(
+    `"models.${id}.tier" was removed in 3.0.0. Write "capability" instead: ` +
+      'haiku is "small", sonnet is "mid", opus is "large", frontier is "frontier", unknown is "unknown"',
+    source,
+  );
+}
+
 function parseModel(
   raw: unknown,
   id: string,
@@ -185,6 +206,7 @@ function parseModel(
   if (!isPlainObject(raw)) {
     throw new PricingOverlayError(`"models.${id}" must be an object`, source);
   }
+  refuseTier(raw, id, source);
   rejectUnknownKeys(raw, PRICING_MODEL_KEYS, source, `models.${id}.`);
   if (Object.keys(raw).length === 0) {
     throw new PricingOverlayError(
@@ -238,15 +260,6 @@ function parseModel(
     }
     model.caching = raw.caching as CachingMode;
   }
-  if (raw.tier !== undefined) {
-    if (typeof raw.tier !== 'string' || !TIERS.includes(raw.tier as ModelPricing['tier'])) {
-      throw new PricingOverlayError(
-        `"models.${id}.tier" must be one of ${TIERS.join(', ')}`,
-        source,
-      );
-    }
-    model.tier = raw.tier as ModelPricing['tier'];
-  }
   if (raw.notes !== undefined) {
     if (typeof raw.notes !== 'string') {
       throw new PricingOverlayError(`"models.${id}.notes" must be a string`, source);
@@ -259,6 +272,37 @@ function parseModel(
   }
   if (raw.multipliers !== undefined) {
     model.multipliers = parseMultipliers(raw.multipliers, `models.${id}.multipliers`, source);
+  }
+  /*
+   * The multiplier a provider publishes for one geography, as the catalogue
+   * carries it on Claude 4.6 and later. Accepted so a catalogue row copied into
+   * an overlay is still a valid overlay row, and so a model added there can say
+   * what US-only inference costs on it. Zero and negatives are refused, as for
+   * every other rate here.
+   */
+  if (raw.inferenceGeoMultipliers !== undefined) {
+    const label = `models.${id}.inferenceGeoMultipliers`;
+    const geo = raw.inferenceGeoMultipliers;
+    if (!isPlainObject(geo)) {
+      throw new PricingOverlayError(`"${label}" must be an object such as {"us": 1.1}`, source);
+    }
+    rejectUnknownKeys(geo, INFERENCE_GEO_KEYS, source, `${label}.`);
+    model.inferenceGeoMultipliers = {};
+    if (geo.us !== undefined) model.inferenceGeoMultipliers.us = positiveNumber(geo.us, `${label}.us`, source);
+  }
+  /*
+   * A per-search fee, in dollars per 1,000 searches, as the catalogue carries
+   * it on every Claude row. Accepted for the same two reasons: a copied row
+   * stays valid, and a contract price for searches can be stated. Zero and
+   * negatives are refused like every other rate; a row with no searches to
+   * price simply leaves the key out.
+   */
+  if (raw.webSearchPerThousandUsd !== undefined) {
+    model.webSearchPerThousandUsd = positiveNumber(
+      raw.webSearchPerThousandUsd,
+      `models.${id}.webSearchPerThousandUsd`,
+      source,
+    );
   }
 
   return model;
@@ -320,6 +364,7 @@ export function applyPricingOverlay(
 ): PricingCatalogue {
   const overridden: string[] = [];
   const added: string[] = [];
+  for (const [id, patch] of Object.entries(overlay.models)) refuseTier(patch, id, source);
 
   const models = base.models.map((model) => {
     const patch = overlay.models[model.id];
@@ -353,7 +398,7 @@ export function applyPricingOverlay(
     // `cacheMinTokens` is checked for `undefined` and not for falsiness, so an
     // explicit `null` counts as supplied. That is the point of it: saying "not
     // known" is an answer, leaving it out is not.
-    const missing = (['displayName', 'inputPerMTok', 'outputPerMTok', 'contextWindow', 'cacheMinTokens', 'tier', 'capability'] as const).filter(
+    const missing = (['displayName', 'inputPerMTok', 'outputPerMTok', 'contextWindow', 'cacheMinTokens', 'capability'] as const).filter(
       (key) => patch[key] === undefined,
     );
     if (missing.length > 0) {

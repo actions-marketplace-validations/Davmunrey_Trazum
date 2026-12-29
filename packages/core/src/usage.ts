@@ -1,4 +1,5 @@
-import { effectivePricing, multipliersFor } from './pricing.js';
+import { cacheTtlOf, effectivePricing, multipliersFor } from './pricing.js';
+import { billedAt, promptSizeOf, webSearchUsdOf } from './billing.js';
 import { createConversationTracker } from './conversation.js';
 import { createOutputShapeTracker } from './output-shape.js';
 import { createInputShapeTracker } from './input-shape.js';
@@ -139,6 +140,19 @@ export interface UsageRecord {
    */
   session: string | null;
   /**
+   * A conversation inside the session, when the session ran more than one: a
+   * Claude Code subagent, which shares its session's id and keeps a context of
+   * its own. Read from `thread`.
+   *
+   * The findings that follow a conversation turn by turn (how its input grows,
+   * whether a turn repeats or retries the last, whether the cache TTL fits the
+   * gaps, a write never read back) group by session **and** thread, because a
+   * subagent's turns are not the main thread's. What a session costs, and the
+   * per-session budget, stay by session: a session costs its subagents too.
+   * Like the session key, it is grouped by and never shown.
+   */
+  thread?: string;
+  /**
    * When the call happened, as epoch milliseconds, or `null` when the log does
    * not say.
    *
@@ -159,6 +173,83 @@ export interface UsageRecord {
    * must not congratulate a log that never measured.
    */
   truncated: boolean | null;
+  /**
+   * How many requests this record sums, when it sums more than one.
+   *
+   * Absent on a record that is one call, which is every record a per-call log
+   * holds. A number above one, or `null` for "a sum, count not given", is a
+   * row out of a usage report: an Anthropic or OpenAI bucket, an OpenRouter
+   * day. It matters to a model priced by prompt length, because a request is
+   * priced on its own prompt and a row of many requests does not say any one
+   * of them. Such a row is priced at the dearer rate unless its whole prompt
+   * total is at or under the line, and the report says so.
+   *
+   * Read from `requests` when it is a positive integer or `null`; anything
+   * else is not this field, because a log that already uses the name for
+   * something of its own should not lose its records to it.
+   */
+  requests?: number | null;
+  /**
+   * The speed the provider says the call ran at, when the log kept it:
+   * Anthropic's `usage.speed`, `"fast"` or `"standard"`. Fast mode bills the
+   * same tokens at a multiple of the standard rates (`kind: 'speed'` tiers in
+   * the catalogue). Absent on every log that does not record it, and then the
+   * call is priced at the standard rate, because fast mode is an explicit
+   * opt-in that every response names.
+   */
+  speed?: string;
+  /**
+   * The service tier the provider says answered, when the log kept it:
+   * OpenAI's top-level `service_tier`, `"flex"`, `"priority"` or `"fast"`,
+   * `"ultrafast"`, or `"default"`. Flex bills about half the standard rate
+   * and Fast up to twice, from tables of their own (`serviceTiers` in the
+   * catalogue). Absent, or `"default"`, is the standard rate.
+   */
+  serviceTier?: string;
+  /**
+   * The geography the provider says the call ran in, when the log kept it:
+   * Anthropic's `usage.inference_geo`, `"us"`, `"global"` or
+   * `"not_available"`. US-only inference bills 1.1x on Claude 4.6 and later
+   * (`inferenceGeoMultipliers` in the catalogue). Absent, global and
+   * not-available are the row's own price.
+   */
+  inferenceGeo?: string;
+  /**
+   * True when the call ran on the provider's Batch API, which bills it at the
+   * row's batch ratio (half the standard rate at Anthropic and OpenAI). Read
+   * from Anthropic's `usage.service_tier: "batch"`, which every Messages
+   * response carries, or from a record-level `batch: true`, which the usage
+   * report converters write for a batch row. Absent is not batch.
+   */
+  batch?: true;
+  /**
+   * True when something waited on the answer: a person in a conversation, or
+   * an agent whose next step needed it. The Batch API answers within a day,
+   * so a call like this cannot move to it, and the batch lever leaves it out
+   * (`batchExcludedUsd` on the breakdown) instead of asking the reader whether
+   * a turn of their coding agent "can wait for a batch window".
+   *
+   * Read from a record-level `interactive: true`, which is what the agent
+   * session converters write on every line: `from-claude-code`, `from-codex`
+   * and `from-gemini-cli`. Absent says nothing either way. A log that marks
+   * none of its calls is read as it always was, because most logs never
+   * recorded who was waiting.
+   */
+  interactive?: true;
+  /**
+   * Web searches the call ran, when the log counted any: Anthropic's
+   * `usage.server_tool_use.web_search_requests`, which every Messages
+   * response and every Claude Code log line carries once a search has run.
+   * Billed per search at the row's `webSearchPerThousandUsd`, flat, on top of
+   * the tokens. Absent is none.
+   */
+  webSearchRequests?: number;
+  /**
+   * Set when an OpenAI-shaped line split its cache writes by lifetime and the
+   * parts did not add up to the total. The lifetime is then unknown even on a
+   * model whose unsplit writes are known to be the short kind.
+   */
+  writeSplitContradicted?: true;
 }
 
 /** What a set of calls cost, split by where the money went. */
@@ -239,6 +330,61 @@ export interface UsageBreakdown {
   truncatedOutputUsd: number;
   /** Calls that recorded a stop reason at all, truncated or not. */
   stopReasonCalls: number;
+  /**
+   * Records billed at the dearer of two rates because which one applied could
+   * not be decided, and what they cost each way.
+   *
+   * A model priced by prompt length bills each request on its own prompt, and
+   * a row that sums requests does not say any one prompt's length. Those rows
+   * are billed at the dearer rate, so `totalUsd` is a ceiling on them and never
+   * a figure that flatters; `tierCeilingUsd` is what they contribute to it and
+   * `tierFloorUsd` what the same tokens come to at the cheaper rate. The true
+   * bill for them is between the two, and a report that printed only the
+   * ceiling would be right and useless.
+   */
+  tierCeilingCalls: number;
+  tierCeilingUsd: number;
+  tierFloorUsd: number;
+  /**
+   * Web searches, and what they cost.
+   *
+   * Billed per search, not per token, so none of the token lines above holds
+   * them: `webSearchUsd` is its own part of `totalUsd`, at each model's
+   * `webSearchPerThousandUsd`. It is flat, the same on the Batch API, in
+   * fast mode and on US-only inference, because the provider says so for
+   * the first and states the other two for tokens only.
+   *
+   * `webSearchUnpricedRequests` are searches counted on a model whose row
+   * publishes no per-search fee. They are left out of `totalUsd` and named,
+   * the same treatment an unknown model gets, rather than billed at a rate
+   * taken from another provider.
+   */
+  webSearchRequests: number;
+  webSearchUsd: number;
+  webSearchUnpricedRequests: number;
+  /**
+   * What the calls priced at the Batch API rate cost in tokens: already inside
+   * the four token lines above, and said apart so a provider's own batch
+   * charge can be set against it (`reconcile`) rather than against the whole
+   * difference. Their searches are in `webSearchUsd`, at the same fee as any.
+   */
+  batchUsd: number;
+  /**
+   * The input and output the Batch API lever leaves out, in tokens and in
+   * dollars at each call's own rate: calls already billed at the batch rate,
+   * which cannot be halved twice, and calls something waited on
+   * (`interactive` on the record), which cannot wait a day.
+   *
+   * Already inside `inputTokens`, `outputTokens`, `inputUsd` and `outputUsd`.
+   * Input and output only, because those are the two lines the lever prices.
+   * Tokens as well as dollars, because a batch saving on another model's rates
+   * is priced from the tokens. Written as what is left out, never as what is
+   * left in, so a document from before the fields existed reads as zero and
+   * prices the lever as it always did.
+   */
+  batchExcludedInputTokens: number;
+  batchExcludedOutputTokens: number;
+  batchExcludedUsd: number;
 }
 
 /**
@@ -263,6 +409,8 @@ export interface FieldCoverage {
   cacheTtl: number;
   /** Records that wrote to the cache at all — the denominator for `cacheTtl`. */
   cacheWrites: number;
+  /** Records marked `interactive`: something waited on the answer. */
+  interactive: number;
   /** Every record that parsed, priced or not — the denominator for the rest. */
   parsed: number;
 }
@@ -575,6 +723,8 @@ export interface UsageShares {
   cacheRead: number;
   cacheWrite: number;
   output: number;
+  /** Web searches, billed per search. Zero on a bill that ran none. */
+  webSearch: number;
 }
 
 const EMPTY = (): UsageBreakdown => ({
@@ -597,6 +747,16 @@ const EMPTY = (): UsageBreakdown => ({
   truncatedCalls: 0,
   truncatedOutputUsd: 0,
   stopReasonCalls: 0,
+  tierCeilingCalls: 0,
+  tierCeilingUsd: 0,
+  tierFloorUsd: 0,
+  webSearchRequests: 0,
+  webSearchUsd: 0,
+  webSearchUnpricedRequests: 0,
+  batchUsd: 0,
+  batchExcludedInputTokens: 0,
+  batchExcludedOutputTokens: 0,
+  batchExcludedUsd: 0,
 });
 
 /**
@@ -633,7 +793,7 @@ function readCount(...candidates: unknown[]): Count {
 }
 
 /** Zero for an absent count. Callers reject corrupt ones before reaching this. */
-const valueOf = (count: Count): number => (count.kind === 'ok' ? count.value : 0);
+const countOf = (count: Count): number => (count.kind === 'ok' ? count.value : 0);
 
 /**
  * One line of a usage log, or `null` when it is not one.
@@ -713,12 +873,37 @@ export function parseUsageLine(line: string): UsageRecord | null {
    * in `prompt_tokens`**, while Anthropic reports them separately and does not.
    * Subtracting in one case and not the other is the difference between a correct
    * bill and one that charges the cached half twice.
+   *
+   * **And the Responses API spells it `input_tokens_details`**, under an
+   * `input_tokens` that likewise includes the cached tokens. Only the Chat
+   * Completions spelling was read, so a Responses log, OpenAI's default API,
+   * billed every cached token at the full input rate: a call that read 90,000
+   * of its 100,000 tokens from the cache came out four times its price, and the
+   * cache verdict said caching was never used.
+   *
+   * GPT-5.6 and later also report `cache_write_tokens` in the same object,
+   * inside the same total, and bill them at 1.25x input. They are subtracted
+   * with the cached tokens and land in the write bucket, whose TTL the model
+   * states (`cacheTtl`): one kind of entry, so nothing about it is assumed.
    */
+  const detailsRaw = usage.prompt_tokens_details ?? usage.input_tokens_details;
   const details =
-    typeof usage.prompt_tokens_details === 'object' && usage.prompt_tokens_details !== null
-      ? (usage.prompt_tokens_details as Record<string, unknown>)
-      : null;
+    typeof detailsRaw === 'object' && detailsRaw !== null ? (detailsRaw as Record<string, unknown>) : null;
   const openAiCached = details ? readCount(details.cached_tokens) : ({ kind: 'absent' } as Count);
+  const openAiWrite = details ? readCount(details.cache_write_tokens) : ({ kind: 'absent' } as Count);
+  /*
+   * The same writes split by lifetime, in the Responses API since the
+   * 12-hour entry: `ttl_30m_tokens` at 1.25x input and `ttl_12h_tokens` at
+   * 2.5x, which "sum to cache_write_tokens" and are "both returned, including
+   * when one is zero" (OpenAI's prompt-caching guide). So a write with no
+   * split was a 30-minute one: Chat Completions, or a log from before the
+   * 12-hour entry existed. Read as one, a 12-hour write cost half its price.
+   */
+  const openAiSplitRaw = details?.cache_write_tokens_details;
+  const openAiSplit =
+    typeof openAiSplitRaw === 'object' && openAiSplitRaw !== null ? (openAiSplitRaw as Record<string, unknown>) : null;
+  const openAiWrite30m = openAiSplit ? readCount(openAiSplit.ttl_30m_tokens) : ({ kind: 'absent' } as Count);
+  const openAiWrite12h = openAiSplit ? readCount(openAiSplit.ttl_12h_tokens) : ({ kind: 'absent' } as Count);
 
   /**
    * Anthropic splits cache writes by time-to-live, and the two cost different
@@ -752,6 +937,33 @@ export function parseUsageLine(line: string): UsageRecord | null {
   const geminiCached = geminiMeta
     ? readCount(geminiMeta.cachedContentTokenCount)
     : ({ kind: 'absent' } as Count);
+  /**
+   * The two Gemini counts that sit outside `promptTokenCount` and
+   * `candidatesTokenCount` and are still billed. The SDK's own definitions
+   * (`@google/genai`, `UsageMetadata`): `thoughtsTokenCount` is "the model's
+   * generated 'thoughts' output", priced as output, and
+   * `toolUsePromptTokenCount` is "the results from tool executions, which are
+   * provided back to the model as input", priced as input; and
+   * `totalTokenCount` "is the sum of prompt, candidates, tool-use prompt and
+   * thoughts". Reading only the first two priced every thinking model's
+   * reasoning at zero: on Gemini 2.5 Pro and 3.1 Pro that is often most of the
+   * output, and it was the flattering direction.
+   */
+  const geminiThoughts = geminiMeta ? readCount(geminiMeta.thoughtsTokenCount) : ({ kind: 'absent' } as Count);
+  const geminiToolPrompt = geminiMeta ? readCount(geminiMeta.toolUsePromptTokenCount) : ({ kind: 'absent' } as Count);
+
+  /**
+   * Anthropic's server tools, counted per use rather than per token:
+   * `usage.server_tool_use.web_search_requests` is the searches this call ran
+   * and was billed for, $10 per 1,000 on top of the tokens. Read under the
+   * same rule as every count here, so a present and unreadable figure rejects
+   * the line instead of becoming a free search.
+   */
+  const serverTools =
+    typeof usage.server_tool_use === 'object' && usage.server_tool_use !== null
+      ? (usage.server_tool_use as Record<string, unknown>)
+      : null;
+  const webSearch = serverTools ? readCount(serverTools.web_search_requests) : ({ kind: 'absent' } as Count);
 
   const counts: Record<string, Count> = {
     input: readCount(
@@ -769,9 +981,15 @@ export function parseUsageLine(line: string): UsageRecord | null {
     cacheRead: readCount(usage.cache_read_input_tokens, usage.cacheReadTokens),
     cacheWrite: readCount(usage.cache_creation_input_tokens, usage.cacheWriteTokens),
     openAiCached,
+    openAiWrite,
+    openAiWrite30m,
+    openAiWrite12h,
     geminiCached,
+    geminiThoughts,
+    geminiToolPrompt,
     write5m,
     write1h,
+    webSearch,
   };
 
   // Any field present and unreadable rejects the line. See `readCount`.
@@ -790,25 +1008,44 @@ export function parseUsageLine(line: string): UsageRecord | null {
 
   // Both providers that fold cached tokens into the prompt count, one
   // subtraction. They cannot coexist on a record: the shapes share no field.
-  const cached = valueOf(counts.openAiCached!) + valueOf(counts.geminiCached!);
-  const flatWrite = valueOf(counts.cacheWrite!);
-  const split5m = valueOf(counts.write5m!);
-  const split1h = valueOf(counts.write1h!);
+  const cached = countOf(counts.openAiCached!) + countOf(counts.geminiCached!);
+  // Inside the OpenAI total like the cached tokens, and taken out of it the same way.
+  const openAiWritten = countOf(counts.openAiWrite!);
+  const flatWrite = countOf(counts.cacheWrite!);
+  const split5m = countOf(counts.write5m!);
+  const split1h = countOf(counts.write1h!);
   const hasSplit = counts.write5m!.kind === 'ok' || counts.write1h!.kind === 'ok';
+  // OpenAI's lifetimes, taken only when they add up to the writes they split.
+  const openAiSplitGiven = counts.openAiWrite30m!.kind === 'ok' || counts.openAiWrite12h!.kind === 'ok';
+  const openAiSplitAgrees =
+    counts.openAiWrite30m!.kind === 'ok' && counts.openAiWrite12h!.kind === 'ok'
+      && countOf(counts.openAiWrite30m!) + countOf(counts.openAiWrite12h!) === openAiWritten;
+  const openAiLong = openAiSplitAgrees ? countOf(counts.openAiWrite12h!) : 0;
 
   return {
     model,
-    inputTokens: Math.max(0, valueOf(counts.input!) - cached),
+    inputTokens: Math.max(0, countOf(counts.input!) - cached - openAiWritten) + countOf(counts.geminiToolPrompt!),
     cacheReadTokens: counts.cacheRead!.kind === 'ok' ? counts.cacheRead!.value : cached,
     /**
      * The split when the log carries it, the flat number otherwise — and
      * `writeTtlKnown` says which, so the report can admit that a rate was assumed
      * rather than quietly choosing the cheaper one.
      */
-    cacheWrite5mTokens: hasSplit ? split5m : flatWrite,
-    cacheWrite1hTokens: hasSplit ? split1h : 0,
-    writeTtlKnown: hasSplit || flatWrite === 0,
-    outputTokens: valueOf(counts.output!),
+    /*
+     * The short and the long write, whatever each provider calls them:
+     * Anthropic's 5-minute and 1-hour entries, OpenAI's 30-minute and
+     * 12-hour ones. Priced by the model's `cacheWrite5m` and `cacheWrite1h`.
+     */
+    cacheWrite5mTokens: (hasSplit ? split5m : flatWrite) + openAiWritten - openAiLong,
+    cacheWrite1hTokens: (hasSplit ? split1h : 0) + openAiLong,
+    /*
+     * A split states the lifetime. A `cache_write_tokens` with none does not
+     * by itself: Kimi uses the same field and sells two entries at two prices.
+     * On OpenAI's own models it does (see above), which `profileUsage` decides
+     * by the model, since the line alone cannot say whose API wrote it.
+     */
+    writeTtlKnown: hasSplit || (flatWrite === 0 && (openAiSplitGiven ? openAiSplitAgrees : openAiWritten === 0)),
+    outputTokens: countOf(counts.output!) + countOf(counts.geminiThoughts!),
     /**
      * Trimmed and internally normalised: any whitespace run becomes one space.
      * A label is a workload name, and it is also used as half of structured keys
@@ -825,6 +1062,7 @@ export function parseUsageLine(line: string): UsageRecord | null {
      * nobody sets measures nothing.
      */
     session: nameOf(record.session) ?? nameOf(record.conversation_id),
+    ...(nameOf(record.thread) === null ? {} : { thread: nameOf(record.thread)! }),
     /**
      * Read from either spelling, for the same reason `session` is: `outcome`
      * in a log somebody wrote for this, `trazum_outcome` in one where a
@@ -846,7 +1084,55 @@ export function parseUsageLine(line: string): UsageRecord | null {
       if (typeof reason !== 'string') return null;
       return reason === 'max_tokens' || reason === 'length' || reason === 'MAX_TOKENS';
     })(),
+    ...requestsOf(record.requests),
+    /*
+     * Anthropic's `usage.speed`, "fast" or "standard": fast mode bills the
+     * same tokens at a multiple of the standard rates, so a log that kept the
+     * field is priced by it. Absent stays absent, which prices as standard.
+     */
+    ...(typeof usage.speed === 'string' && usage.speed !== '' ? { speed: usage.speed } : {}),
+    /*
+     * OpenAI's `service_tier`, which a Chat Completions or Responses object
+     * carries at the top level beside `usage`, and names the tier that
+     * actually ran: a Fast request downgraded under load says "default" and
+     * is billed at the standard rate. Priced from that tier's own table.
+     */
+    ...(typeof record.service_tier === 'string' && record.service_tier !== ''
+      ? { serviceTier: record.service_tier }
+      : {}),
+    /*
+     * Anthropic's `usage.inference_geo`, which every Messages response and
+     * every Claude Code log line carries: "us" bills 1.1x on Claude 4.6 and
+     * later, "global" and "not_available" do not.
+     */
+    ...(typeof usage.inference_geo === 'string' && usage.inference_geo !== ''
+      ? { inferenceGeo: usage.inference_geo }
+      : {}),
+    /*
+     * The Batch API, billed at half the standard rate by both providers.
+     * Anthropic names it in `usage.service_tier` ("standard", "priority" or
+     * "batch"); a converted usage report row says `batch: true`. OpenAI's
+     * response-level `service_tier` never says "batch", so the two readings
+     * cannot collide on a flat record.
+     */
+    ...(record.batch === true || usage.service_tier === 'batch' ? { batch: true as const } : {}),
+    /* Said by the record alone: nothing a provider returns names who was waiting. */
+    ...(record.interactive === true ? { interactive: true as const } : {}),
+    ...(countOf(webSearch) > 0 ? { webSearchRequests: countOf(webSearch) } : {}),
+    ...(openAiSplitGiven && !openAiSplitAgrees ? { writeSplitContradicted: true as const } : {}),
   };
+}
+
+/**
+ * `requests`, when it is this field: a positive integer or `null`.
+ *
+ * One is the same as absent, so it is left absent and a per-call record stays
+ * the shape it always was.
+ */
+function requestsOf(value: unknown): { requests?: number | null } {
+  if (value === null) return { requests: null };
+  if (typeof value === 'number' && Number.isInteger(value) && value > 1) return { requests: value };
+  return {};
 }
 
 /**
@@ -925,6 +1211,7 @@ function countInto(into: UsageBreakdown, record: UsageRecord): void {
     into.stopReasonCalls += 1;
     if (record.truncated) into.truncatedCalls += 1;
   }
+  into.webSearchRequests += record.webSearchRequests ?? 0;
 }
 
 function add(into: UsageBreakdown, record: UsageRecord, catalogue: PricingCatalogue, on: Date): boolean {
@@ -944,9 +1231,52 @@ function add(into: UsageBreakdown, record: UsageRecord, catalogue: PricingCatalo
   if (!model) return false;
 
   countInto(into, record);
-  const { inputPerMTok, outputPerMTok } = effectivePricing(model, on);
-  const rates = multipliersFor(model);
+  /**
+   * **Each call at the price of its own moment.** A bill is history: a call
+   * made inside a promotion was billed at the promotional rate, a DeepSeek
+   * call at 03:00 UTC on a weekday was billed at peak, and a call before a
+   * published price change was billed at the old price. Priced at the report's
+   * date instead, every one of those came out at whatever applied the day the
+   * report ran: a clock-priced log read during peak hours was all peak, and an
+   * August log read in October lost its August promotion. `on` is the date for
+   * a record that carries no clock, which is the only thing it can mean here.
+   */
+  const at = billedAt(record, on);
+  /**
+   * **Each request on its own prompt.** A model priced by prompt length counts
+   * every input token a request carried, cache reads and writes included, and
+   * a record that is one call says exactly that. A record that sums requests
+   * gives only a bound: no request in it was larger than the whole row.
+   */
+  const priced = effectivePricing(model, at, promptSizeOf(record));
+  const { inputPerMTok, outputPerMTok } = priced;
+  // Dated, like the rate above: a repriced cache read is part of the reprice.
+  // And for the same kind of call: a batch call reads the cache at the Batch table's price.
+  const rates = multipliersFor(model, at, priced);
   const per = (tokens: number, rate: number): number => (tokens / 1_000_000) * rate;
+  const recordUsd = (input: number, output: number): number =>
+    per(record.inputTokens, input) +
+    per(record.cacheReadTokens, input * rates.cacheRead) +
+    per(record.cacheWrite5mTokens, input * rates.cacheWrite5m) +
+    per(record.cacheWrite1hTokens, input * rates.cacheWrite1h) +
+    per(record.outputTokens, output);
+  if (priced.batch === true) into.batchUsd += recordUsd(inputPerMTok, outputPerMTok);
+  /*
+   * What the batch lever must not count: a call the log says ran on the Batch
+   * API, and a call something waited on. By the record, not by the price: a
+   * batch call on a model with no batch rate is still a call that was batched.
+   */
+  if (record.batch === true || record.interactive === true) {
+    into.batchExcludedInputTokens += record.inputTokens;
+    into.batchExcludedOutputTokens += record.outputTokens;
+    into.batchExcludedUsd += per(record.inputTokens, inputPerMTok) + per(record.outputTokens, outputPerMTok);
+  }
+  const floor = priced.tier?.decided === false ? priced.tier.floor : undefined;
+  if (floor !== undefined) {
+    into.tierCeilingCalls += 1;
+    into.tierCeilingUsd += recordUsd(inputPerMTok, outputPerMTok);
+    into.tierFloorUsd += recordUsd(floor.inputPerMTok, floor.outputPerMTok);
+  }
 
   into.inputUsd += per(record.inputTokens, inputPerMTok);
   into.cacheReadUsd += per(record.cacheReadTokens, inputPerMTok * rates.cacheRead);
@@ -984,14 +1314,27 @@ function add(into: UsageBreakdown, record: UsageRecord, catalogue: PricingCatalo
     record.cacheReadTokens + record.cacheWrite5mTokens + record.cacheWrite1hTokens,
     inputPerMTok,
   );
+  /**
+   * Web searches, per search and flat. Read off the row rather than through
+   * `effectivePricing`, which is the token rate with every multiplier the call
+   * earned, and not one of those multipliers reaches a search: the Batch API
+   * prices it "the same", and US-only inference and fast mode scale tokens.
+   */
+  const searches = record.webSearchRequests ?? 0;
+  if (searches > 0 && model.webSearchPerThousandUsd === undefined) into.webSearchUnpricedRequests += searches;
+  into.webSearchUsd += webSearchUsdOf(record, model);
   into.totalUsd =
-    into.inputUsd + into.cacheReadUsd + into.cacheWriteUsd + into.outputUsd;
+    into.inputUsd + into.cacheReadUsd + into.cacheWriteUsd + into.outputUsd + into.webSearchUsd;
   return true;
 }
 
 export interface UsageProfileOptions {
   catalogue: PricingCatalogue;
-  /** Date the prices are read at, so a promotional rate resolves the same way. */
+  /**
+   * The date a record with no timestamp is priced at, and the date the
+   * forward-looking findings (levers, what-ifs) are priced at. A record that
+   * carries its own `ts` is billed at its own moment: see `add`.
+   */
   on?: Date;
   /**
    * Profile only the records carrying this label — the drill-down, once the
@@ -1060,7 +1403,7 @@ export function profileUsage(text: string, options: UsageProfileOptions): UsageP
   const outcomesByModel = new Map<string, Map<string, { calls: number; usd: number }>>();
   const unrecordedByLabel = new Map<string, number>();
   const unrecordedByModel = new Map<string, number>();
-  const coverage = { label: 0, session: 0, outcome: 0, ts: 0, stopReason: 0, cacheTtl: 0, cacheWrites: 0, parsed: 0 };
+  const coverage = { label: 0, session: 0, outcome: 0, ts: 0, stopReason: 0, cacheTtl: 0, cacheWrites: 0, interactive: 0, parsed: 0 };
   /**
    * Raw lines already seen, for the duplicate check. Bounded by the number of
    * *timestamped* lines — the price of catching a doubled bill, paid only on
@@ -1089,10 +1432,36 @@ export function profileUsage(text: string, options: UsageProfileOptions): UsageP
     const line = lines[i]!.trim();
     if (line === '') continue;
 
-    const record = parseUsageLine(line);
+    let record = parseUsageLine(line);
     if (!record) {
       skippedLines.push(i + 1);
       continue;
+    }
+    /**
+     * A write whose TTL the line did not state is an assumption only where
+     * there was a choice. `cache_write_tokens` carries no TTL: on Kimi K3,
+     * which sells a 5-minute and a 1-hour entry, the cheaper is assumed and
+     * the report says so; on OpenAI's GPT-5.6 and later, which sell one, and
+     * on its earlier models, whose writes cost what input costs whatever they
+     * last, there is nothing to assume and nothing is said.
+     */
+    if (!record.writeTtlKnown) {
+      const priced = catalogue.byId.get(record.model);
+      // One kind of entry, or two at one price: an assumption that cannot move the bill is not one.
+      if (
+        priced !== undefined
+        && (cacheTtlOf(priced).longerMs === null
+          || multipliersFor(priced).cacheWrite1h === multipliersFor(priced).cacheWrite5m
+          /*
+           * OpenAI returns the 30-minute and 12-hour split whenever a 12-hour
+           * write is possible, "both fields ... including when one is zero",
+           * so on its models an unsplit write is the 30-minute kind. The
+           * guide's rule, not a guess; Kimi's same field gets no such rule.
+           */
+          || (priced.provider === 'openai' && !record.writeSplitContradicted))
+      ) {
+        record = { ...record, writeTtlKnown: true };
+      }
     }
 
     // The drill-down: after the skip accounting, so a corrupt line is reported
@@ -1122,6 +1491,7 @@ export function profileUsage(text: string, options: UsageProfileOptions): UsageP
      */
     coverage.parsed += 1;
     if (record.label !== null) coverage.label += 1;
+    if (record.interactive === true) coverage.interactive += 1;
     if (record.session !== null) coverage.session += 1;
     if (record.outcome !== null) coverage.outcome += 1;
     if (record.ts !== null) coverage.ts += 1;
@@ -1137,13 +1507,22 @@ export function profileUsage(text: string, options: UsageProfileOptions): UsageP
       spanTo = Math.max(spanTo, record.ts);
       spanCalls += 1;
     }
-    conversations.add(record);
+    /*
+      A conversation is a session's thread. Every finding that reads one turn
+      after the last reads it per thread; what a session costs stays the
+      whole session's, its subagents included.
+    */
+    const conversation =
+      record.thread === undefined || record.session === null
+        ? record
+        : { ...record, session: `${record.session}\u0000${record.thread}` };
+    conversations.add(conversation);
     output.add(record);
     input.add(record);
-    repeats.add(record);
-    truncRetries.add(record);
-    ttlFit.add(record);
-    ledger.add(record);
+    repeats.add(conversation);
+    truncRetries.add(conversation);
+    ttlFit.add(conversation);
+    ledger.add(conversation);
     sessionCosts.add(record);
 
     const usdBefore = total.totalUsd;
@@ -1403,12 +1782,167 @@ export function profileUsage(text: string, options: UsageProfileOptions): UsageP
  */
 export function sharesOf(breakdown: UsageBreakdown): UsageShares {
   const { totalUsd } = breakdown;
-  if (totalUsd <= 0) return { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  if (totalUsd <= 0) return { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, webSearch: 0 };
   return {
     input: breakdown.inputUsd / totalUsd,
     cacheRead: breakdown.cacheReadUsd / totalUsd,
     cacheWrite: breakdown.cacheWriteUsd / totalUsd,
     output: breakdown.outputUsd / totalUsd,
+    webSearch: breakdown.webSearchUsd / totalUsd,
+  };
+}
+
+/** One calendar month of a bill, UTC. */
+export interface MonthSpend {
+  /** `YYYY-MM`, UTC. */
+  month: string;
+  /** The first and last UTC day of the month, the `--since`/`--until` that bill it alone. */
+  firstDay: string;
+  lastDay: string;
+  calls: number;
+  usd: number;
+}
+
+/** A bill by calendar month, and the part of it that sits in no month. */
+export interface SpendByMonth {
+  /** Oldest first. Only months with priced, dated calls appear. */
+  months: MonthSpend[];
+  /**
+   * Priced calls with no clock: in the total and in no month. Zero calls when
+   * every priced call carried a timestamp. Without it the month rows add up
+   * short of the total, and the reader goes looking for an error that is not
+   * one.
+   */
+  undated: { calls: number; usd: number };
+}
+
+/**
+ * A bill by calendar month, summed from the report's own days.
+ *
+ * A year of Claude Code sessions in one total says what it all cost and not
+ * which month cost what, which is the next question. One function, so that
+ * the statement, the bill's documents and the browser cannot disagree about
+ * which month a call belongs to: a month is UTC, like the days it is summed
+ * from, and the days hold only priced calls that carry a clock.
+ */
+export function spendByMonth(report: Pick<UsageProfileReport, 'spendByDay' | 'total'>): SpendByMonth {
+  const byMonth = new Map<string, { calls: number; usd: number }>();
+  for (const day of report.spendByDay) {
+    const key = day.day.slice(0, 7);
+    const month = byMonth.get(key) ?? { calls: 0, usd: 0 };
+    month.calls += day.calls;
+    month.usd += day.usd;
+    byMonth.set(key, month);
+  }
+  const months = [...byMonth.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, { calls, usd }]) => {
+      const [year, monthNumber] = month.split('-').map(Number);
+      const lastDay = new Date(Date.UTC(year ?? 1970, monthNumber ?? 1, 0)).toISOString().slice(0, 10);
+      return { month, firstDay: `${month}-01`, lastDay, calls, usd };
+    });
+  const dated = months.reduce((sum, month) => ({ calls: sum.calls + month.calls, usd: sum.usd + month.usd }), {
+    calls: 0,
+    usd: 0,
+  });
+  const undatedCalls = report.total.calls - dated.calls;
+  return {
+    months,
+    undated:
+      undatedCalls > 0
+        ? { calls: undatedCalls, usd: Math.max(0, report.total.totalUsd - dated.usd) }
+        : { calls: 0, usd: 0 },
+  };
+}
+
+/** The calendar unit a bill is split by. Weeks are ISO weeks: Monday to Sunday, UTC. */
+export type BillPeriodUnit = 'day' | 'week' | 'month';
+
+/** One period of a bill, UTC. */
+export interface PeriodSpend {
+  /** `YYYY-MM-DD` for a day, `YYYY-Www` (ISO) for a week, `YYYY-MM` for a month. */
+  period: string;
+  /** The first and last UTC day of the period, the `--since`/`--until` that bill it alone. */
+  firstDay: string;
+  lastDay: string;
+  calls: number;
+  usd: number;
+}
+
+/** A bill by day, week or month, and the part of it that sits in no period. */
+export interface SpendByPeriod {
+  unit: BillPeriodUnit;
+  /** Oldest first. Only periods with priced, dated calls appear. */
+  periods: PeriodSpend[];
+  /** Priced calls with no clock: in the total and in no period. */
+  undated: { calls: number; usd: number };
+}
+
+const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+/** ISO 8601 week of a UTC day: the week belongs to the year of its Thursday. */
+function isoWeekOf(day: string): { key: string; monday: string; sunday: string } {
+  const ms = Date.parse(`${day}T00:00:00Z`);
+  const weekday = (new Date(ms).getUTCDay() + 6) % 7; // Monday = 0
+  const monday = ms - weekday * 86_400_000;
+  const thursday = new Date(monday + 3 * 86_400_000);
+  const year = thursday.getUTCFullYear();
+  const firstThursday = Date.UTC(year, 0, 4);
+  const firstMonday = firstThursday - ((new Date(firstThursday).getUTCDay() + 6) % 7) * 86_400_000;
+  const week = Math.round((monday - firstMonday) / (7 * 86_400_000)) + 1;
+  return { key: `${year}-W${String(week).padStart(2, '0')}`, monday: isoDay(monday), sunday: isoDay(monday + 6 * 86_400_000) };
+}
+
+/**
+ * A bill by calendar day, ISO week or month, summed from the report's own days.
+ *
+ * The same rules as `spendByMonth`, which is this with `month`: UTC, priced
+ * calls with a clock only, and the undated remainder returned beside the
+ * periods so they reconcile to the total. A week is ISO 8601's, Monday to
+ * Sunday, numbered by the year its Thursday falls in, so the last days of
+ * December can belong to week 1 of the next year, as every ISO calendar says.
+ */
+export function spendByPeriod(
+  report: Pick<UsageProfileReport, 'spendByDay' | 'total'>,
+  unit: BillPeriodUnit,
+): SpendByPeriod {
+  const byPeriod = new Map<string, { firstDay: string; lastDay: string; calls: number; usd: number }>();
+  for (const day of report.spendByDay) {
+    let key: string;
+    let firstDay: string;
+    let lastDay: string;
+    if (unit === 'day') {
+      key = day.day;
+      firstDay = day.day;
+      lastDay = day.day;
+    } else if (unit === 'week') {
+      const week = isoWeekOf(day.day);
+      key = week.key;
+      firstDay = week.monday;
+      lastDay = week.sunday;
+    } else {
+      key = day.day.slice(0, 7);
+      const [year, monthNumber] = key.split('-').map(Number);
+      firstDay = `${key}-01`;
+      lastDay = new Date(Date.UTC(year ?? 1970, monthNumber ?? 1, 0)).toISOString().slice(0, 10);
+    }
+    const entry = byPeriod.get(key) ?? { firstDay, lastDay, calls: 0, usd: 0 };
+    entry.calls += day.calls;
+    entry.usd += day.usd;
+    byPeriod.set(key, entry);
+  }
+  const periods = [...byPeriod.entries()]
+    .sort(([, a], [, b]) => a.firstDay.localeCompare(b.firstDay))
+    .map(([period, { firstDay, lastDay, calls, usd }]) => ({ period, firstDay, lastDay, calls, usd }));
+  const dated = periods.reduce((sum, p) => ({ calls: sum.calls + p.calls, usd: sum.usd + p.usd }), { calls: 0, usd: 0 });
+  const undatedCalls = report.total.calls - dated.calls;
+  return {
+    unit,
+    periods,
+    undated:
+      undatedCalls > 0
+        ? { calls: undatedCalls, usd: Math.max(0, report.total.totalUsd - dated.usd) }
+        : { calls: 0, usd: 0 },
   };
 }
 

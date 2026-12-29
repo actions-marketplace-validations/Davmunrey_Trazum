@@ -1,20 +1,22 @@
 # Accounts
 
+[Documentation](README.md) / [Web setup](setup.md#web) · [Deployment](setup.md#deploying-to-vercel) · [Privacy](../README.md#analytics-and-privacy)
+
 Signing in is **off by default**. With nothing configured, Trazum's web app is
 what it has always been: you paste a prompt, it answers, and it remembers
 nothing about you. Nothing in this document is required to run it.
 
-Turn it on when you want the things that need to know who you are — a saved
-prompt library, shared budgets, an organisation's spend in one place. This first
-release ships the foundation those need: sign in with GitHub, and a session that
-lasts.
+Enable accounts for the saved prompt library and share links. GitHub sign-in,
+sessions and database-backed storage are optional deployment features. Shared
+organisation budgets should not be inferred from the presence of accounts;
+use the documented CLI policies and gateway for budget decisions.
 
 ---
 
 ## Turning it on
 
-Three environment variables, and a fourth if you want the sign-in to survive a
-restart.
+Three environment variables, a fourth that says who may sign in, and a fifth if
+you want the sign-in to survive a restart.
 
 | Variable | Required | What it is |
 | --- | --- | --- |
@@ -24,7 +26,23 @@ restart.
 | `TRAZUM_DATABASE_URL` | no | Any Postgres. Without it, sessions live in memory |
 | `TRAZUM_DATABASE_SSL` | no | `verify-full` (default for remote hosts), `require`, `prefer`, `allow`, `disable` |
 | `TRAZUM_DATABASE_POOL` | no | Connections per instance. Default `4` |
+| `TRAZUM_ALLOWED_USERS` | one of these two | GitHub logins or numeric ids, comma-separated, who may sign in. Admins are always allowed |
+| `TRAZUM_OPEN_SIGNUP` | one of these two | `1` lets any GitHub account sign in. Anything else is closed |
 | `TRAZUM_ADMINS` | no | Who may see the deployment overview. Empty means nobody, and the page does not exist |
+| `TRAZUM_SESSION_IDLE_MINUTES` | no | Minutes without a request before a session ends. Default `1440` (a day); from `5` to the lifetime |
+| `TRAZUM_SESSION_MAX_HOURS` | no | Hours after sign-in before a session ends, however much it is used. Default `720` (thirty days), the most allowed |
+
+**Sign-in is closed until you say who may use it.** With none of
+`TRAZUM_ALLOWED_USERS`, `TRAZUM_ADMINS` or `TRAZUM_OPEN_SIGNUP=1` set, the
+sign-in button answers `503` and names these variables, before GitHub is
+asked anything. An account not on the list gets `403` at the callback and no
+row is written. The list is checked on every sign-in, so removing somebody
+takes effect the next time they sign in. Until 2.4.2 any GitHub account could
+sign in to a deployment with accounts on, which made a team's prompt library
+a free prompt store for anyone who found it, up to the per-account caps and
+at the operator's database bill. Prefer numeric ids: a login can be renamed
+and claimed by somebody else, exactly as the `TRAZUM_ADMINS` section below
+explains.
 
 ### 1. Register a GitHub OAuth app
 
@@ -43,9 +61,12 @@ anywhere. If the consent screen offers more than that, it is not this app.
 psql "$TRAZUM_DATABASE_URL" -f apps/web/db/001_accounts.sql
 psql "$TRAZUM_DATABASE_URL" -f apps/web/db/002_prompts.sql
 psql "$TRAZUM_DATABASE_URL" -f apps/web/db/003_shares.sql
+psql "$TRAZUM_DATABASE_URL" -f apps/web/db/004_rate_limits.sql
 ```
 
-Apply them in order. Both files are idempotent — re-running it is safe — and it works on any Postgres:
+Apply the four migrations in order. Without the fourth, everything works and
+the sign-in, session and library limits are counted by each instance on its
+own; the server says so once in its log. They are idempotent and support Postgres:
 Supabase, Neon, RDS, or a container on your laptop.
 
 **Without `TRAZUM_DATABASE_URL`, sessions are held in memory.** That is a real
@@ -277,8 +298,34 @@ of it.
 | GitHub's access token | **Never stored.** Exchanged, used once to read the profile above, dropped |
 | Your session token | Sent to your browser as a cookie. Stored here only as its SHA-256 |
 | Your email address | Never requested. `read:user` does not include it |
+| Your address | Never stored. To count requests across instances, a keyed hash of it (`trazum_rate_limits`) lives for one minute; the key is derived from the GitHub client secret, which the database does not hold |
+| What you sign in, sign out, export, delete, share and revoke, each time you read your saved prompts or your share links, any request the app refuses for what it sent, and any session cookie that no longer opens anything | One line per event on the server's standard output, with the account's internal id and never its login, a token, an address or any prompt text (`lib/security-log.ts`). A read is recorded as which kind (the list, one prompt, your links), never which prompt or what it says. A refused request is recorded by its reason (not JSON, would not parse, a value the route will not take) and never by the answer, which quotes what was sent. Kept for as long as the operator's platform keeps logs |
 
 Trazum cannot act on your GitHub account, because it does not keep the means to.
+
+**You can see where you are signed in, and end any of it.** *Your sessions*
+in the account menu lists every live session the account has: when it
+started, when it was last used (to within a few minutes), and which one is
+this device. Selecting another ends it. Nothing tells one device from another
+beyond those times, because telling them apart would mean keeping a browser's
+user agent or its address, and this app keeps neither. *Sign out everywhere*
+ends them all.
+
+Ending another session, or all of them, needs a sign-in in the last fifteen
+minutes. Otherwise the menu asks you to sign in again, which goes through
+GitHub and comes straight back. That is OWASP ASVS 3.3.4's re-authentication,
+and it is what stops somebody holding only a copy of your cookie from signing
+you out of your other devices: their session is older than fifteen minutes and
+cannot become younger. Signing in again from a browser replaces that browser's
+session rather than adding one.
+
+**You can take it with you, and you can remove it.** The account menu's
+*Download my data* returns everything the account holds as one JSON file
+(`GET /api/account`): the profile above, every saved prompt with every version
+and note, and every live share link with the text it publishes. Sessions are
+not in it, because only a hash of each token is stored and it opens nothing.
+*Delete account* removes all of the same, immediately; links you sent stop
+working.
 
 ---
 
@@ -313,9 +360,31 @@ CSPRNG, meaningless except that a row with their hash exists. Revoking one is a
 **Only the hash is stored.** A dump of `trazum_sessions` is a list of SHA-256
 hashes, not a list of usable cookies.
 
+**A session ends after a day without use, and thirty days after sign-in
+whatever happens.** Two clocks, and whichever runs out first wins. The
+lifetime is what OWASP ASVS 4.0.3 V3.3.2 accepts at level 1, and it is also
+the ceiling: no setting makes a session longer. The idle window is the one
+that matters on a computer somebody walked away from, and a day is a
+judgement: dead by the next morning, while signing in again costs one click
+because GitHub remembers having approved Trazum. For ASVS level 2 set
+`TRAZUM_SESSION_MAX_HOURS=12` and `TRAZUM_SESSION_IDLE_MINUTES=30`.
+
+How it is kept, because the obvious way is a write on every request: the
+session's end is stored, and a request that finds the session moves it one idle
+window on, never past the lifetime. It is rewritten only once it has fallen
+five minutes behind (a tenth of the window, if that is shorter), so a session
+in use costs at most one write every five minutes, and the price is paid in the
+safe direction: a session can end up to five minutes early, never late. A
+stored end further away than one idle window can only have been written under a
+longer window, so that session ends at its next use rather than being trusted:
+how long it sat unused is not known. That is what happens to every session
+issued before idle timeouts existed, and to the sessions a lower setting no
+longer allows.
+
 **Sign-out deletes the row before clearing the cookie.** The other order leaves
 a live session in the database whose token the browser has just forgotten —
-invisible, unrevokable through the UI, and valid for a month.
+invisible, unrevokable through the UI, and valid until its idle window runs
+out: a day, by default.
 
 **`?next=` cannot leave the origin.** Anything that is not a same-origin path is
 replaced with `/`, including `//evil.example`, `/\evil.example` (browsers
@@ -347,20 +416,34 @@ something you did rather than something Trazum did for you.
 Stated because the gap between "tested" and "proven" is where this sort of thing
 goes wrong.
 
-- **The Postgres driver has never been run against Postgres in CI.** Its SQL is
-  checked against a recording tagged template, which catches a mistyped column,
-  a value bound in the wrong position, and a `DELETE` whose predicate is too
-  wide. It cannot catch SQL that Postgres would reject, because nothing in the
-  test suite parses SQL. Applying `001_accounts.sql` to a real database and
-  signing in once is a step a human has to take.
-- **Rate limiting is per instance and per address.** Thirty sign-in attempts a
-  minute, counted in the memory of whichever instance served the request. It
-  stops a script; it does not stop a botnet, and behind a corporate NAT the
-  budget is the office's rather than yours.
-- **There is no account deletion yet.** `deleteSessionsForUser` exists in the
-  store and nothing calls it. Signing out ends one session.
-- **Sessions do not renew.** Thirty days from issue, absolute. On day 31 you
-  sign in again.
+- **The Postgres driver runs against a real PostgreSQL in CI, since November
+  2026.** `apps/web/test/store-contract.test.mjs` applies every migration in
+  `db/` to an empty database and checks the same contract against it and
+  against the memory driver: users, sessions and their expiry, prompts and
+  versions, share links, the admin census, account deletion and the shared
+  request counters. Its first run found two bugs the recorded-SQL tests could
+  not see, both fixed: deleting an account that had ever saved a prompt failed
+  on a foreign key, and share settings were stored as a JSON string, so a
+  shared link replayed defaults.
+  Neither fix needs a migration. Run it yourself with
+  `TRAZUM_TEST_DATABASE_URL=postgres://… node --test apps/web/test/store-contract.test.mjs`
+  against an empty database; it drops and recreates the `public` schema.
+- **Rate limits are per address, and per instance unless the deployment can
+  share them.** With accounts and a database, the sign-in, session and library
+  limits are counted in `trazum_rate_limits`, so thirty sign-in attempts a
+  minute means thirty across every instance. The anonymous tool routes stay
+  per instance on purpose: they protect the CPU of the instance that runs
+  them. Either way the key is an address, so a script is stopped and a botnet,
+  with an address per request, is not; behind a corporate NAT the budget is
+  the office's rather than yours.
+- **Security events go to standard output and nowhere else.** How long they
+  are kept, who can read them and what raises an alert is the platform's
+  configuration, which this repository cannot see or set.
+- **The idle window counts requests, not attention.** A tab left open sends
+  nothing, so it keeps no session alive; reloading the page, or a browser
+  restoring its tabs, is a request and does. There is no warning before a
+  session ends: the next request finds it over, and the account menu offers
+  sign-in again.
 - **GitHub is the only provider.** The store keys on `(provider, provider_id)`
   so a second one is additive, but SSO through anything else is not written.
 - **A revoked link is gone, but a copy taken while it was live is not.** This is

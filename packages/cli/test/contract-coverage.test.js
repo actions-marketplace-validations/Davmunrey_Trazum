@@ -69,7 +69,9 @@ const CLAIMED = {
   '## The annual record document': 'packages/cli/test/contract-coverage.test.js',
   '## The roll-up document': 'packages/cli/test/contract-coverage.test.js',
   '## The pulse document': 'packages/cli/test/contract-coverage.test.js',
+  '## The proactive document': 'packages/cli/test/proactive.test.js',
   '## The bench document': 'packages/cli/test/bench.test.js',
+  '## The waste document': 'packages/cli/test/waste.test.js',
   '## The rule-yield document': 'packages/cli/test/contract-coverage.test.js',
   '## The gateway refusal document': 'packages/cli/test/gateway-proxy.test.js',
   '## The prompt-draft document': 'packages/core/test/write-assembly.test.js',
@@ -79,6 +81,7 @@ const CLAIMED = {
   '## The store inventory document': 'packages/cli/test/contract-coverage.test.js',
   '## The conformance document': 'packages/cli/test/contract-coverage.test.js',
   '## The watch cycle document': 'packages/cli/test/contract-coverage.test.js',
+  '## The task document': 'packages/cli/test/task-contract.test.js',
 };
 
 describe('every contract in docs/json-output.md is claimed by a guard', () => {
@@ -472,7 +475,7 @@ const WORDS = [
   'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight',
   'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen',
   'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty', 'twenty-one',
-  'twenty-two', 'twenty-three', 'twenty-four', 'twenty-five',
+  'twenty-two', 'twenty-three', 'twenty-four', 'twenty-five', 'twenty-six', 'twenty-seven',
 ];
 const ORDINALS = {
   13: 'thirteenth',
@@ -488,6 +491,8 @@ const ORDINALS = {
   23: 'twenty-third',
   24: 'twenty-fourth',
   25: 'twenty-fifth',
+  26: 'twenty-sixth',
+  27: 'twenty-seventh',
 };
 
 /** "a seventeenth", "an eighteenth" — the article belongs to the word, not the template. */

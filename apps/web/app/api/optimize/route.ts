@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 
 import {
-  RULES,
   allowedEndpoints,
   anthropicProvider,
   getModel,
@@ -17,7 +16,7 @@ import {
   resolveEndpoint,
   resolveLocale,
   validateLlmEndpoint,
-  MAX_INPUT_CHARS,
+  ProviderError,
 } from '@trazum/core';
 import type {
   Locale,
@@ -30,13 +29,15 @@ import type {
 } from '@trazum/core';
 
 import { getWebMessages } from '../../../lib/i18n';
+import { OPTIMIZE, readBody } from '../../../lib/body-schemas';
+import { requestedLocale, saysJson } from '../../../lib/request-body';
+import type { Infer } from '../../../lib/schema';
+import { logsRefusedInput, unreadableBody } from '../../../lib/security-log';
 import type { WebMessages } from '../../../lib/i18n';
+import { engineBudget as overBudget } from '../../../lib/engine-budget';
 import { createRateLimiter } from '../../../lib/rate-limit';
 
 export const runtime = 'nodejs';
-
-/** Size cap: stops an open tab from taking the process down. The number lives in core. */
-const MAX_PROMPT_CHARS = MAX_INPUT_CHARS;
 
 // --------------------------------------------------------------------------
 // Rate limiting
@@ -99,51 +100,20 @@ function resolveRequestedEndpoint(raw: string, t: WebMessages): { url: string } 
   return { url: listed };
 }
 
-interface RequestBody {
-  prompt?: unknown;
-  level?: unknown;
-  locale?: unknown;
-  usage?: Partial<UsageProfile>;
-  disableRules?: unknown;
-  /**
-   * Rearrange the prompt so its stable instructions reach the cacheable prefix.
-   *
-   * Opt-in over HTTP for the same reason it is opt-in on the command line, and
-   * the reason is worth stating rather than leaving in the diff: every other
-   * transformation this endpoint performs deletes text whose absence is local,
-   * and this one *moves* text, where order carries meaning. The caller has to
-   * ask, and the response carries what was declined so they can judge it.
-   *
-   * Nothing about it is less safe here than in the CLI — it runs on the same
-   * deterministic core, sends nothing anywhere, and returns the prompt
-   * byte-identical when it cannot act — but "the browser did it quietly" is not
-   * a thing this endpoint should ever be able to do.
-   */
-  reorder?: unknown;
-  /**
-   * Ask the LLM for phrase-level rewrites and return them without applying any.
-   *
-   * Separate from `llm.enabled` because they are different questions: that one
-   * rewrites the whole prompt, this one proposes phrases you can accept
-   * individually. Asking for both is allowed and runs two calls.
-   */
-  suggest?: unknown;
-  /**
-   * Apply the suggestions. Honoured only on a literal `true`, like `reorder`.
-   *
-   * A truthy check would let `"false"` rewrite somebody's prompt, and this
-   * rewrite comes from a model — which makes it the last thing that should
-   * happen because a string was non-empty.
-   */
-  applySuggestions?: unknown;
-  llm?: {
-    enabled?: boolean;
-    provider?: string;
-    baseUrl?: string;
-    model?: string;
-    apiKey?: string;
-  };
+/**
+ * The models a caller may name on the operator's own endpoint, from
+ * `TRAZUM_ALLOWED_LLM_MODELS` (comma separated). Empty unless the operator
+ * writes it, so by default the only model reachable there is the one
+ * `TRAZUM_LLM_MODEL` names.
+ */
+function allowedModels(env: Record<string, string | undefined>): string[] {
+  return (env.TRAZUM_ALLOWED_LLM_MODELS ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '');
 }
+
+type RequestBody = Infer<typeof OPTIMIZE.schema>;
 
 function badRequest(message: string) {
   return NextResponse.json({ error: message }, { status: 400 });
@@ -155,9 +125,8 @@ function badRequest(message: string) {
  * error messages, so a failure never arrives in a language the caller did not
  * choose.
  */
-function localeOf(request: Request, body?: RequestBody): Locale {
-  const requested = typeof body?.locale === 'string' ? body.locale : null;
-  return resolveLocale(requested ?? request.headers.get('accept-language'));
+function localeOf(request: Request, raw?: unknown): Locale {
+  return resolveLocale(requestedLocale(raw) ?? request.headers.get('accept-language'));
 }
 
 /**
@@ -209,17 +178,29 @@ function buildProvider(
   }
 
   /**
-   * The endpoint and the model may still come from the operator; the key may
-   * not.
+   * The operator's endpoint is used the way the operator configured it: with
+   * the operator's model.
    *
-   * Those are different kinds of setting and collapsing them is what caused
-   * this. `TRAZUM_LLM_BASE_URL` is the documented Ollama-on-localhost case, and
-   * it costs an operator nothing when a stranger uses it, because the stranger
-   * still has to bring the credential that pays.
+   * The endpoint and the model may still come from the operator; the key may
+   * not. Those are different kinds of setting and collapsing them is what
+   * caused the keyless-caller hole.
+   *
+   * **A caller's key does not make the operator's hardware free to use.** This
+   * comment used to say the operator's endpoint costs nothing when a stranger
+   * uses it, because the stranger still brings the credential that pays. That
+   * holds for a metered provider and is false for the documented
+   * Ollama-on-localhost case, which checks no key: any string satisfies it,
+   * and the caller could also pick any model the operator had pulled. So on
+   * the operator's own endpoint a caller's `model` is honoured only when the
+   * operator listed it in `TRAZUM_ALLOWED_LLM_MODELS`; otherwise
+   * `TRAZUM_LLM_MODEL` is used and the caller's choice is ignored. A caller
+   * who selects an endpoint the operator listed (`endpoint !== null`) spends
+   * their own key on a provider they chose, and names the model as before.
    */
   const fromOperator = endpoint === null;
   const base = endpoint ?? process.env.TRAZUM_LLM_BASE_URL ?? null;
-  const named = model ?? process.env.TRAZUM_LLM_MODEL ?? null;
+  const callerModel = fromOperator && model && !allowedModels(process.env).includes(model) ? undefined : model;
+  const named = callerModel ?? process.env.TRAZUM_LLM_MODEL ?? null;
   if (base && named) {
     return openAiCompatible({
       baseUrl: base,
@@ -240,43 +221,43 @@ function buildProvider(
   return null;
 }
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   if (rateLimited(request, Date.now())) {
     // No body has been read yet, so the header is all we have to go on.
     const t = getWebMessages(localeOf(request));
     return NextResponse.json({ error: t.api.rateLimited }, { status: 429 });
   }
 
-  let body: RequestBody;
-  try {
-    body = (await request.json()) as RequestBody;
-  } catch {
-    return badRequest(getWebMessages(localeOf(request)).api.invalidJson);
+  // JSON or nothing, before a byte is read: see `lib/request-body.ts`.
+  if (!saysJson(request)) {
+    return NextResponse.json({ error: getWebMessages(localeOf(request)).api.notJson }, { status: 415 });
   }
 
-  const locale = localeOf(request, body);
+  let raw: unknown;
+  try {
+    raw = await request.json();
+  } catch {
+    return unreadableBody(badRequest(getWebMessages(localeOf(request)).api.invalidJson));
+  }
+
+  // The language first, from the body as sent, so a refusal of the body is
+  // worded in the language its caller asked for.
+  const locale = localeOf(request, raw);
   const t = getWebMessages(locale);
 
+  const read = readBody(OPTIMIZE, raw, t);
+  if (!read.ok) return badRequest(read.message);
+  const body = read.value;
+
   const { prompt } = body;
-  if (typeof prompt !== 'string' || !prompt.trim()) {
-    return badRequest(t.api.missingPrompt);
+  // Charged once the size is known, before the engine runs, to the budget
+  // every caller of the engine shares (`lib/engine-budget.ts`).
+  if (overBudget(request, Date.now(), prompt.length)) {
+    return NextResponse.json({ error: t.api.rateLimited }, { status: 429 });
   }
-  if (prompt.length > MAX_PROMPT_CHARS) {
-    return badRequest(t.api.promptTooLong(MAX_PROMPT_CHARS.toLocaleString(t.numberLocale)));
-  }
-
-  const level: RuleLevel = body.level === 'aggressive' ? 'aggressive' : 'safe';
-
-  const disableRules = Array.isArray(body.disableRules)
-    ? body.disableRules.filter((id): id is string => typeof id === 'string')
-    : [];
-  const unknownRule = disableRules.find((id) => !RULES.some((r) => r.id === id));
-  if (unknownRule) return badRequest(t.api.unknownRule(unknownRule));
-
-  const usage = body.usage ?? {};
-  if (usage.model && !listModels().some((m) => m.id === usage.model)) {
-    return badRequest(t.api.unknownModel(usage.model));
-  }
+  const level: RuleLevel = body.level ?? 'safe';
+  const disableRules = body.disableRules ?? [];
+  const usage: Partial<UsageProfile> = body.usage ?? {};
 
   /**
    * `applySuggestions` on its own is a request that cannot be honoured.
@@ -288,9 +269,8 @@ export async function POST(request: Request) {
    * the CLI already refuses for the matching pair of flags. There was no reason
    * for the HTTP surface to be the lenient one.
    *
-   * Only a literal `true` is refused, because only a literal `true` would have
-   * been honoured. `applySuggestions: "false"` is declined either way, so it
-   * asks for nothing and gets nothing — which is what it says.
+   * The schema has already refused anything that is not `true` or `false`,
+   * so `"false"` never reaches here as a request for nothing.
    */
   if (body.applySuggestions === true && body.suggest !== true) {
     return badRequest(t.api.applyNeedsSuggest);
@@ -307,7 +287,9 @@ export async function POST(request: Request) {
             // makes, and for the same reason: the caller asked for the
             // rearrangement, so withholding it on a threshold nobody knows
             // would be refusing on no evidence.
-            minPrefixTokens: getModel(usage.model ?? '').cacheMinTokens ?? undefined,
+            // No model named is no minimum known, not an unknown model: asking
+            // the catalogue for '' threw, and the catch below reported a 502.
+            minPrefixTokens: usage.model ? getModel(usage.model).cacheMinTokens ?? undefined : undefined,
           })
         : null;
 
@@ -346,10 +328,9 @@ export async function POST(request: Request) {
       if (body.suggest === true) {
         suggestions = await suggestRewrites(result.optimized, provider, { locale });
 
-        // Applied only on a literal `true`, like `reorder`. The body is
-        // untrusted and a truthy check would let `"false"` rewrite somebody's
-        // prompt — and this rewrite comes from a model, which makes it the last
-        // thing that should happen because a string was non-empty.
+        // Applied only on `true`, which the schema has made the only value
+        // that can mean yes: a truthy check would have let `"false"` rewrite
+        // somebody's prompt, and this rewrite comes from a model.
         if (applySuggestions && suggestions.suggestions.length > 0) {
           const rewritten = applyRewrites(result.optimized, suggestions.suggestions);
           result = {
@@ -386,14 +367,23 @@ export async function POST(request: Request) {
       ...(suggestions === null ? {} : { suggestions: { ...suggestions, applied: applySuggestions } }),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : t.api.unexpected;
-    // The failure usually comes from the external LLM, not from our code.
-    return NextResponse.json({ error: message }, { status: 502 });
+    /**
+     * The status, never the text. The text is the provider's, or the
+     * runtime's, and it reached the caller whole: a provider's internal
+     * message, and once a 200 MB body (penetration test, finding L-2).
+     */
+    if (error instanceof ProviderError) {
+      return NextResponse.json({ error: t.api.providerFailed(error.status) }, { status: 502 });
+    }
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+      return NextResponse.json({ error: t.api.providerTimeout }, { status: 504 });
+    }
+    return NextResponse.json({ error: t.api.unexpected }, { status: 502 });
   }
 }
 
 /** Metadata the UI needs to render its dropdowns. */
-export async function GET(request: Request) {
+async function handleGet(request: Request) {
   /**
    * The limiter was on `POST` only, so the one route that answered without a
    * body was also the one nothing bounded.
@@ -417,3 +407,6 @@ export async function GET(request: Request) {
     allowedEndpoints: allowedEndpoints(process.env),
   });
 }
+
+export const POST = logsRefusedInput(handlePost);
+export const GET = logsRefusedInput(handleGet);

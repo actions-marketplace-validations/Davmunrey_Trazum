@@ -7,7 +7,7 @@ ask for, and tells you what that is worth per month.
 This library reads your prompts; every dependency would be someone else's code
 reading them too.
 
-Part of [Trazum](https://github.com/Davmunrey/Trazum). For the terminal, see
+Part of [Trazum](https://github.com/TrazumAPP/Trazum). For the terminal, see
 [`@trazum/cli`](https://www.npmjs.com/package/@trazum/cli).
 
 ```bash
@@ -46,7 +46,7 @@ duplicated paragraphs, decorative separators, shouting in capitals.
 
 **Never touches what would break the prompt.** Code fences, indented code blocks,
 inline code, URLs, email addresses, template placeholders (`{{x}}`, `${x}`,
-`{x}`, `{% %}`) and XML/HTML tags are isolated *before* any rule runs. If a rule ever did make one of those disappear,
+`{x}`, `{% %}`), XML/HTML tags and text inside quotation marks are isolated *before* any rule runs. If a rule ever did make one of those disappear,
 that rule is discarded and the rest carry on.
 
 **Tells you where the money actually is.** Trimming is usually not it. Read
@@ -80,6 +80,16 @@ on several, and whether output was ever recorded. `labelCoverage(report,
 labels)` names both mismatches between a config's label→prompt map and the
 log: prompts mapped to labels with no traffic, and labels carrying money with
 no prompt mapped.
+
+## By month
+
+`spendByMonth(report)` sums a `profileUsage()` report's own days into UTC
+calendar months, oldest first, each with the first and last day that bill it
+alone as a window, and returns the priced calls with no timestamp separately
+as `undated`, so the months plus `undated` reconcile to `total` exactly. An
+unpriced call is in neither, because `total` never held it. The CLI's
+statement, its PDF, HTML and Markdown documents and the web app's Bill tab all
+use it, so no two of them can put one call in two different months.
 
 ## The fleet
 
@@ -307,7 +317,7 @@ is still exported and is the widest of the four, for callers that have to print 
 figure without holding the text.
 
 That band is measured, against the official counting endpoint, over 47 samples in
-ten languages and 6 text types. The margin between each bucket and its own worst
+10 languages and 6 text types. The margin between each bucket and its own worst
 sample is a point or less, and no bucket is allowed to overlap the next: a sample
 sorted into a friendlier bucket gets a smaller band and fails the test.
 
@@ -349,7 +359,7 @@ counts and the same advisory ids. Match on ids, not on prose.
 
 ## Versioning
 
-See [VERSIONING.md](https://github.com/Davmunrey/Trazum/blob/main/VERSIONING.md).
+See [VERSIONING.md](https://github.com/TrazumAPP/Trazum/blob/main/VERSIONING.md).
 Rule and advisory **identifiers** are stable across locales and versions on
 purpose; message **text** is copy and gets improved.
 

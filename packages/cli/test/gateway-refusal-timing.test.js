@@ -60,7 +60,7 @@ const gatewayOver = async (stub, standing) => {
     standing,
     record: (m) => recorded.push(m),
     note: () => {},
-    fetchImpl: (url, init) => {
+    fetchImpl: (_url, init) => {
       reached += 1;
       return fetch(`${stubUrl}/v1/messages`, init);
     },
@@ -73,6 +73,7 @@ const gatewayOver = async (stub, standing) => {
 
 const body = JSON.stringify({
   model: 'claude-opus-5',
+  max_tokens: 100,
   stream: true,
   messages: [{ role: 'user', content: 'hello' }],
 });

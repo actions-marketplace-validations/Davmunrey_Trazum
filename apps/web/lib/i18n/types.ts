@@ -1,4 +1,6 @@
 import type { AdvisoryId, Locale } from '@trazum/core';
+import type { Issue } from '../schema';
+import type { TaskMessages } from './tasks-en';
 
 /**
  * The web app's message dictionary.
@@ -8,6 +10,7 @@ import type { AdvisoryId, Locale } from '@trazum/core';
  * deliberately absent here — one string, one home.
  */
 export interface WebMessages {
+  tasks: TaskMessages;
   locale: Locale;
   /** BCP 47 tag used to format numbers and dates. */
   numberLocale: string;
@@ -20,6 +23,8 @@ export interface WebMessages {
     description: string;
     /** OpenGraph locale, e.g. `en_US`. */
     ogLocale: string;
+    /** The application's page title at `/app`, before " · Trazum". */
+    dashboardTitle: string;
   };
 
   /** What the boot screen says while a route's JavaScript is still arriving. */
@@ -41,6 +46,10 @@ export interface WebMessages {
     /** Text after it. */
     footerTail: string;
     localeSwitchLabel: string;
+    themeLabel: string;
+    themeLight: string;
+    themeDark: string;
+    themeSystem: string;
     /** The drawer's dismiss control, which needs a name for a screen reader. */
     closeMenu: string;
     openMenu: string;
@@ -62,6 +71,8 @@ export interface WebMessages {
     linkDocs: string;
     /** Appended to an external link's accessible name: it leaves this app. */
     opensExternal: string;
+    /** The rail's way back to the public site at `/`. */
+    backToSite: string;
   };
 
   input: {
@@ -126,11 +137,28 @@ export interface WebMessages {
     ephemeral: string;
     ephemeralHint: string;
     /** Irreversible, and the copy says what goes rather than implying it. */
+    exportData: string;
     deleteAccount: string;
     deleteConfirm(login: string): string;
     deleteFailed: string;
     /** Names the account menu's trigger, which collapses to a bare avatar. */
     menuLabel(login: string): string;
+    /** Every session the account has, to see and end one at a time. */
+    sessions: string;
+    sessionsLoading: string;
+    sessionsFailed: string;
+    /** Marks the session the page is using. */
+    sessionThisDevice: string;
+    /** `when` is a date and time already formatted for the locale. */
+    sessionStarted(when: string): string;
+    /** `when` is a relative time already formatted for the locale. */
+    sessionLastActive(when: string): string;
+    sessionEndConfirm(started: string): string;
+    /** Names the action on a session's row, for a screen reader and a tooltip. */
+    sessionEnd(started: string): string;
+    sessionEndFailed: string;
+    /** Ending another session, or all of them, needs a sign-in within fifteen minutes. */
+    reauthConfirm: string;
   };
 
   /** The saved-prompts tab. Rendered only for a signed-in reader. */
@@ -388,6 +416,14 @@ export interface WebMessages {
   bill: {
     tab: string;
     /**
+     * The control a first visit meets before anything else on the panel: it
+     * prices the sample month, the one the tour and the Playground use, so a
+     * visitor with no log to hand sees a whole bill before deciding to paste
+     * their own.
+     */
+    sampleLead: string;
+    sampleAction: string;
+    /**
      * The shape of the file, which the page header does not say.
      *
      * `lede` restated the header's own sentence in longer words directly under
@@ -416,6 +452,8 @@ export interface WebMessages {
     otelSkipped(spans: number): string;
     otelNoCache(spans: number): string;
     transcriptPrivacy: string;
+    /** Transcripts are priced at API list rates; a Pro or Max plan paid the plan. */
+    transcriptApiEquivalent: string;
     orPaste: string;
     pasteAriaLabel: string;
     analyze: string;
@@ -424,11 +462,22 @@ export interface WebMessages {
     empty: string;
     nothingPriced: string;
     heading: string;
+    reportNavigation: string;
+    reportSummary: string;
+    reportOpportunities: string;
+    reportContext: string;
+    reportPlan: string;
+    reportSpend: string;
+    reportCalls: string;
+    reportCoverage: string;
+    reportScope: string;
     headline(calls: number, total: string): string;
     partInput: string;
     partCacheRead: string;
     partCacheWrite: string;
     partOutput: string;
+    /** Web searches, billed per search: the tokens column holds no count for it. */
+    partWebSearch: (searches: string) => string;
     spendColumn: string;
     shareColumn: string;
     tokensColumn: string;
@@ -473,9 +522,14 @@ export interface WebMessages {
     /** Rows flagged as a cache hit, with no token split behind the flag. */
     litellmCacheFlagged(count: number): string;
     /** One line per other shape the drop read, as `trazum bill` prints it. */
-    shapeSummary(shape: string, files: number, records: number, leftOut: number): string;
+    /** `command` explains the left-out rows; null where no CLI command converts the shape on its own. */
+    shapeSummary(shape: string, files: number, records: number, leftOut: number, command: string | null): string;
     /** A provider's cost report is a bill, not usage, and is named. */
     costReportsDropped(count: number): string;
+    /** Files too large to hold whole, read line by line with their text set aside. */
+    readInParts(count: number): string;
+    /** Files too large to read in a tab even line by line: named, never priced at nothing. */
+    tooLargeToRead(names: string): string;
     routeVerify: string;
     /**
      * The verdict bridge: a `trazum route --json` document dropped into this
@@ -530,6 +584,7 @@ export interface WebMessages {
      */
     /** The moved bill batched on the target's rates — never summed with the move. */
     whatIfBatchOnTarget(batched: string, moved: string): string;
+    whatIfTierCeiling(slices: number, target: string, floor: string): string;
     whatIfCacheBeyond(largest: string, min: string, noCache: string): string;
     whatIfSlice(label: string, model: string, current: string, target: string): string;
     whatIfOverContext(label: string, tokens: string, window: string, usd: string): string;
@@ -537,7 +592,7 @@ export interface WebMessages {
     whatIfUnpriced(calls: number, models: string): string;
     whatIfNothingToMove: string;
     historyHeading: string;
-    historyGrowth(label: string, model: string, first: string, last: string, turns: string): string;
+    historyGrowth(label: string, model: string, first: string, last: string, turns: string, conversations: number): string;
     historyCeiling(usd: string, pct: string, flat: string, spent: string): string;
     historyNoSessions: string;
     /**
@@ -595,12 +650,24 @@ export interface WebMessages {
     /** Accessible summary of the per-day bar chart. */
     dayChartLabel(days: number): string;
     /**
+     * The bill by calendar month, once it spans two — the CLI's month table,
+     * from the same core function. A month is a button that bills that month
+     * alone, through the window above; the part with no clock is said under
+     * the rows so they do not add up short of the total in silence.
+     */
+    monthHeading: string;
+    monthHint: string;
+    monthSelect(month: string): string;
+    monthsShowAll(count: number): string;
+    monthsUndated(calls: number, usd: string): string;
+    /**
      * Whether the cache TTL fits the median gap between turns. Four verdicts
      * plus "could not be measured" — the same three-state discipline as
      * truncation, because "no data" and "fits" are different answers.
      */
     ttlExpires(label: string, model: string, gap: string): string;
     ttlExpiresBoth(label: string, model: string, gap: string): string;
+    ttlExpiresOnly(label: string, model: string, gap: string, ttl: string): string;
     ttlOverlong(label: string, model: string, gap: string, usd: string): string;
     ttlUnsettled(label: string, model: string, gap: string): string;
     ttlFits(label: string, model: string, gap: string): string;
@@ -623,6 +690,8 @@ export interface WebMessages {
     windowSinceAria: string;
     windowUntilAria: string;
     windowClear: string;
+    /** The report's own way out of a window, named apart from the log card's Clear. */
+    windowWhole: string;
     windowHint: string;
     windowLine: string;
     windowUndated(calls: number): string;
@@ -693,9 +762,12 @@ export interface WebMessages {
     sessionSpendOnly(sessions: number, max: string): string;
     byLabelHeading: string;
     byModelHeading: string;
+    priceUnknown: string;
     unlabelled: string;
     moreRows(count: number): string;
     unpriced(models: string, calls: number): string;
+    /** Summed rows on a model priced by prompt length: billed at the dearer rate, floor beside it. */
+    tierCeiling(rows: number, models: string, ceiling: string, floor: string): string;
     skipped(count: number, lines: string): string;
     /**
      * This bill against a previous log, in the browser. The sign convention —
@@ -888,12 +960,17 @@ export interface WebMessages {
   api: {
     rateLimited: string;
     invalidJson: string;
+    notJson: string;
     missingPrompt: string;
     missingBefore: string;
     missingAfter: string;
     promptTooLong(limit: string): string;
     unknownRule(id: string): string;
     unknownModel(id: string): string;
+    /** `usage` checked at the door: not an object, a field it does not have, a value out of range. */
+    usageNotAnObject: string;
+    usageUnknownField(field: string, known: string): string;
+    usageBadField(field: string, expected: 'text' | 'count' | 'tokens' | 'rate' | 'boolean'): string;
     /** The interview: an answers object that is not one, or an id nobody asks. */
     answersNotAnObject: string;
     unknownSlot(id: string): string;
@@ -906,6 +983,15 @@ export interface WebMessages {
     endpointNotAllowed(allowed: readonly string[]): string;
     applyNeedsSuggest: string;
     llmNotConfigured: string;
+    /**
+     * The general sentence for a body its schema refused (`lib/schema.ts`),
+     * used wherever a body has no words of its own for the problem.
+     */
+    badInput(issue: Issue): string;
     unexpected: string;
+    /** The provider answered with an error: its status, never its body (L-2). */
+    providerFailed: (status: number) => string;
+    /** The provider did not answer within PROVIDER_TIMEOUT_MS. */
+    providerTimeout: string;
   };
 }

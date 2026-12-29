@@ -4,6 +4,14 @@ on:
   push:
     branches: ['main', 'claude/**']
   pull_request:
+  # Weekly on main, with no commit to trigger it. Several guards here are
+  # measured against today: the Action pin against the newest tag, provider
+  # prices against their review date. In October 2026 one went stale between
+  # commits and the first run to notice was a contributor's pull request,
+  # three weeks later. A scheduled failure lands on main, where GitHub tells
+  # the owner.
+  schedule:
+    - cron: '41 6 * * 1'
 
 # Least privilege by default. Any job needing more must ask for it explicitly,
 # which makes the request visible in review.
@@ -31,9 +39,9 @@ jobs:
           # verified nothing.
           fetch-depth: 0
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
 
       # `npm ci` installs exactly the lockfile, and `--ignore-scripts` stops a
@@ -42,8 +50,53 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      # Before the build, because it needs none: it reads the source. Unused
+      # names, a callback that returns where nothing reads it, an element that
+      # takes a click and no key. `biome.jsonc` says which rules are off and
+      # why; a finding in a place that means it carries its reason next to it.
+      - name: Lint
+        run: npm run lint
+
       - name: Build core, CLI, MCP server, the OpenAI tokenizer and the editor extension
         run: npm run build
+
+      # What goes stale with no commit: price reviews, the Action pin, unreleased
+      # work. Reported on every run (in the job summary); a failure only on the
+      # weekly schedule, so an overdue price review never blocks somebody's
+      # unrelated pull request, the way the stale pin once blocked five.
+      - name: Freshness (fails only on the weekly schedule)
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = "schedule" ]; then node scripts/freshness.mjs; else node scripts/freshness.mjs --report; fi
+
+      # Freshness knows when a provider was last read, not whether its page has
+      # changed since. This reads Anthropic's and OpenAI's pricing pages and
+      # compares every figure with the catalogue: a changed price, a model the
+      # catalogue lacks, or a page it can no longer read is a finding, and so is
+      # a model the provider has deprecated that the catalogue still recommends,
+      # or a context window that moved. Printed
+      # in this step's log on every run, a failure only on the weekly schedule,
+      # for the same reason as above. It never writes a price; a person does.
+      - name: Price drift against the providers' pages (fails only on the weekly schedule)
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = "schedule" ]; then node scripts/price-drift.mjs; else node scripts/price-drift.mjs --report; fi
+
+      # Google, DeepSeek, Moonshot, xAI and Mistral publish no page the step
+      # above can read. LiteLLM's public model list is a signal for them: a
+      # model it lists that the catalogue does not price, or a rate that
+      # differs, names the provider page to re-read, with the date it was last
+      # read. A signal, not a source: nothing is copied, and the script never
+      # writes a price. Printed in this step's log on every run, a failure only
+      # on the weekly schedule and only for a differing rate or a file it could
+      # not read (a missing model is reported, not a failure).
+      - name: Cross-check against LiteLLM's model list (fails only on the weekly schedule)
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = "schedule" ]; then node scripts/price-crosscheck.mjs; else node scripts/price-crosscheck.mjs --report; fi
 
       # Named for what it runs. `npm test` at the root covers core, CLI, web and
       # the Action, and has for a while — a step labelled "Core and CLI tests"
@@ -51,6 +104,23 @@ jobs:
       # unchecked, or somebody adding a suite to think they need a new step.
       - name: Tests (core, CLI, MCP, tokenizer, editor extension, web, Action)
         run: npm test
+
+      # The web store's contract against a real Postgres. The recorded-SQL tests
+      # cannot catch SQL that Postgres rejects, and the first run of this found
+      # two such bugs: account deletion failing on a foreign key for anybody with
+      # a saved prompt, and share settings stored as a JSON string. The runner's
+      # own PostgreSQL, installed and stopped by default, so no image is pulled
+      # and nothing unpinned enters the build. The password guards a database
+      # that lives for this step and holds nothing.
+      - name: Web store contract on PostgreSQL
+        env:
+          TRAZUM_TEST_DATABASE_URL: postgres://trazum_ci:trazum_ci@127.0.0.1:5432/trazum_test
+          TRAZUM_REQUIRE_POSTGRES: '1'
+        run: |
+          sudo systemctl start postgresql.service
+          psql --version
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "create role trazum_ci login superuser password 'trazum_ci';" -c "create database trazum_test owner trazum_ci;"
+          node --test apps/web/test/store-contract.test.mjs
 
       # This repository takes its own gate. `trazum.config.json` and
       # `trazum.baseline.json` are committed, so a pull request that grows the
@@ -83,6 +153,63 @@ jobs:
       - name: Build the web app
         run: npm run build:web
 
+      # A pasted log never leaves the browser, checked in a real browser against
+      # the page this pull request would deploy. The REA audit of November 2026
+      # checked it once, by hand; this checks it on every run. `playwright-core`
+      # is installed from tools/playwright-core, whose lockfile pins it
+      # by hash (#874), with `--ignore-scripts`, and drives the runner's own
+      # Chrome, so nothing published depends on either.
+      #
+      # The page's CPU runs six times slower, so the page hydrates late on every
+      # run. Before the probe waited for the page to say it had started, a busy
+      # runner did that now and then and the probe counted the page's own
+      # start-up requests against the bill; at six times slower that probe
+      # failed every time, and this one does not.
+      - name: Privacy probe (a pasted log never leaves the browser)
+        run: |
+          npm ci --prefix tools/playwright-core --ignore-scripts --no-audit --no-fund
+          cp -r apps/web/.next/static apps/web/.next/standalone/apps/web/.next/static
+          cp -r apps/web/public apps/web/.next/standalone/apps/web/public
+          PORT=3123 HOSTNAME=127.0.0.1 node apps/web/.next/standalone/apps/web/server.js > "$RUNNER_TEMP/web.log" 2>&1 &
+          node scripts/privacy-probe.mjs --url http://127.0.0.1:3123 \
+            --chrome "$(command -v google-chrome || command -v chromium)" \
+            --playwright tools/playwright-core/node_modules/playwright-core \
+            --cpu-throttle 6 \
+            || { cat "$RUNNER_TEMP/web.log"; exit 1; }
+
+      # The things a visitor does, in the same browser against the same build:
+      # paste a log and read the bill to the cent, optimise and compare a
+      # prompt, answer a question, run a command, change the theme and the
+      # language, and reach the tabs on a phone. The probe above holds one
+      # promise; a page can keep it and print the wrong total. Every expected
+      # figure is written by hand in scripts/e2e.mjs, and test/e2e.test.mjs
+      # fails when a tab has no flow. A server of its own, on a port of its
+      # own: the flows never read a page another step left running.
+      - name: End-to-end tests (the page, in a browser)
+        run: |
+          PORT=3124 HOSTNAME=127.0.0.1 node apps/web/.next/standalone/apps/web/server.js > "$RUNNER_TEMP/e2e-web.log" 2>&1 &
+          node scripts/e2e.mjs --url http://127.0.0.1:3124 \
+            --chrome "$(command -v google-chrome || command -v chromium)" \
+            --playwright tools/playwright-core/node_modules/playwright-core \
+            || { cat "$RUNNER_TEMP/e2e-web.log"; exit 1; }
+
+      - name: Stress the packed release in an isolated installation
+        run: npm run verify:packages
+
+  docker-image:
+    # The self-hosted deployment runs this image. At 3.0.4 it did not build
+    # from the repository and nothing noticed (#932). Built, not pushed: the
+    # job has no credential to push with.
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: docker build --tag trazum-web:ci .
+
   action-selftest:
     name: GitHub Action self-test
     runs-on: ubuntu-latest
@@ -98,9 +225,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
 
       - name: The action passes with a generous budget
@@ -157,9 +284,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
 
       # Built in the workspace, because that is what the action's target is
@@ -236,9 +363,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
 
       # Exact arithmetic, so the verdicts below are hand-checkable: one call of

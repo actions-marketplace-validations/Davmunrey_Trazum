@@ -1,23 +1,35 @@
 {
   "name": "@trazum/cli",
-  "version": "2.4.1",
-  "description": "Trazum CLI: find where your LLM bill goes, price every finding per month, and enforce token budgets in CI.",
+  "version": "3.0.6",
+  "description": "What your AI agents cost, per project, offline: one bill across Claude Code, Codex and Gemini CLI sessions, plus Anthropic, OpenAI, Gemini, OpenRouter, OTel and LiteLLM usage, written as PDF, HTML or CSV, with budgets enforced in CI.",
   "license": "MIT",
   "author": "David Mu\u00f1oz Rey",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Davmunrey/Trazum.git",
+    "url": "git+https://github.com/TrazumAPP/Trazum.git",
     "directory": "packages/cli"
   },
   "homepage": "https://trazum.vercel.app",
   "bugs": {
-    "url": "https://github.com/Davmunrey/Trazum/issues"
+    "url": "https://github.com/TrazumAPP/Trazum/issues"
   },
   "keywords": [
-    "prompt",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "claude",
+    "anthropic",
+    "openai",
+    "gemini",
     "llm",
-    "tokens",
+    "ai-agents",
     "cost",
+    "usage",
+    "billing",
+    "finops",
+    "tokens",
+    "prompt",
+    "pdf",
     "cli",
     "ci"
   ],
@@ -31,6 +43,7 @@
   "files": [
     "dist",
     "src",
+    "assets",
     "LICENSE",
     "README.md"
   ],
@@ -41,10 +54,10 @@
     "prepublishOnly": "npm run build && npm test"
   },
   "dependencies": {
-    "@trazum/core": "2.4.1"
+    "@trazum/core": "3.0.6"
   },
   "devDependencies": {
-    "@types/node": "^26.5.1",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   },
   "engines": {

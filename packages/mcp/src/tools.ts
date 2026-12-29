@@ -7,8 +7,18 @@ import {
   PricingOverlayError,
   UNLABELLED,
   assemble,
+  analyzeTask,
   bandFor,
   billLevers,
+  buildPlan,
+  claudeCodeRecords,
+  codexRecords,
+  geminiCliRecords,
+  compareTasks,
+  parsePlanDocument,
+  parseTaskReport,
+  taskPolicy,
+  verifyPlan,
   cacheEconomics,
   cacheHitRate,
   catalogueFromOverlay,
@@ -32,6 +42,8 @@ import {
   repriceProfile,
   slot,
   MAX_INPUT_CHARS,
+  AGENT_SHAPES,
+  notAUsageLog,
 } from '@trazum/core';
 import type { RuleLevel } from '@trazum/core';
 
@@ -271,9 +283,11 @@ const MODELS: ToolDefinition = {
   run: () => {
     const rows = listModels().map((model) => {
       const cache =
-        model.caching === 'none' || model.cacheMinTokens === null
+        model.caching === 'none'
           ? 'no caching'
-          : `cache min ${model.cacheMinTokens}`;
+          : model.cacheMinTokens === null
+            ? 'caches, minimum unpublished'
+            : `cache min ${model.cacheMinTokens}`;
       return `${model.id}  in $${model.inputPerMTok}/Mtok  out $${model.outputPerMTok}/Mtok`
         + `  context ${model.contextWindow.toLocaleString('en-US')}  ${cache}`;
     });
@@ -320,7 +334,9 @@ const PROFILE: ToolDefinition = {
         type: 'string',
         minLength: 1,
         maxLength: MAX_LOG_CHARS,
-        description: 'The usage log text, one JSON object per line. Never a file path.',
+        description:
+          'The usage log text, one JSON object per line. Never a file path. A Claude Code, Codex or Gemini CLI '
+          + 'session is not one: convert it with import_usage first.',
       },
       label: {
         type: 'string',
@@ -389,6 +405,7 @@ const PROFILE: ToolDefinition = {
         `log is ${log.length} characters, over the ${MAX_LOG_CHARS} limit`,
       );
     }
+    refuseOtherShape(log, 'log');
     const onlyLabel = args.label;
     if (onlyLabel !== undefined && typeof onlyLabel !== 'string') {
       throw new InvalidArguments('label must be a string');
@@ -486,6 +503,15 @@ const PROFILE: ToolDefinition = {
             + (catalogue === BUNDLED_CATALOGUE
               ? 'A pricing_overlay argument can price them.'
               : 'The overlay in effect does not name them either.'),
+        );
+      }
+      if (report.total.tierCeilingCalls > 0) {
+        const models = report.byModel.filter((e) => e.breakdown.tierCeilingCalls > 0).map((e) => e.model);
+        lines.push(
+          `${count(report.total.tierCeilingCalls, 'row')} on ${models.join(', ')} sum requests without`
+            + ' giving any one prompt\'s length, on a model priced by prompt length, so they are billed at'
+            + ` the dearer rate: ${formatUsd(report.total.tierCeilingUsd)} of the total. At the cheaper rate`
+            + ` the same tokens come to ${formatUsd(report.total.tierFloorUsd)}; the true figure is between.`,
         );
       }
       if (report.skippedLines.length > 0) {
@@ -589,7 +615,10 @@ const PROFILE: ToolDefinition = {
     lines.push(
       `input ${formatUsd(total.inputUsd)} · cache reads ${formatUsd(total.cacheReadUsd)}`
         + ` · cache writes ${formatUsd(total.cacheWriteUsd)}`
-        + ` · output ${formatUsd(total.outputUsd)} (${pct(total.outputUsd / total.totalUsd)})`,
+        + ` · output ${formatUsd(total.outputUsd)} (${pct(total.outputUsd / total.totalUsd)})`
+        + (total.webSearchRequests > 0
+          ? ` · web search ${formatUsd(total.webSearchUsd)} (${count(total.webSearchRequests, 'search')})`
+          : ''),
     );
 
     const name = (label: string): string => (label === UNLABELLED ? '(no label)' : label);
@@ -677,9 +706,13 @@ const PROFILE: ToolDefinition = {
       const gap = gapOf(fit.medianGapMs);
       if (fit.verdict === 'expires-before-reuse') {
         lines.push(
-          `${who}: turns arrive a median of ${gap} apart and the cache entry is gone by then —`
-            + ' writes expire before the next turn reads them. Use the 1-hour TTL if it survives'
-            + ' these gaps, or turn caching off here.',
+          fit.longerTtlMs === null
+            ? `${who}: turns arrive a median of ${gap} apart and this model's cache entry lives`
+              + ` ${gapOf(fit.entryTtlMs)}, with no longer one to buy — writes expire before the next turn`
+              + ' reads them. Turn caching off here.'
+            : `${who}: turns arrive a median of ${gap} apart and the cache entry is gone by then —`
+              + ' writes expire before the next turn reads them. Use the 1-hour TTL if it survives'
+              + ' these gaps, or turn caching off here.',
         );
       } else if (fit.verdict === 'overlong-ttl') {
         lines.push(
@@ -794,11 +827,11 @@ const PROFILE: ToolDefinition = {
      */
     for (const shape of report.sessionCosts.slice(0, 3)) {
       lines.push(
-        `${name(shape.label)} on ${shape.modelName}: across ${shape.sessions} conversations the`
+        `${name(shape.label)} on ${shape.modelName}: across ${shape.sessions} sessions the`
           + ` median costs ${formatUsd(shape.medianUsd)} over ${shape.medianTurns} turns, 95% come`
           + ` in under ${formatUsd(shape.p95Usd)}, the dearest was ${formatUsd(shape.maxUsd)}.`
-          + ' Exact billed counts per conversation; one that started before this log or continues'
-          + ' after it counts only for the turns recorded here.',
+          + ' Exact billed counts per session with its subagents; one that started before this log'
+          + ' or continues after it counts only for the turns recorded here.',
       );
       if (shape.medianUsd > 0 && shape.p95Usd > 10 * shape.medianUsd) {
         lines.push(
@@ -814,10 +847,11 @@ const PROFILE: ToolDefinition = {
      */
     if (report.sessionCosts.length === 0 && report.sessionSpend !== null) {
       lines.push(
-        `${report.sessionSpend.sessions} conversation${report.sessionSpend.sessions === 1 ? '' : 's'}`
-          + ` in this log; the most expensive cost ${formatUsd(report.sessionSpend.maxUsd)}. Too few`
-          + ' per workload for a percentile — a maximum is a fact at any count, and it is the figure'
-          + ' a per-conversation budget (--max-session-usd) judges.',
+        `${report.sessionSpend.sessions} session${report.sessionSpend.sessions === 1 ? '' : 's'}`
+          + ` in this log, subagents included; the most expensive cost`
+          + ` ${formatUsd(report.sessionSpend.maxUsd)}. Too few per workload for a percentile — a`
+          + ' maximum is a fact at any count, and it is the figure a per-session budget'
+          + ' (--max-session-usd) judges.',
       );
     }
 
@@ -879,6 +913,7 @@ const PROFILE: ToolDefinition = {
           `previous_log is ${previousLog.length} characters, over the ${MAX_LOG_CHARS} limit`,
         );
       }
+      refuseOtherShape(previousLog, 'previous_log');
       // The same filters on both sides: a windowed or drilled-down bill
       // against the whole previous log would call every sibling workload a
       // vanished saving.
@@ -1122,6 +1157,13 @@ const PROFILE: ToolDefinition = {
           `${formatUsd(whatIf.currentUsd)} of movable spend would have been `
             + `${formatUsd(whatIf.targetUsd)} — ${formatUsd(Math.abs(whatIf.deltaUsd))} ${direction}.`,
         );
+        if (whatIf.tierCeiling !== null) {
+          lines.push(
+            `${whatIf.target.displayName} is priced by prompt length and ${count(whatIf.tierCeiling.slices, 'slice')}`
+              + ' of this log hold a call over its line, so they are priced at the dearer band: that figure is a'
+              + ` ceiling. With every call under the line it would be ${formatUsd(whatIf.tierCeiling.targetFloorUsd)}.`,
+          );
+        }
         // The decision's other half: the same move batched, discounted on
         // the target's rates and never summed with the move. Whether the
         // calls can wait is not in the log, and the sentence says so.
@@ -1488,7 +1530,7 @@ const WRITER: ToolDefinition = {
 
     const answers: Record<string, string | null> = Object.create(null) as Record<string, string | null>;
     for (const entry of SLOTS) {
-      if (!Object.prototype.hasOwnProperty.call(given, entry.id)) continue;
+      if (!Object.hasOwn(given, entry.id)) continue;
       const value = given[entry.id];
       if (value === null) {
         answers[entry.id] = null;
@@ -1566,7 +1608,9 @@ const POSITION: ToolDefinition = {
         type: 'string',
         minLength: 1,
         maxLength: MAX_LOG_CHARS,
-        description: 'The usage log text, one JSON object per line. Never a file path.',
+        description:
+          'The usage log text, one JSON object per line. Never a file path. A Claude Code, Codex or Gemini CLI '
+          + 'session is not one: convert it with import_usage first.',
       },
       monthlyUsd: {
         type: 'number',
@@ -1588,6 +1632,7 @@ const POSITION: ToolDefinition = {
     if (typeof log !== 'string' || log.length === 0) {
       throw new InvalidArguments('log must be the usage log text, one JSON object per line');
     }
+    refuseOtherShape(log, 'log');
     let limits;
     try {
       if (args.limits !== undefined) limits = parseLimits(args.limits, 'position');
@@ -1623,4 +1668,338 @@ const POSITION: ToolDefinition = {
  * than a sentence somebody typed: every other tool answers "do this", and that
  * one answers "I am about to spend". It sat sixth of seven.
  */
-export const TOOLS: readonly ToolDefinition[] = [SPEND_GUARD, CHECK, OPTIMIZE, PROFILE, POSITION, MODELS, WRITER];
+/** Savings documents are text, never paths; the two tools add no I/O capability. */
+const SAVINGS_LOG_PROPERTY = {
+  type: 'string', minLength: 1, maxLength: MAX_LOG_CHARS,
+  description: 'Normalized usage-log text, one JSON object per line. Never a path. A Claude Code, Codex or Gemini CLI session is not one: convert it with import_usage first.',
+};
+const SAVINGS_PRICING_PROPERTY = {
+  type: 'string', minLength: 1, maxLength: MAX_PRICING_BYTES,
+  description: 'Optional pricing-overlay JSON text. Use the same rates for planning and verification.',
+};
+
+/**
+ * Usage-log text, refused by name when it is something else.
+ *
+ * An agent asked what its own work cost will reach for the session it is
+ * in, and passing that transcript here answered "No usage records in that
+ * log" with every line counted unreadable. That reads as a broken file, and
+ * an agent told a file is broken stops, when `import_usage` converts it in
+ * one call. So the shapes the CLI's `bill` tells apart are asked here too,
+ * through the same detection in core, and a session is pointed at
+ * `import_usage`. Shapes only the CLI converts are pointed at it, and a
+ * provider's cost report at `trazum reconcile`.
+ *
+ * Asked only when the first line is not already a usage line, so a usage
+ * log pays one parsed line. Text nothing claims passes through, and its
+ * unreadable lines are reported where they always were.
+ */
+function refuseOtherShape(text: string, key: string): void {
+  const not = notAUsageLog(text);
+  if (not === null) return;
+  if (not.kind === 'shape' && AGENT_SHAPES.includes(not.shape)) {
+    throw new InvalidArguments(
+      `${key} is a ${not.shape} session, not a usage log, so it holds no record this tool reads. `
+        + `Call import_usage with format "${not.shape}" and this text, then pass the log it returns as ${key}.`,
+    );
+  }
+  if (not.kind === 'shape') {
+    throw new InvalidArguments(
+      `${key} is ${not.shape} data, not a usage log, so it holds no record this tool reads. `
+        + (not.command === null ? '' : `From a terminal, trazum ${not.command} turns it into one; `)
+        + 'trazum bill reads it as it is.',
+    );
+  }
+  if (not.kind === 'ambiguous') {
+    throw new InvalidArguments(
+      `${key} is not a usage log, and more than one format claims it (${not.shapes.join(', ')}), so it was not converted.`,
+    );
+  }
+  throw new InvalidArguments(
+    `${key} is a provider's cost report, a bill rather than usage, so it holds no record this tool reads. `
+      + 'From a terminal, trazum reconcile sets it beside a receipt.',
+  );
+}
+
+function savingsText(args: Record<string, unknown>, key: string, max: number): string {
+  const value = args[key];
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new InvalidArguments(`${key} must be non-empty text, not a file path`);
+  }
+  if (value.length > max) throw new InvalidArguments(`${key} exceeds the ${max} character limit`);
+  return value;
+}
+
+function savingsCatalogue(args: Record<string, unknown>) {
+  if (args.pricing_overlay === undefined) return BUNDLED_CATALOGUE;
+  const raw = savingsText(args, 'pricing_overlay', MAX_PRICING_BYTES);
+  try {
+    return catalogueFromOverlay(raw, 'pricing_overlay');
+  } catch (error) {
+    if (error instanceof PricingOverlayError) throw new InvalidArguments(error.message);
+    throw error;
+  }
+}
+
+function savingsReport(log: string, catalogue: typeof BUNDLED_CATALOGUE) {
+  refuseOtherShape(log, 'log');
+  const report = profileUsage(log, { catalogue });
+  if (report.total.calls + report.unpriced.calls === 0) {
+    throw new InvalidArguments('log contains no readable usage records; pass normalized JSONL text with model and token counts');
+  }
+  return report;
+}
+
+function savingsEvidence(report: ReturnType<typeof profileUsage>, catalogue: typeof BUNDLED_CATALOGUE) {
+  return {
+    basis: 'Recorded token counts priced with the selected catalogue; not a reconciled provider invoice.',
+    pricedCalls: report.total.calls,
+    pricedUsd: report.total.totalUsd,
+    unpricedCalls: report.unpriced.calls,
+    unpricedModels: report.unpricedModels,
+    skippedLines: report.skippedLines,
+    span: report.span,
+    pricingLastReviewed: catalogue.lastReviewed,
+    pricingOverlay: catalogue !== BUNDLED_CATALOGUE,
+    complete: report.unpriced.calls === 0 && report.skippedLines.length === 0,
+  };
+}
+
+/** The shared parser accepts older plans. Check the nested fields verification dereferences too. */
+function savingsPlan(text: string) {
+  const parsed = parsePlanDocument(text);
+  if (!parsed.ok) {
+    const detail = parsed.why.kind === 'action-malformed'
+      ? ` at action ${parsed.why.index}: ${parsed.why.because}` : '';
+    throw new InvalidArguments(`plan is not a valid Trazum plan: ${parsed.why.kind}${detail}`);
+  }
+  const plan = parsed.plan;
+  const finite = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  const object = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof plan.pricingLastReviewed !== 'string' || plan.pricingLastReviewed.trim() === '' ||
+      !finite(plan.projectedSavingUsd) || !finite(plan.measuredStakeUsd) || !finite(plan.totalUsd)) {
+    throw new InvalidArguments('plan needs pricingLastReviewed and finite non-negative projectedSavingUsd, measuredStakeUsd and totalUsd');
+  }
+  if (plan.span !== null && (!object(plan.span) || !finite(plan.span.fromMs) || !finite(plan.span.toMs) || plan.span.fromMs > plan.span.toMs)) {
+    throw new InvalidArguments('plan.span must be null or an ordered fromMs/toMs window');
+  }
+  if (plan.createdAt !== undefined && (typeof plan.createdAt !== 'string' || !Number.isFinite(Date.parse(plan.createdAt)))) {
+    throw new InvalidArguments('plan.createdAt must be an ISO date when supplied');
+  }
+  for (const [index, action] of plan.actions.entries()) {
+    const fail = (why: string): never => { throw new InvalidArguments(`plan action ${index}: ${why}`); };
+    if (!object(action.detail)) fail('detail must be an object');
+    if (!Array.isArray(action.assumes)) fail('assumes must be a list');
+    for (const assumption of action.assumes) {
+      if (!object(assumption) || !['model-capability', 'batch-window', 'retry-pattern-real', 'max-tokens-fits', 'traffic-pattern-holds'].includes(assumption.kind as string)) fail('unknown assumption');
+      if (assumption.kind === 'model-capability' && typeof assumption.model !== 'string') fail('model-capability needs a model');
+    }
+    if (action.check !== null && typeof action.check !== 'string') fail('check must be text or null');
+    if (action.savingUsd !== null && !finite(action.savingUsd)) fail('savingUsd must be a non-negative number or null');
+    if (action.stakeUsd !== null && !finite(action.stakeUsd)) fail('stakeUsd must be a non-negative number or null');
+    const projected = ['route', 'batch', 'route+batch'].includes(action.kind);
+    if (projected ? action.savingUsd === null || action.stakeUsd !== null : action.stakeUsd === null || action.savingUsd !== null) {
+      fail('projected savings and measured stakes must remain separate');
+    }
+    if (action.kind === 'route' || action.kind === 'route+batch') {
+      const target = action.detail.routeTo;
+      if (!object(target) || typeof target.id !== 'string' || target.id.length === 0 || typeof target.displayName !== 'string') fail('routeTo needs an id and displayName');
+    }
+    const baseline = action.detail.baseline;
+    if (baseline !== undefined && (!object(baseline) ||
+        !(['calls', 'usd', 'inputPerCallTokens', 'outputPerCallTokens'] as const).every((key) => finite(baseline[key])))) fail('baseline needs finite non-negative counts and costs');
+    const measured = action.detail.measured;
+    if (measured !== undefined && (!object(measured) || !Object.values(measured).every(finite))) fail('measured values must be finite non-negative numbers');
+  }
+  return plan;
+}
+
+const IMPORT_USAGE: ToolDefinition = {
+  name: 'import_usage',
+  title: 'Import native agent usage from transcript text',
+  description: 'Converts explicit Claude Code, Codex or Gemini CLI session text into normalized JSONL for profile_usage and plan_savings. Returns conversion diagnostics, never subscription billing or a completeness guarantee. No files, network or writes; prompt/tool/path content is excluded. Session identifiers remain. Labels are explicit only.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      format: { type: 'string', enum: ['claude-code', 'codex', 'gemini-cli'] },
+      text: { type: 'string', minLength: 1, maxLength: MAX_LOG_CHARS,
+        description: 'Transcript JSONL contents, never a path. Import one source at a time; separate calls do not share deduplication state.' },
+      label: { type: 'string', minLength: 1, maxLength: 200,
+        description: 'Optional caller-approved workload label. Never derived from cwd or filenames.' },
+    },
+    required: ['format', 'text'], additionalProperties: false,
+  },
+  run: (args) => {
+    if (args.format !== 'claude-code' && args.format !== 'codex' && args.format !== 'gemini-cli') {
+      throw new InvalidArguments('format must be claude-code, codex or gemini-cli');
+    }
+    const text = savingsText(args, 'text', MAX_LOG_CHARS);
+    if (args.label !== undefined && (typeof args.label !== 'string' ||
+        args.label.trim() === '' || args.label.length > 200)) {
+      throw new InvalidArguments('label must be non-empty text of at most 200 characters');
+    }
+    const options = args.label === undefined ? {} : { label: args.label as string };
+    const conversion = args.format === 'codex'
+      ? codexRecords(text, options)
+      : args.format === 'gemini-cli' ? geminiCliRecords(text, options) : claudeCodeRecords(text, options);
+    const { records, ...diagnostics } = conversion;
+    const log = records.map((record) => JSON.stringify(record)).join('\n');
+    // A repeated explicit label can expand output beyond the accepted downstream log size.
+    if (log.length > MAX_LOG_CHARS) throw new InvalidArguments('normalized log exceeds 2000000 characters; import a smaller transcript or use a shorter label');
+    return JSON.stringify({
+      schemaVersion: 1, format: args.format, log, records: records.length, diagnostics,
+      evidence: { billingMode: 'unknown', valuation: 'api-equivalent', completeness: 'not-established' },
+      limitations: [
+        'Conversion diagnostics describe the supplied text only; missing source events and missing files cannot be detected.',
+        'Usage priced downstream is API-equivalent, not a subscription invoice or proof of realized savings.',
+        'No deduplication state is shared between calls. Do not concatenate overlapping imports.',
+        'Session identifiers are retained. Prompt, tool, cwd and path content is not copied; labels are caller supplied.',
+        'Empty output means no convertible records, not zero usage or zero cost. Preserve these diagnostics alongside downstream reports.',
+      ],
+    });
+  },
+};
+
+const PLAN_SAVINGS: ToolDefinition = {
+  name: 'plan_savings',
+  title: 'Rank savings actions from recorded usage',
+  description: 'Builds the same plan as trazum plan from normalized log text. Returns JSON with a plan and evidence: projected savings and measured stakes stay separate, assumptions and pricing gaps remain explicit. No model, network or file access.',
+  inputSchema: {
+    type: 'object',
+    properties: { log: SAVINGS_LOG_PROPERTY, pricing_overlay: SAVINGS_PRICING_PROPERTY },
+    required: ['log'], additionalProperties: false,
+  },
+  run: (args) => {
+    const log = savingsText(args, 'log', MAX_LOG_CHARS);
+    const catalogue = savingsCatalogue(args);
+    const report = savingsReport(log, catalogue);
+    return JSON.stringify({
+      schemaVersion: 1,
+      plan: buildPlan(report, billLevers(report, { catalogue }), catalogue.lastReviewed),
+      evidence: savingsEvidence(report, catalogue),
+      limitations: [
+        'Projected savings are not measured savings. Do not add projectedSavingUsd to measuredStakeUsd.',
+        'Model capability, batch latency and other action assumptions require independent validation.',
+        'Missing or unpriced records are excluded from priced totals, not free usage.',
+      ],
+    });
+  },
+};
+
+const VERIFY_SAVINGS: ToolDefinition = {
+  name: 'verify_savings',
+  title: 'Check a saved plan against later usage',
+  description: 'Verifies the plan JSON text against newer normalized log text using trazum verify logic. Returns arrived, not-arrived or cannot-tell per action, attribution and gate failures. A vanished workload does not count as savings; a route+batch result cannot prove batch billing.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      plan: { type: 'string', minLength: 1, maxLength: MAX_LOG_CHARS,
+        description: 'The JSON text of the plan field returned by plan_savings, or a saved trazum plan document. Never a path.' },
+      log: SAVINGS_LOG_PROPERTY,
+      pricing_overlay: SAVINGS_PRICING_PROPERTY,
+    },
+    required: ['plan', 'log'], additionalProperties: false,
+  },
+  run: (args) => {
+    const plan = savingsPlan(savingsText(args, 'plan', MAX_LOG_CHARS));
+    const catalogue = savingsCatalogue(args);
+    const report = savingsReport(savingsText(args, 'log', MAX_LOG_CHARS), catalogue);
+    return JSON.stringify({
+      schemaVersion: 1,
+      verification: verifyPlan(plan, report, { currentPricingLastReviewed: catalogue.lastReviewed }),
+      evidence: savingsEvidence(report, catalogue),
+      limitations: [
+        'Arrived describes the observable action, not proof of equal answer quality or realized net savings.',
+        'A route+batch action only verifies routing; batch billing is not observable from token counts.',
+        'Use matching workloads and comparable periods. Missing, skipped and unpriced data limit verification.',
+        'Use the same pricing overlay for both runs; matching review dates do not prove identical custom rates.',
+      ],
+    });
+  },
+};
+
+const TASK_ANNOTATIONS = {
+  readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+} as const;
+
+function taskOutput(value: unknown): string {
+  const text = JSON.stringify(value);
+  if (text.length > MAX_INPUT_CHARS) {
+    throw new InvalidArguments(`task result exceeds ${MAX_INPUT_CHARS} characters; analyze a smaller task`);
+  }
+  return text;
+}
+
+const ANALYZE_TASK: ToolDefinition = {
+  name: 'analyze_task',
+  title: 'Analyze explicit agent task transcripts',
+  description: 'Analyze caller-supplied Claude Code or Codex transcript text for one task. Return bounded token evidence, repeated tool-call findings with source/line references, and a fixed review policy when actionable findings exist. Reads no files and applies no policy. Outcome and assessor are caller assertions, never inferred from tokens. Task metadata is retained; raw transcript content is not returned.',
+  annotations: TASK_ANNOTATIONS,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      taskId: { type: 'string', minLength: 1, maxLength: 80, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$' },
+      taskType: { type: 'string', minLength: 1, maxLength: 80, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$' },
+      criterion: { type: 'string', minLength: 1, maxLength: 500,
+        description: 'Caller-approved acceptance criterion. Retained in the report; exclude sensitive text.' },
+      policyId: { type: 'string', enum: ['baseline', 'repeat-review-v1'] },
+      outcome: { type: 'string', enum: ['accepted', 'rejected', 'unknown'] },
+      assessor: { type: 'string', minLength: 1, maxLength: 100,
+        description: 'Caller-approved assessment label, required for accepted or rejected outcomes. Retained in the report.' },
+      sources: { type: 'array', minItems: 1, maxItems: 16,
+        description: `Explicit transcript contents for this task. Combined text limit: ${MAX_INPUT_CHARS} characters. No path discovery.`,
+        items: { type: 'object', properties: {
+          format: { type: 'string', enum: ['claude-code', 'codex'] },
+          text: { type: 'string', minLength: 1, maxLength: MAX_INPUT_CHARS },
+        }, required: ['format', 'text'], additionalProperties: false },
+      },
+    },
+    required: ['taskId', 'taskType', 'criterion', 'sources'], additionalProperties: false,
+  },
+  run: (args) => {
+    try {
+      const report = analyzeTask(args);
+      const actionable = report.tools.findings.some((finding) =>
+        finding.category === 'read' || finding.category === 'search' || finding.kind === 'repeated-failure');
+      return taskOutput({ report, policy: actionable ? taskPolicy(report) : null });
+    } catch (error) {
+      if (error instanceof InvalidArguments) throw error;
+      // Core validation must not turn malformed source or saved-report text into an echo.
+      throw new InvalidArguments('task input is invalid; check identifiers, criterion, assessor, source formats and the aggregate text limit');
+    }
+  },
+};
+
+const COMPARE_TASKS: ToolDefinition = {
+  name: 'compare_tasks',
+  title: 'Compare recorded task outcomes and token evidence',
+  description: 'Compare two saved task report JSON strings from analyze_task or trazum task. Refuse malformed reports and retain comparability gates, outcome assertions and evidence gaps. Lower recorded tokens alone do not prove equal quality, causal improvement or realized savings. No files, network, model calls or writes.',
+  annotations: TASK_ANNOTATIONS,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      before: { type: 'string', minLength: 1, maxLength: MAX_INPUT_CHARS,
+        description: 'JSON.stringify of the baseline report field, not the analyze_task envelope or a path.' },
+      after: { type: 'string', minLength: 1, maxLength: MAX_INPUT_CHARS,
+        description: `JSON.stringify of the later report field. Combined before/after limit: ${MAX_INPUT_CHARS} characters.` },
+    },
+    required: ['before', 'after'], additionalProperties: false,
+  },
+  run: (args) => {
+    const before = savingsText(args, 'before', MAX_INPUT_CHARS);
+    const after = savingsText(args, 'after', MAX_INPUT_CHARS);
+    if (before.length + after.length > MAX_INPUT_CHARS) {
+      throw new InvalidArguments(`combined task reports exceed ${MAX_INPUT_CHARS} characters`);
+    }
+    try {
+      return taskOutput(compareTasks(parseTaskReport(before), parseTaskReport(after)));
+    } catch (error) {
+      if (error instanceof InvalidArguments) throw error;
+      throw new InvalidArguments('before and after must be valid saved Trazum task reports');
+    }
+  },
+};
+
+export const TOOLS: readonly ToolDefinition[] = [SPEND_GUARD, CHECK, OPTIMIZE, IMPORT_USAGE, ANALYZE_TASK, COMPARE_TASKS, PROFILE, PLAN_SAVINGS, VERIFY_SAVINGS, POSITION, MODELS, WRITER];

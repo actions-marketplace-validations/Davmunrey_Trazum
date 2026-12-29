@@ -34,7 +34,10 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
-import { estimateTokens, gatewayDecision, streamingUsageReader, usageFromResponse } from '@trazum/core';
+import { SAFE_FETCH_INIT, estimateTokens, gatewayDecision, streamingUsageReader, usageFromResponse } from '@trazum/core';
+import { GatewaySpend } from './gateway-spend.js';
+import type { GatewayUsage } from './gateway-spend.js';
+import { refuseContentType, refuseHost } from './loopback-guard.js';
 import type {
   GatewayDecision,
   GatewayPolicy,
@@ -44,6 +47,7 @@ import type {
   PricingCatalogue,
   WaiveEntry,
 } from '@trazum/core';
+import { duplicateKey } from './json-keys.js';
 
 /** Compiled in. See the module note. */
 export const BIND_HOST = '127.0.0.1';
@@ -190,6 +194,29 @@ export const UPSTREAMS: Readonly<Record<string, Upstream>> = {
     path: /^\/v1beta\/models\/([A-Za-z0-9._-]+):generateContent$/,
     modelIn: 'path',
   },
+  /**
+   * Moonshot, confirmed from its own API reference rather than recalled.
+   *
+   * platform.kimi.ai/docs/api/overview.md, read 2026-11-22 (platform.moonshot.ai
+   * redirects there): the service address is `https://api.moonshot.ai`, OpenAI
+   * Chat Completions is `POST /v1/chat/completions`, and "All API requests
+   * require an API Key in the HTTP header", given as `Authorization: Bearer
+   * $MOONSHOT_API_KEY`. The OpenAPI document embedded in
+   * platform.kimi.ai/docs/api/chat.md, read the same day, names the same
+   * server and a bearer scheme. `scripts/check-model-availability.mjs` already
+   * sent a key to the same URL; this is the page that says it is the one.
+   *
+   * The international platform's host only. Moonshot's China platform
+   * (platform.kimi.com, which platform.moonshot.cn redirects to) serves the
+   * same API from api.moonshot.cn, a different host, and a second origin
+   * here would be a second destination for somebody's key that nobody has
+   * reviewed.
+   *
+   * Only Chat Completions. The same reference lists `/v1/responses` and an
+   * Anthropic-shaped `/anthropic/v1/messages` on this host: different
+   * operations with different usage shapes, not forwarded.
+   */
+  moonshot: { origin: 'https://api.moonshot.ai', path: '/v1/chat/completions' },
 };
 
 /**
@@ -263,6 +290,18 @@ export function route(
 /** Why a forwarded call's cost could not be measured. */
 export type UnmeasuredCause = 'stream-broke' | 'no-usage-event' | 'no-usage-in-body';
 
+/**
+ * Something the gateway did with a call, other than measure it: refused it,
+ * substituted its model, forwarded it free, or could not reach the provider.
+ * A reason, two model ids or a path from `UPSTREAMS`, and never any text of
+ * the call's.
+ */
+export type GatewayCount =
+  | { kind: 'refused'; reason: string }
+  | { kind: 'substituted'; from: string; to: string }
+  | { kind: 'free'; path: string }
+  | { kind: 'unreachable' };
+
 const HOP_BY_HOP = new Set([
   'connection',
   'keep-alive',
@@ -277,6 +316,8 @@ const HOP_BY_HOP = new Set([
 ]);
 
 export interface GatewayContext {
+  /** Add this process's usage and in-flight reservations to startup snapshots. */
+  liveBudget?: boolean;
   provider: string;
   catalogue: PricingCatalogue;
   policy: GatewayPolicy;
@@ -301,12 +342,8 @@ export interface GatewayContext {
   record: (measured: {
     model: string;
     label: string | null;
-    inputTokens: number;
-    outputTokens: number;
-    cacheReadTokens: number;
-    cacheWriteTokens: number;
     substituted: boolean;
-  }) => void;
+  } & GatewayUsage) => void;
   /**
    * A call that was forwarded and whose cost could not be measured.
    *
@@ -327,6 +364,8 @@ export interface GatewayContext {
    *   quietly missing most of their traffic.
    */
   unmeasured?: (cause: UnmeasuredCause) => void;
+  /** What happened to a call that was not measured, for `--metrics-port`. Counts only. */
+  count?: (event: GatewayCount) => void;
   /** A line for the operator's terminal. Never given a body, ever. */
   note: (line: string) => void;
   /** Injected so the proxy is testable against a stub upstream. */
@@ -343,6 +382,47 @@ async function readBody(request: IncomingMessage): Promise<string | null> {
     chunks.push(buffer);
   }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Every field the wire format puts in front of the model, as one string to
+ * estimate and then drop.
+ *
+ * A field is the text itself when it is a string, and its JSON otherwise.
+ * `JSON.stringify` over-counts by the structural characters, which is the safe
+ * direction for a budget: an estimate that runs high refuses slightly early
+ * rather than allowing slightly late.
+ *
+ * - **System prompt.** Anthropic's `system` is a string or a list of content
+ *   blocks: the list is the usual form once a prompt carries `cache_control`.
+ *   OpenAI's Responses API calls it `instructions`. Gemini's is a
+ *   `systemInstruction` document.
+ * - **Turns.** `messages`, Responses' `input` (a string or a list), and
+ *   Gemini's `contents`.
+ * - **Tools.** `tools` on all three, and Chat Completions' older `functions`.
+ *   Each definition's name, description and schema are input tokens the
+ *   provider bills on every call. Until #899 none of them were counted, nor a
+ *   `system` sent as blocks, nor `instructions`, so a call with a large tool
+ *   set was judged against the budget as much smaller than it was.
+ */
+export function promptText(request: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const add = (value: unknown): void => {
+    if (typeof value === 'string') {
+      if (value !== '') parts.push(value);
+    } else if (typeof value === 'object' && value !== null) {
+      parts.push(JSON.stringify(value));
+    }
+  };
+  add(request.system);
+  add(request.instructions);
+  add(request.systemInstruction);
+  if (Array.isArray(request.messages)) add(request.messages);
+  add(request.input);
+  if (Array.isArray(request.contents)) add(request.contents);
+  if (Array.isArray(request.tools)) add(request.tools);
+  if (Array.isArray(request.functions)) add(request.functions);
+  return parts.join('\n');
 }
 
 /**
@@ -363,6 +443,10 @@ function describe(body: string, provider: string, modelFromPath: string | null):
   maxOutputTokens: number | null;
   label: string | null;
   session: string | null;
+  speed: string | null;
+  serviceTier: string | null;
+  inferenceGeo: string | null;
+  cacheTtl: string | null;
 } | null {
   let parsed: unknown;
   try {
@@ -382,25 +466,7 @@ function describe(body: string, provider: string, modelFromPath: string | null):
   const model = typeof request.model === 'string' ? request.model : modelFromPath;
   if (model === null) return null;
 
-  // Every text field the wire format puts in front of the model, counted and
-  // then dropped. `JSON.stringify` of the messages over-counts by the
-  // structural characters, which is the safe direction for a budget: an
-  // estimate that runs high refuses slightly early rather than allowing
-  // slightly late.
-  const parts: string[] = [];
-  if (typeof request.system === 'string') parts.push(request.system);
-  if (Array.isArray(request.messages)) parts.push(JSON.stringify(request.messages));
-  if (Array.isArray(request.input)) parts.push(JSON.stringify(request.input));
-  // Gemini names the same two things differently: the system prompt is a
-  // `systemInstruction` document rather than a string, and the turns are
-  // `contents` rather than `messages`. Counted the same way and dropped the
-  // same way.
-  if (typeof request.systemInstruction === 'object' && request.systemInstruction !== null) {
-    parts.push(JSON.stringify(request.systemInstruction));
-  }
-  if (Array.isArray(request.contents)) parts.push(JSON.stringify(request.contents));
-
-  const text = parts.join('\n');
+  const text = promptText(request);
   const generation = typeof request.generationConfig === 'object' && request.generationConfig !== null
     ? (request.generationConfig as Record<string, unknown>).maxOutputTokens
     : undefined;
@@ -428,7 +494,49 @@ function describe(body: string, provider: string, modelFromPath: string | null):
      * recorded, or printed.
      */
     session: metadataField(request, 'trazum_session'),
+    /**
+     * Anthropic's `speed: "fast"`: a setting, not content, and one that bills
+     * the call at a multiple of the standard rates, so the estimate a budget
+     * is judged by has to know it.
+     */
+    speed: typeof request.speed === 'string' && request.speed !== '' ? request.speed : null,
+    /**
+     * Anthropic's `inference_geo: "us"`: a setting, not content, and one that
+     * bills the call at 1.1x on Claude 4.6 and later, so the estimate a budget
+     * is judged by has to know it. The response says which geography ran.
+     */
+    inferenceGeo:
+      typeof request.inference_geo === 'string' && request.inference_geo !== '' ? request.inference_geo : null,
+    /**
+     * OpenAI's `service_tier`: Flex bills about half the standard rate and
+     * Fast up to twice, so the estimate a budget is judged by has to know it.
+     * The response says which tier ran, and the spend is recorded from that.
+     */
+    serviceTier: typeof request.service_tier === 'string' && request.service_tier !== '' ? request.service_tier : null,
+    /**
+     * Moonshot's `prompt_cache_options.ttl`: a setting, not content, and the
+     * only place a Kimi cache write's lifetime is said. The response does not
+     * echo it, and K3 bills an hour's entry at twice a five-minute one, so the
+     * reader is told what the request asked and decides from that.
+     */
+    cacheTtl: cacheTtlOf(request),
   };
+}
+
+/**
+ * The request's cache-write lifetime: `null` when it names none, the string it
+ * sent otherwise, and `''` for a value that is not a string, which no lifetime
+ * is. The reader prices `''` as an unknown lifetime rather than as the
+ * default, because a request that said something unreadable did not say
+ * nothing.
+ */
+function cacheTtlOf(request: Record<string, unknown>): string | null {
+  const options = request.prompt_cache_options;
+  if (options === undefined) return null;
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) return '';
+  const ttl = (options as Record<string, unknown>).ttl;
+  if (ttl === undefined) return null;
+  return typeof ttl === 'string' ? ttl : '';
 }
 
 function labelOf(request: Record<string, unknown>): string | null {
@@ -466,9 +574,20 @@ function refusalBody(decision: Extract<GatewayDecision, { kind: 'refuse' }>): st
 export function buildGateway(context: GatewayContext): Server {
   const upstream = UPSTREAMS[context.provider];
   const doFetch = context.fetchImpl ?? fetch;
+  const spend = context.liveBudget ? new GatewaySpend(context.catalogue) : null;
 
-  return createServer((request: IncomingMessage, response: ServerResponse) => {
+  const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
+    let ticket: symbol | undefined;
     void (async () => {
+      // A page that rebound its own hostname to 127.0.0.1 must not read the
+      // standing a 402 carries, or reach a path that spends. See
+      // `loopback-guard.ts`; the same two refusals as `trazum serve`.
+      const refused = refuseHost(server, request);
+      if (refused !== null) {
+        response.writeHead(refused.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        response.end(`${JSON.stringify({ error: refused.error, detail: refused.detail })}\n`);
+        return;
+      }
       if (upstream === undefined) {
         response.writeHead(500, { 'content-type': 'application/json' });
         response.end(`${JSON.stringify({ error: 'no upstream configured for this provider' })}\n`);
@@ -489,6 +608,15 @@ export function buildGateway(context: GatewayContext): Server {
             ...(alsoForwards(upstream).length === 0 ? {} : { alsoForwards: alsoForwards(upstream) }),
           })}\n`,
         );
+        return;
+      }
+
+      // After routing, so an unknown path is still a 404; before any body is
+      // read, so a text/plain POST is never judged or forwarded.
+      const untyped = refuseContentType(request);
+      if (untyped !== null) {
+        response.writeHead(untyped.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        response.end(`${JSON.stringify({ error: untyped.error, detail: untyped.detail })}\n`);
         return;
       }
 
@@ -521,11 +649,16 @@ export function buildGateway(context: GatewayContext): Server {
         let free: Response;
         try {
           free = await doFetch(`${upstream.origin}${routed.path}`, {
+            // A redirect is refused, never followed: following one repeats
+            // the request, the caller's key included, to a host this gateway
+            // was never pointed at. SAFE_FETCH_INIT is every outbound call's.
+            ...SAFE_FETCH_INIT,
             method: request.method === 'GET' ? 'GET' : 'POST',
             headers: passthrough,
             ...(request.method === 'GET' ? {} : { body: sent ?? '' }),
           });
         } catch (error) {
+          context.count?.({ kind: 'unreachable' });
           response.writeHead(502, { 'content-type': 'application/json' });
           response.end(
             `${JSON.stringify({
@@ -541,6 +674,7 @@ export function buildGateway(context: GatewayContext): Server {
         free.headers.forEach((value, name) => {
           if (!HOP_BY_HOP.has(name.toLowerCase())) headers[name] = value;
         });
+        context.count?.({ kind: 'free', path: routed.path });
         response.writeHead(free.status, headers);
         response.end(Buffer.from(await free.arrayBuffer()));
         return;
@@ -553,6 +687,24 @@ export function buildGateway(context: GatewayContext): Server {
         return;
       }
 
+      /**
+       * Two equal keys are refused before anything is judged. The gateway
+       * prices what JSON.parse keeps, the last; the provider may run the first.
+       */
+      const twice = (() => {
+        try {
+          JSON.parse(body);
+        } catch {
+          return null;
+        }
+        return duplicateKey(body);
+      })();
+      if (twice !== null) {
+        response.writeHead(400, { 'content-type': 'application/json' });
+        response.end(`${JSON.stringify({ error: `the request names the key ${JSON.stringify(twice)} twice, and the provider may read the other one` })}\n`);
+        return;
+      }
+
       const described = describe(body, context.provider, routed.model);
       if (described === null) {
         response.writeHead(400, { 'content-type': 'application/json' });
@@ -560,21 +712,27 @@ export function buildGateway(context: GatewayContext): Server {
         return;
       }
 
+      // The write lifetime is for the usage readers, not for the decision.
+      const { cacheTtl, ...asked } = described;
+      const call = { provider: context.provider, ...asked };
+      const baseStanding = context.standing();
+      const standing = spend === null ? baseStanding : spend.standing(baseStanding);
+      const basePosition = context.position?.({
+        ...(described.label === null ? {} : { label: described.label }),
+        ...(described.session === null ? {} : { session: described.session }),
+      });
       const decision = gatewayDecision(
-        { provider: context.provider, ...described },
-        context.standing(),
+        call,
+        standing,
         {
           catalogue: context.catalogue,
           policy: context.policy,
           ...(context.limits === undefined ? {} : { limits: context.limits }),
           ...(context.waivers === undefined ? {} : { waivers: context.waivers }),
-          ...(context.position === undefined
+          ...(basePosition === undefined
             ? {}
             : {
-                position: context.position({
-                  ...(described.label === null ? {} : { label: described.label }),
-                  ...(described.session === null ? {} : { session: described.session }),
-                }),
+                position: spend === null ? basePosition : spend.position(basePosition, call),
               }),
         },
       );
@@ -589,10 +747,22 @@ export function buildGateway(context: GatewayContext): Server {
          * every time. 402 Payment Required is both literally correct and in
          * nobody's default retry list.
          */
+        context.count?.({ kind: 'refused', reason: decision.reason });
         response.writeHead(402, { 'content-type': 'application/json' });
         response.end(refusalBody(decision));
         context.note(`refused ${described.model}: ${decision.reason}`);
         return;
+      }
+
+      if (spend !== null) {
+        const admission = spend.reserve(call, decision, standing, context.policy.onCannotTell === 'fail-closed');
+        if (admission.refusal !== undefined) {
+          context.count?.({ kind: 'refused', reason: String(admission.refusal.reason) });
+          response.writeHead(402, { 'content-type': 'application/json' });
+          response.end(`${JSON.stringify(admission.refusal)}\n`);
+          return;
+        }
+        ticket = admission.ticket;
       }
 
       const outgoing = new Headers();
@@ -611,6 +781,7 @@ export function buildGateway(context: GatewayContext): Server {
         const parsed = JSON.parse(body) as Record<string, unknown>;
         parsed.model = decision.to.id;
         forwarded = JSON.stringify(parsed);
+        context.count?.({ kind: 'substituted', from: described.model, to: decision.to.id });
         context.note(`substituted ${described.model} → ${decision.to.id}: ${decision.configuredReason}`);
       } else if (decision.unjudged !== null) {
         context.note(`forwarded unjudged (${decision.unjudged}): fail-open`);
@@ -619,11 +790,16 @@ export function buildGateway(context: GatewayContext): Server {
       let upstreamResponse: Response;
       try {
         upstreamResponse = await doFetch(`${upstream.origin}${routed.path}`, {
+          // Refused, never followed, for the reason given on the free path.
+          ...SAFE_FETCH_INIT,
           method: 'POST',
           headers: outgoing,
           body: forwarded,
         });
       } catch (error) {
+        // A transport failure does not prove the provider did no billable work.
+        if (ticket !== undefined) spend?.settle(ticket, described.model, null);
+        context.count?.({ kind: 'unreachable' });
         /**
          * The upstream is unreachable. This is **not** a budget refusal and
          * must not look like one: the caller needs to tell "your provider is
@@ -646,6 +822,13 @@ export function buildGateway(context: GatewayContext): Server {
 
       /** Counts only ever reach `record`; the body is never kept, either way. */
       const recordUsage = (usage: ReturnType<typeof usageFromResponse>): void => {
+        if (ticket !== undefined) {
+          // Only explicit request/auth/rate-limit rejections establish no generation.
+          // Server errors and timeouts may arrive after billable work.
+          const rejectedBeforeGeneration = [400, 401, 403, 404, 405, 413, 415, 422, 429].includes(upstreamResponse.status);
+          if (rejectedBeforeGeneration && usage === null) spend?.release(ticket);
+          else spend?.settle(ticket, decision.kind === 'substitute' ? decision.to.id : described.model, usage);
+        }
         if (usage === null) return;
         context.record({
           model: decision.kind === 'substitute' ? decision.to.id : described.model,
@@ -681,7 +864,7 @@ export function buildGateway(context: GatewayContext): Server {
         } catch {
           measured = null;
         }
-        const buffered = usageFromResponse(context.provider, measured);
+        const buffered = usageFromResponse(context.provider, measured, { requireComplete: context.liveBudget === true, cacheTtl });
         /**
          * The buffered path was the silent one.
          *
@@ -712,7 +895,7 @@ export function buildGateway(context: GatewayContext): Server {
 
       response.writeHead(upstreamResponse.status, back);
 
-      const reader = streamingUsageReader(context.provider);
+      const reader = streamingUsageReader(context.provider, { requireComplete: context.liveBudget === true, cacheTtl });
       const decoder = new TextDecoder();
       try {
         for await (const chunk of upstreamResponse.body as AsyncIterable<Uint8Array>) {
@@ -725,6 +908,7 @@ export function buildGateway(context: GatewayContext): Server {
         }
         reader.push(decoder.decode());
       } catch (error) {
+        if (ticket !== undefined) spend?.settle(ticket, described.model, null);
         /**
          * The stream broke partway. The head is already sent, so there is no
          * status left to change and no refusal to render — destroying the
@@ -756,8 +940,16 @@ export function buildGateway(context: GatewayContext): Server {
       }
       recordUsage(streamed);
       response.end();
-    })();
+    })().catch(() => {
+      if (ticket !== undefined) spend?.settle(ticket, 'unknown', null);
+      if (response.headersSent) response.destroy();
+      else {
+        response.writeHead(502, { 'content-type': 'application/json' });
+        response.end(`${JSON.stringify({ error: { type: 'trazum_gateway_error', message: 'The gateway could not complete this call.' } })}\n`);
+      }
+    }).finally(() => { if (ticket !== undefined) spend?.release(ticket); });
   });
+  return server;
 }
 
 export function listenGateway(

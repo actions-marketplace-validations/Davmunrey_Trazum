@@ -18,6 +18,7 @@
  *    is what makes it testable without waiting a month.
  */
 
+import type { LimitStore } from './limits';
 import type { AdminStore, PromptStore } from './prompts';
 import type { ShareStore } from './shares';
 
@@ -57,7 +58,14 @@ export interface SessionRecord {
   tokenHash: string;
   userId: string;
   createdAt: Date;
-  /** Absolute expiry. Enforced server-side; the cookie's Max-Age is a courtesy. */
+  /**
+   * When the session ends unless it is used again.
+   *
+   * One idle window after its last use, and never later than its lifetime
+   * from `createdAt`; `currentUser` moves it on each use (see `renewal` in
+   * `lib/auth/session.ts`). Enforced server-side; the cookie's Max-Age is a
+   * courtesy.
+   */
   expiresAt: Date;
 }
 
@@ -97,6 +105,15 @@ export interface Store {
   readonly admin: AdminStore;
 
   /**
+   * Request counters shared by every instance of the deployment.
+   *
+   * Its own namespace because it holds nothing about anybody: an opaque bucket
+   * and a number, for one window. See `lib/store/limits.ts`, and
+   * `lib/shared-limit.ts` for the one caller and why only some limits use it.
+   */
+  readonly limits: LimitStore;
+
+  /**
    * True when everything in here dies with the process.
    *
    * Surfaced rather than hidden. A memory store behind two serverless instances
@@ -114,6 +131,16 @@ export interface Store {
    */
   upsertUser(input: NewUser, now: Date): Promise<UserRecord>;
 
+  /**
+   * The account this store knows under `login`, compared without case, or null.
+   *
+   * Asked at sign-in when the operator listed somebody by login: a login can be
+   * renamed away and claimed by another account, and the store remembers which
+   * account held it when they last signed in (penetration test of 2026-11-22,
+   * finding L-3).
+   */
+  findUserByLogin(provider: string, login: string): Promise<UserRecord | null>;
+
   createSession(session: SessionRecord): Promise<void>;
 
   /**
@@ -126,10 +153,26 @@ export interface Store {
    */
   findSession(tokenHash: string, now: Date): Promise<{ session: SessionRecord; user: UserRecord } | null>;
 
+  /**
+   * Move a live session's end to `expiresAt`, and say whether it moved.
+   *
+   * Never revives one: a row already at or past its end at `now` is left
+   * alone and the answer is false, so a refresh that races an expiry cannot
+   * bring a dead session back. The caller decides the new end and keeps it
+   * inside the session's lifetime; the store does not know the policy.
+   */
+  touchSession(tokenHash: string, expiresAt: Date, now: Date): Promise<boolean>;
+
   deleteSession(tokenHash: string): Promise<void>;
 
   /** Drop every session belonging to a user. Sign out everywhere. */
   deleteSessionsForUser(userId: string): Promise<void>;
+
+  /**
+   * Every live session a user has, newest first: what the account menu lists
+   * so its owner can see where they are signed in and end any of them.
+   */
+  listSessionsForUser(userId: string, now: Date): Promise<SessionRecord[]>;
 
   /**
    * Drop every session that has expired, and say how many went.
@@ -138,7 +181,7 @@ export interface Store {
    * and is never presented again sits in the table for ever. That is not a way
    * in: the lookup excludes anything past `expires_at`, so a dead row cannot
    * authenticate anybody. It is unbounded growth in a table whose rows are all
-   * dead weight after thirty days.
+   * dead weight once they end.
    *
    * The count is returned so a test can prove the sweep happened. Nothing in
    * the app reads it and no response ever carries it.
@@ -148,10 +191,13 @@ export interface Store {
   /**
    * Delete a user and everything that belongs to them.
    *
-   * Immediate and irreversible. In Postgres the work is done by the foreign
-   * keys: `trazum_sessions`, `trazum_prompts` and `trazum_shares` all reference
-   * `trazum_users (id) on delete cascade`, and `trazum_prompt_versions`
-   * cascades from `trazum_prompts`. The memory driver has no such machinery and
+   * Immediate and irreversible. In Postgres most of the work is done by the
+   * foreign keys: `trazum_sessions`, `trazum_prompts` and `trazum_shares` all
+   * reference `trazum_users (id) on delete cascade`, and
+   * `trazum_prompt_versions` cascades from `trazum_prompts`. The versions the
+   * account wrote are deleted explicitly first, because `author_id` has no
+   * `on delete` and Postgres checks it before that cascade arrives; see
+   * `postgresStore.deleteUser`. The memory driver has no such machinery and
    * walks the same graph by hand, which is why the test for this runs against
    * both drivers rather than the one that is convenient.
    *

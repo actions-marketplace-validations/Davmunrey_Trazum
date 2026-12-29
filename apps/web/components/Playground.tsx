@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { Locale } from '@trazum/core';
 
@@ -77,12 +77,12 @@ export function Playground({ t, locale }: { t: WebMessages; locale: Locale }) {
   }
 
   /** Stop the hand and drop what it half-typed. The visitor's input wins. */
-  function cancelTypist() {
+  const cancelTypist = useCallback(() => {
     if (typistRef.current.length === 0) return;
     for (const timer of typistRef.current) clearTimeout(timer);
     typistRef.current = [];
     setInput('');
-  }
+  }, []);
 
   const executeRef = useRef(execute);
   executeRef.current = execute;
@@ -111,11 +111,12 @@ export function Playground({ t, locale }: { t: WebMessages; locale: Locale }) {
     });
     // Subscribed once — re-subscribing per render would double-type a line
     // mid-hand; the ref reassigned every render keeps `execute` current.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // `cancelTypist` reads only refs and a setter, so it is one function for
+    // the life of the tab and naming it here changes nothing about when this runs.
+  }, [cancelTypist]);
 
   // A hand still writing when the tab unmounts must not type into the void.
-  useEffect(() => () => cancelTypist(), []);
+  useEffect(() => () => cancelTypist(), [cancelTypist]);
 
   function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
     cancelTypist();
@@ -165,7 +166,7 @@ export function Playground({ t, locale }: { t: WebMessages; locale: Locale }) {
         reader types commands read as another form. A terminal is dark — that
         is its use scene, not a preference — and this repository already draws
         one, in `docs/assets/demo.svg` at the top of the README. Same window,
-        same mark, same palette, so the thing the README promises and the thing
+        same wordmark, same palette, so the thing the README promises and the thing
         the page delivers are recognisably the same object.
 
         The colours are the dark theme's own tokens, applied in both schemes on
@@ -175,22 +176,15 @@ export function Playground({ t, locale }: { t: WebMessages; locale: Locale }) {
         A click anywhere inside focuses the prompt, because that is what a
         terminal does; the output region is still selectable text.
       */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: the click only moves focus to the prompt, which a keyboard reaches by itself with Tab */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the same: there is nothing here for a key to do that the prompt does not already do */}
       <div
-        className="overflow-hidden rounded-xl border border-[#363329] bg-[#171512] font-mono text-[13px] leading-relaxed text-[#efece4] shadow-[var(--shadow-focal)]"
+        className="overflow-hidden rounded-none border-2 border-[#67715c] bg-[#1c211b] font-mono text-[13px] leading-relaxed text-[#f0f1e5] shadow-[var(--shadow-focal)]"
         onClick={() => inputRef.current?.focus()}
       >
-        <div className="flex items-center gap-2.5 border-b border-[#363329] bg-[#1e1c18] px-3.5 py-2.5">
-          <svg viewBox="0 0 24 24" aria-hidden="true" className="size-[18px] shrink-0">
-            <rect width="24" height="24" rx="5.5" fill="#b0522f" />
-            <g strokeWidth="2" strokeLinecap="round">
-              <path d="M5.5 7h13.5" stroke="#fff" />
-              <path d="M5.5 12h9.5" stroke="#fff" opacity=".45" />
-              <path d="M5.5 12h6" stroke="#fff" />
-              <path d="M5.5 17h6" stroke="#fff" opacity=".45" />
-              <path d="M5.5 17h3.5" stroke="#fff" />
-            </g>
-          </svg>
-          <span className="text-[12px] text-[#a8a495]">trazum</span>
+        <div className="flex items-center gap-2.5 border-b border-[#67715c] bg-[#242a21] px-3.5 py-2.5">
+
+          <span className="font-display text-[20px] font-bold tracking-[-0.025em] text-[#f0f1e5]">Trazum</span>
         </div>
         <div
           ref={outputRef}
@@ -198,23 +192,24 @@ export function Playground({ t, locale }: { t: WebMessages; locale: Locale }) {
           aria-live="polite"
         >
           {lines.length === 0 && (
-            <div className="whitespace-pre-wrap text-[#a8a495]">{t.playground.lead}</div>
+            <div className="whitespace-pre-wrap text-[#c0c6af]">{t.playground.lead}</div>
           )}
           {lines.map((line, index) => (
             <div
+              // biome-ignore lint/suspicious/noArrayIndexKey: a transcript only grows at its end or is cleared whole, so a line's place never changes, and two lines can say the same
               key={index}
               className={
                 line.kind === 'input'
                   ? 'whitespace-pre-wrap font-semibold'
-                  : 'whitespace-pre text-[#a8a495]'
+                  : 'whitespace-pre text-[#c0c6af]'
               }
             >
               {line.text === '' ? ' ' : line.text}
             </div>
           ))}
         </div>
-        <div className="flex items-center gap-2 border-t border-[#363329] px-3.5 py-2.5">
-          <span aria-hidden="true" className="select-none text-[#e08a63]">
+        <div className="flex items-center gap-2 border-t border-[#67715c] px-3.5 py-2.5">
+          <span aria-hidden="true" className="select-none text-[#dce94d]">
             $
           </span>
           <input
@@ -233,7 +228,7 @@ export function Playground({ t, locale }: { t: WebMessages; locale: Locale }) {
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
-            className="w-full bg-transparent text-[#efece4] caret-[#e08a63] outline-none placeholder:text-[#93907f]"
+            className="w-full bg-transparent text-[#f0f1e5] caret-[#dce94d] outline-none placeholder:text-[#bac2a8]"
           />
         </div>
       </div>

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { register } from 'node:module';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+register('./helpers/loader.mjs', import.meta.url);
 
 import {
   BUNDLED_CATALOGUE,
@@ -125,6 +128,16 @@ describe('the Bill tab ingests a folder in the browser', () => {
     assert.equal(/ingest\.session/i.test(bill), false, 'the banner reaches into a session key');
   });
 
+  it('says a transcript bill is an API-rate equivalent, as the CLI statement does', async () => {
+    // Harness identity does not establish payment mode. Both transcript
+    // adapters carry the estimate-versus-invoice caveat in both locales.
+    assert.match(bill, /ingest\.transcripts > 0 && <div>\{t\.bill\.transcriptApiEquivalent\}<\/div>/);
+    const { en } = await import('../lib/i18n/en.ts');
+    const { es } = await import('../lib/i18n/es.ts');
+    assert.match(en.bill.transcriptApiEquivalent, /Claude Code, Codex and Gemini CLI sessions.*catalogue API rates, not your subscription invoice/);
+    assert.match(es.bill.transcriptApiEquivalent, /Claude Code, Codex y Gemini CLI.*API.*suscripción/);
+  });
+
   it('a folder of transcripts and a stray usage log price as one bill', () => {
     // The functional heart: mixed input, one profile. Two transcripts under
     // two project names, plus a bare usage log, priced together.
@@ -166,5 +179,44 @@ describe('the Bill tab ingests a folder in the browser', () => {
     assert.ok(labels.has('webapp') && labels.has('etl') && labels.has('legacy'), `labels were ${[...labels]}`);
     // And the planted words never made it into the priced stream.
     assert.equal(/secret words here/.test(parts.join('\n')), false, 'transcript text crossed into the log');
+  });
+});
+
+describe('the command the Bill tab names for left-out rows', () => {
+  /*
+    The tab built it as `trazum from-${shape}`, as the CLI's bill did, and so
+    told somebody whose Anthropic usage report lost a row to run
+    `from-anthropic-usage`, which answers "Unknown command". Both now read
+    SHAPE_COMMAND from core; this holds the tab's every pointer to a command
+    the CLI dispatches, read from the same list the CLI's own pages are held
+    to.
+  */
+  const cli = readFileSync(join(web, '../../packages/cli/src/index.ts'), 'utf8');
+  const start = cli.indexOf('const COMMAND_FLAGS');
+  const block = cli.slice(start, cli.indexOf('\n};', start));
+  const known = new Set([...block.matchAll(/^ {2}'?([a-z][a-z-]*)'?:\s*\[/gm)].map((m) => m[1]));
+
+  it('is a command the CLI has, for every shape, in both languages', async () => {
+    assert.ok(known.size >= 30, `only ${known.size} commands parsed out of COMMAND_FLAGS`);
+    const { SHAPE_COMMAND } = await import('@trazum/core');
+    const { en } = await import('../lib/i18n/en.ts');
+    const { es } = await import('../lib/i18n/es.ts');
+    for (const [shape, command] of Object.entries(SHAPE_COMMAND)) {
+      for (const messages of [en, es]) {
+        const said = messages.bill.shapeSummary(shape, 1, 3, 2, command);
+        const named = [...said.matchAll(/trazum ([a-z][a-z-]*)/g)].map((m) => m[1]);
+        for (const name of named) assert.ok(known.has(name), `${shape}: the tab names trazum ${name}, which the CLI does not have`);
+        assert.equal(named.length, command === null ? 0 : 1, `${shape}: ${said}`);
+      }
+    }
+    assert.match(en.bill.shapeSummary('anthropic-usage', 1, 3, 2, SHAPE_COMMAND['anthropic-usage']), /trazum from-anthropic on the file/);
+  });
+
+  it('is passed from SHAPE_COMMAND, not built from the shape', () => {
+    const bill = codeOf('components/Bill.tsx');
+    assert.match(bill, /t\.bill\.shapeSummary\(row\.shape, row\.files, row\.records, row\.leftOut, SHAPE_COMMAND\[row\.shape\]\)/);
+    for (const file of ['lib/i18n/en.ts', 'lib/i18n/es.ts']) {
+      assert.doesNotMatch(readFileSync(join(web, file), 'utf8'), /from-\$\{shape\}/, `${file} builds a command from the shape again`);
+    }
   });
 });

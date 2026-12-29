@@ -31,7 +31,9 @@ export const NEUTRALISED = declaredList(
 );
 
 /**
- * The variables the colour decision reads, taken from the painter itself.
+ * The variables the colour and width decisions read, taken from the painter
+ * itself. `COLUMNS` among them: a shell that exports it would otherwise narrow
+ * every report these tests read.
  *
  * **Removed, not blanked, and that is the opposite of the rule above.** The
  * locale detector treats an empty string as no answer and moves down its
@@ -42,9 +44,9 @@ export const NEUTRALISED = declaredList(
  * the output these tests parse. Two variables, two rules, because two programs
  * read them differently.
  */
-export const REMOVED = declaredList(readFileSync(PAINTER, 'utf8'), 'COLOUR_ENV_VARS', PAINTER.pathname);
+export const REMOVED = declaredList(readFileSync(PAINTER, 'utf8'), 'TERMINAL_ENV_VARS', PAINTER.pathname);
 
-/** The machine's environment with every colour variable gone. */
+/** The machine's environment with every colour and width variable gone. */
 const withoutColour = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !REMOVED.includes(name)),
 );
@@ -85,8 +87,12 @@ export const SPAWN_ENV = {
   ...withoutColour,
   ...Object.fromEntries(NEUTRALISED.map((name) => [name, ''])),
   NO_COLOR: '1',
-  // `where` warns when it is running inside a tool that bills by subscription,
-  // and Claude Code is one. Left set, that warning lands in output these tests
-  // assert on — but only for the person running them from inside it.
+  // Host detection must be explicit in each test, not inherited from its runner.
   CLAUDECODE: '',
+  CODEX_SANDBOX: '',
+  CODEX_HOME: '',
+  CURSOR_TRACE_ID: '',
+  GITHUB_ACTIONS: '',
+  CI: '',
+  TERM_PROGRAM: '',
 };

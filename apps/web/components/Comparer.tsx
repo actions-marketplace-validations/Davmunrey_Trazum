@@ -10,7 +10,8 @@ import { onDemo } from '../lib/demo';
 import { AnimatedContent } from './motion/AnimatedContent';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { Eyebrow } from '@/components/ui/eyebrow';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -88,16 +89,34 @@ export function Comparer({
   scenario,
   modelName,
   models,
+  signedIn = false,
 }: {
   locale: Locale;
   t: WebMessages;
   scenario: Scenario;
+  /** From the page's one session fetch; sharing needs an account. */
+  signedIn?: boolean;
   /** Display name for the scenario's model, resolved by the page. */
   modelName: string;
   models: readonly { id: string; displayName: string }[];
 }) {
   const [before, setBefore] = useState(EXAMPLES[locale].before);
   const [after, setAfter] = useState(EXAMPLES[locale].after);
+
+  /*
+    The examples follow the language, as the Optimise tab's prompt does (#862).
+
+    The page renders in the language of the browser's header and then applies
+    the reader's stored choice, so a reader who chose Español in an English
+    browser was handed the English pair, and kept it. A field the reader has
+    written in is never touched: only a field still holding an example is
+    swapped.
+  */
+  useEffect(() => {
+    const examples = Object.values(EXAMPLES);
+    setBefore((current) => (examples.some((example) => example.before === current) ? EXAMPLES[locale].before : current));
+    setAfter((current) => (examples.some((example) => example.after === current) ? EXAMPLES[locale].after : current));
+  }, [locale]);
   const [optimizeBoth, setOptimizeBoth] = useState(false);
   const [result, setResult] = useState<Comparison | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -156,12 +175,6 @@ export function Comparer({
       setLoading(false);
     }
   }
-
-  const Eyebrow = ({ children }: { children: React.ReactNode }) => (
-    <CardTitle className="text-[13px] font-semibold tracking-[0.08em] text-muted-foreground uppercase">
-      {children}
-    </CardTitle>
-  );
 
   /** Growth is what somebody has to act on, so growth is what gets the colour. */
   const toneOf = (delta: number): string =>
@@ -480,6 +493,7 @@ export function Comparer({
       */}
       <ShareControl
         t={t}
+        signedIn={signedIn}
         before={before}
         after={after}
         settings={{

@@ -3,15 +3,11 @@ import { estimateTokens } from '@trazum/core';
 import { authConfig } from '../auth/config';
 import { authDisabled, jsonError, sameOrigin } from '../auth/routes';
 import { currentUser } from '../auth/session';
-import { createRateLimiter } from '../rate-limit';
+import { createSharedRateLimiter } from '../shared-limit';
 import { getStore } from '../store';
-import {
-  MAX_NOTE_CHARS,
-  MAX_PROMPT_NAME_CHARS,
-  MAX_PROMPT_TEXT_CHARS,
-} from '../store/prompts';
 import type { PromptSummary, PromptVersionRecord, PromptWithHistory } from '../store/prompts';
 import type { Store, UserRecord } from '../store/types';
+import { attributeRequest, routeOf, securityEvent } from '../security-log';
 
 /**
  * Everything the two library routes share: who is asking, what they sent, and
@@ -23,8 +19,12 @@ import type { Store, UserRecord } from '../store/types';
  * continue past a caller it failed to identify.
  */
 
-/** Writes cost a database round trip; reads are cheap but not free. */
-export const libraryRateLimited = createRateLimiter({ windowMs: 60_000, max: 60 });
+/**
+ * Writes cost a database round trip; reads are cheap but not free. Counted
+ * across instances where the deployment can (`lib/shared-limit.ts`), because
+ * the database it protects is the one thing every instance shares.
+ */
+export const libraryRateLimited = createSharedRateLimiter('library', { windowMs: 60_000, max: 60 });
 
 export interface Caller {
   user: UserRecord;
@@ -45,7 +45,8 @@ export async function requireCaller(
   const config = authConfig();
   if (!config.enabled) return authDisabled(config);
 
-  if (libraryRateLimited(request, Date.now())) {
+  if (await libraryRateLimited(request, Date.now())) {
+    securityEvent('access.refused', 'failure', { reason: 'rate_limited', route: routeOf(request) });
     return jsonError('too many requests, try again in a minute', 429);
   }
 
@@ -53,53 +54,24 @@ export async function requireCaller(
   // which this app never sends, and refusing it would break nothing an attacker
   // does while breaking every legitimate script that lists a library.
   if (write && !sameOrigin(request, config)) {
+    securityEvent('access.refused', 'failure', { reason: 'cross_origin', route: routeOf(request) });
     return jsonError('cross-origin write refused', 403);
   }
 
   const store = await getStore();
-  const user = await currentUser(request, store, new Date(), config.secure);
-  if (!user) return jsonError('sign in to use the prompt library', 401);
+  const user = await currentUser(request, store, new Date(), config);
+  if (!user) {
+    securityEvent('access.refused', 'failure', { reason: 'not_signed_in', route: routeOf(request) });
+    return jsonError('sign in to use the prompt library', 401);
+  }
 
+  attributeRequest(request, user.id);
   return { user, store };
 }
 
 // ---------------------------------------------------------------------------
-// What the browser is allowed to send
+// What the browser is allowed to send: the bodies are in `lib/body-schemas.ts`
 // ---------------------------------------------------------------------------
-
-export type Parsed<T> = { value: T } | { error: string };
-
-export function parseName(raw: unknown): Parsed<string> {
-  if (typeof raw !== 'string') return { error: 'name is required' };
-  const name = raw.trim();
-  if (!name) return { error: 'name is required' };
-  if (name.length > MAX_PROMPT_NAME_CHARS) {
-    return { error: `name must be ${MAX_PROMPT_NAME_CHARS} characters or fewer` };
-  }
-  return { value: name };
-}
-
-export function parseText(raw: unknown): Parsed<string> {
-  if (typeof raw !== 'string') return { error: 'text is required' };
-  // Not trimmed. Trailing whitespace is part of a prompt and changing it changes
-  // the bytes a cache matches on, which is the one thing this tool is about.
-  if (!raw.trim()) return { error: 'text is required' };
-  if (raw.length > MAX_PROMPT_TEXT_CHARS) {
-    return { error: `prompts in the library are limited to ${MAX_PROMPT_TEXT_CHARS} characters` };
-  }
-  return { value: raw };
-}
-
-export function parseNote(raw: unknown): Parsed<string | null> {
-  if (raw === undefined || raw === null) return { value: null };
-  if (typeof raw !== 'string') return { error: 'note must be text' };
-  const note = raw.trim();
-  if (!note) return { value: null };
-  if (note.length > MAX_NOTE_CHARS) {
-    return { error: `note must be ${MAX_NOTE_CHARS} characters or fewer` };
-  }
-  return { value: note };
-}
 
 /**
  * A UUID, checked before it reaches the store.

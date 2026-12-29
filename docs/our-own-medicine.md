@@ -1,5 +1,7 @@
 # Our own medicine
 
+[Documentation](README.md) / [Doctrine](doctrine.md) · [Release notes](../RELEASES.md)
+
 This project gates other people's promises, refuses to let them merge a measured
 figure with an estimated one, and insists that a plan which did not arrive says
 so out loud.
@@ -7,8 +9,8 @@ so out loud.
 A tool that does that and never shows its own record has a double standard. So
 here is Trazum's, kept the way it asks yours to be kept.
 
-Everything below is drawn from `CHANGELOG.md`, `RELEASES.md` and `ROADMAP.md` in
-this repository. Nothing here is computed; it is a reading of documents that
+Everything below is drawn from `CHANGELOG.md`, `RELEASES.md`, `HISTORY.md` and
+`ROADMAP.md` in this repository. Nothing here is computed; it is a reading of documents that
 already exist, which is the same constraint `trazum report --year` operates
 under.
 
@@ -165,7 +167,7 @@ Four chapters later, the scoreboard:
 | Admission | After the arc |
 |---|---|
 | The record is self-reported | **No longer true.** Five defects were found by CodeQL and by nothing here — an outside instrument, narrower than an audit, and the qualification is written beside it |
-| No outcome is recorded for any of it | **Weakened, not overturned.** One outcome is on the record: the deterministic rules recover 0.5% from the only corpus this project owns |
+| No outcome is recorded for any of it | **Weakened, not overturned.** One outcome is on the record: the deterministic rules recover nothing from the only corpus this project owns |
 | This project has no usage log of its own | **Still true, in full** |
 
 **Why the third one stands, and what would have made it fall.** This project
@@ -217,11 +219,13 @@ The section this document would be dishonest without.
   `gemini-3.6-flash`, `deepseek-v4-flash`, `deepseek-v4-pro`,
   `mistral-large-2512`, `mistral-medium-2604` and `mistral-small-2603` were then
   read off their providers' own pricing pages and added, and all six answer a
-  real request. **One is still unpriced and says why.**
-  `gemini-3.1-pro-preview` bills by prompt size, which the catalogue can now
-  express and most callers cannot decide, so it waits for the report to carry an
-  undecided tier rather than being added with a figure that would be a ceiling
-  everywhere.
+  real request. **One waited, and said why.**
+  `gemini-3.1-pro-preview` bills by prompt size, which the catalogue could
+  express and most callers could not decide, so it waited for the report to
+  carry an undecided tier rather than being added with a figure that would be a
+  ceiling everywhere. It is priced now: every call is billed on its own prompt,
+  and a usage report's summed row, which says no single prompt's length, is
+  billed at the dearer rate with the cheaper figure printed beside it.
 - **One of those prices was read by a human, and the record says so.**
   `mistral.ai/pricing` renders its table in the browser, so a fetch sees only an
   FAQ example with no model id attached. This project looked, found nothing
@@ -231,10 +235,14 @@ The section this document would be dishonest without.
   licence to accept a worse source: the only thing that changed is that somebody
   could see the page.
 - **Two providers were not asked at all.** There is no probe for Moonshot or
-  xAI, so nothing is known about `kimi-k2` or `grok-4` either way. That is in
-  the record by name rather than left out of it, because a report covering
+  xAI, so no request has been sent to any of their models either way. That is
+  in the record by name rather than left out of it, because a report covering
   part of a catalogue and reading like a clean bill is the exact failure this
-  page exists to admit.
+  page exists to admit. What is known about the two old ids comes from the
+  providers' own notices, read on 2026-10-11: Moonshot discontinued `kimi-k2`
+  on 2026-05-25, and xAI retired `grok-4` on 2026-05-15 and bills it at Grok
+  4.3's prices since. Both stay priced, neither is recommended, and neither is
+  marked `retired`, which records a refusal nobody here has seen.
 - **The record is *almost* self-reported**, and the exception is counted below
   rather than waved at. A miss nobody noticed is still, by construction, not on
   this page, and there is no way to estimate how many of those there are without
@@ -260,23 +268,38 @@ Measured by running the optimiser on them, at the aggressive level:
 
 | Prompt | Tokens | Recovered |
 |---|---|---|
-| `suggest` | 307 | 4 |
-| `semantic` | 402 | 8 |
+| `suggest` | 307 | 0 |
+| `semantic` | 402 | 0 |
 | `refiner` | 203 | 0 |
 | `example-review` | 313 | 0 |
 
-**1225 tokens**, and this project's own deterministic rules recover **12 of them**
-— under one per cent. Eleven of the 12 rules are inert on all four; the
-recovered tokens come entirely from `emphasis`, which lower-cases shouted words.
+**1225 tokens**, and this project's own deterministic rules recover **0 of them**.
 
-The figures moved in the 1.82 arc and the reason is worth stating, because a
-table that quietly changed would be exactly what this page exists to argue
-against. Nothing was edited in the prompts. The estimator changed: symbol runs
-had been charged one token per two, and every symbol-dense sample in the corpus
-measured under that rule. These four prompts are full of backticks, braces and
-JSON, so their counts went up when the rule was corrected against measurement.
-The recovered figure doubled for the same reason and is still under one per
-cent.
+**This table said 12 until 2026-11-17, and the 12 were damage.** The page
+credited them to `emphasis`, "which lower-cases shouted words". That was never
+checked against the output, and it was wrong. Both prompts show the model the
+JSON they want back, with a placeholder for each value:
+
+    Each element is {"before": "...", "after": "..."}.
+
+and the rules, reading the inside of those quotation marks as prose with
+repeated punctuation, rewrote it to
+
+    Each element is {"before": ".", "after": "."}.
+
+Six placeholders across the two prompts, two tokens each: the whole of the 12.
+The optimiser was not trimming this project's prompts, it was corrupting the
+example in them, and this page published the result as a saving for as long as
+the table stood. Text inside quotation marks is protected now, for exactly this
+reason, and the figure is the one a careful reader would have expected all
+along. The saving this page reported under one per cent is zero.
+
+The token counts in the table moved once before, in the 1.82 arc, and for a
+different reason: nothing was edited in the prompts, the estimator changed.
+Symbol runs had been charged one token per two, and every symbol-dense sample in
+the corpus measured under that rule. These four prompts are full of backticks,
+braces and JSON, so their counts went up when the rule was corrected against
+measurement.
 
 **The honest reading is not "the rules are bad".** These are prompts written to
 be read by a model, edited repeatedly, with no politeness, no hedging and nothing
@@ -286,7 +309,7 @@ nobody could accuse of being adversarial: the deterministic side recovers close
 to nothing from text that was already written carefully.
 
 **What this establishes.** One outcome, recorded rather than inferred: on the only
-corpus this project owns, the feature this product leads with recovers 0.5%. By
+corpus this project owns, the feature this product leads with recovers nothing. By
 the standard set in 1.50.4 that is a real outcome measurement, and it is the first
 one on this page that is about the product working rather than about the process
 around it.

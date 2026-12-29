@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +32,8 @@ const ROOT = join(here, '..', '..', '..');
  *
  * ## What it does not do
  *
- * It reads the forecast sections only. `Released` is a record: *"the
+ * It reads the forecast sections only. The release history, `HISTORY.md`, is a
+ * record, and was `ROADMAP.md`'s `Released` section until #725: *"the
  * vendor-specific converters stay named and unbuilt until a real export of
  * each is seen"* is a true statement about 1.71.0, and rewriting it to match
  * the present would be falsifying a record to satisfy a test — the same
@@ -57,9 +59,8 @@ const dispatched = (() => {
  * The forecast: everything under a heading that talks about the future.
  *
  * `Next` and `Under consideration` are the two, and they are matched by name
- * because they are what the file calls them. Everything else — `Released`, the
- * per-version entries, `How versions are decided` — is either a record or
- * process, and neither makes a claim about what exists today.
+ * because they are what the file calls them. Everything else — the product
+ * line, `How versions are decided` — is either a record or process, and neither makes a claim about what exists today.
  */
 function forecastSections() {
   const out = [];
@@ -151,21 +152,13 @@ describe('the roadmap does not promise what it already delivered', () => {
      * in the record, saying what was true when it was written.
      */
     /*
-      The record is *everything the forecast is not*, computed from the same
-      boundary the check above uses rather than from a heading named here.
-
-      Two earlier drafts got this wrong in the two ways this repository has a
-      history of. The first ended the record at the heading that happens to
-      follow it, and `publish.test.js` caught it: naming the next heading is
-      the pattern that has had to be fixed nine times, because it is correct
-      exactly until a section is inserted between the two. That guard reads the
-      raw file, comments included, so this paragraph cannot spell the offending
-      call either. The second draft reached for `sectionOf`,
-      which ends at the next heading of any kind, and `## Released` is
-      immediately followed by a per-version heading, so it returned the
-      introduction and none of the record.
+      The record is the release history, which left `ROADMAP.md` for `HISTORY.md`
+      in #725 and moved as it was. Before that it was *everything the forecast is
+      not*, computed from the same boundary the check above uses rather than from
+      a heading named here, and a heading named here is the pattern that has had
+      to be fixed nine times.
     */
-    const record = forecastSections().reduce((rest, { text }) => rest.replace(text, ''), roadmap);
+    const record = readFileSync(join(ROOT, 'HISTORY.md'), 'utf8');
     assert.match(
       record,
       /converters stay named and unbuilt until a real export of each is seen/,
@@ -183,5 +176,68 @@ describe('the roadmap does not promise what it already delivered', () => {
     // And it names commands that now exist, so it would fail the check above.
     assert.ok(dispatched.has('from-otel'));
     assert.ok(dispatched.has('from-otel'));
+  });
+});
+
+describe('a page that says what exists does not call a shipped converter unbuilt', () => {
+  /**
+   * The roadmap guard above reads one file. `docs/commands.md` carried the
+   * same sentence, *"Vendor-specific converters (LangSmith, Helicone, LiteLLM)
+   * are named as next, not built now"*, in the middle of the paragraph above
+   * the three sections that document them, and nothing read it because the
+   * guard named a file.
+   *
+   * Which pages: every Markdown file that describes the product as it is.
+   * Left out are the records, which say what was true when they were written:
+   * the changelog, the release notes, the release history, the roadmap (read
+   * above, by section) and
+   * the plans, whose whole value is having been written before the code.
+   */
+  const RECORD = /^(CHANGELOG\.md|RELEASES\.md|HISTORY\.md|ROADMAP\.md|docs\/plan-[^/]+\.md|\.agents\/.*)$/;
+  const PENDING =
+    /stays? named|waits? to be asked|not (yet )?built|unbuilt|yet to be built|still waiting|named as (the )?next/i;
+
+  const pages = () =>
+    execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '*.md'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    })
+      .split('\n')
+      .filter((path) => path !== '' && !RECORD.test(path));
+
+  it('reads the pages it claims to read', () => {
+    const found = pages();
+    assert.ok(found.length >= 30, `only ${found.length} pages walked`);
+    assert.ok(found.includes('docs/commands.md'), 'docs/commands.md is not in the walk');
+    assert.ok(!found.includes('docs/plan-1.71.md'), 'a plan is a record and is not walked');
+    assert.ok(!found.includes('HISTORY.md'), 'the release history is a record and is not walked');
+  });
+
+  it('never has a pending phrase in a sentence about a converter the CLI dispatches', () => {
+    const subjectOf = (command) => command.slice('from-'.length).replace(/-/g, '[- ]?');
+    const wrong = [];
+    let pending = 0;
+    for (const path of pages()) {
+      const text = readFileSync(join(ROOT, path), 'utf8').replace(/```[\s\S]*?```/g, '');
+      /* A table row is a unit of its own: a row has no full stop to end it. */
+      for (const block of text.split(/\n\n+|\n(?=\|)/)) {
+        for (const sentence of block.split(/(?<=[.!?])\s+/)) {
+          if (!PENDING.test(sentence)) continue;
+          pending += 1;
+          for (const command of dispatched) {
+            if (!command.startsWith('from-')) continue;
+            const named = sentence.includes(`\`${command}\``) || sentence.includes(`trazum ${command}`);
+            const subject = new RegExp(`\\b${subjectOf(command)}\\b`, 'i').test(sentence);
+            if (named || subject) wrong.push(`${path}: "${command}" is dispatched, and this calls it pending`);
+          }
+        }
+      }
+    }
+    assert.ok(pending >= 1, 'no sentence in any page was about something unbuilt, so nothing was checked');
+    assert.deepEqual(
+      wrong,
+      [],
+      `a page says a shipped converter is unbuilt:\n  ${[...new Set(wrong)].join('\n  ')}`,
+    );
   });
 });

@@ -53,6 +53,26 @@
  * and counted, the same way an unpriceable line becomes a named gap rather
  * than a guess.
  *
+ * **A fast-mode row on a model with no fast table.** Fast mode bills Opus 5.5
+ * at $8/$40 against $4/$20, and the report says which speed ran in `speed`
+ * once it is grouped by it. A fast row is carried with `usage.speed: "fast"`
+ * and priced from the model's own fast rates, exactly as a logged response
+ * carrying the same field is. A fast row on a model the catalogue has no
+ * fast rate for is left out and named, never priced at the standard rate,
+ * which would put it at well under its cost. A report not grouped by speed
+ * cannot say, so a row on a model that has a fast rate is read as standard
+ * and the conversion says the question was not asked.
+ *
+ * **US-only inference.** `inference_geo: "us"` bills 1.1x on every token
+ * category of Claude 4.6 and later, the pricing page says, and the catalogue
+ * carries that multiplier on each of those rows. A US-only row is written
+ * with `usage.inference_geo: "us"` and priced at it, exactly as a logged
+ * response carrying the field is. One on a model the catalogue has no
+ * multiplier for is priced at the global rate and counted as a floor, never
+ * multiplied by a figure the row does not publish. A report not grouped by
+ * `inference_geo` cannot say, so its rows are read as global and the
+ * conversion says the question was not asked.
+ *
  * **Web search requests.** `server_tool_use.web_search_requests` is billed per
  * request, not per token, so no token rate reaches it. Counted and named, so a
  * total that is missing them says so.
@@ -98,6 +118,9 @@
  * `bucket_width=1h` is there for an operator who wants it.
  */
 
+import { BUNDLED_CATALOGUE, multipliersFor } from './pricing.js';
+import type { PricingCatalogue } from './pricing.js';
+
 /**
  * One workspace, and the project name the operator gives it.
  *
@@ -115,6 +138,12 @@ export interface AnthropicUsageRecord {
   model: string;
   ts: string;
   label?: string;
+  /**
+   * Always `null`: a bucket sums requests and this report does not say how
+   * many. It is what tells a model priced by prompt length that no single
+   * request's prompt is known here. See `UsageRecord.requests`.
+   */
+  requests: null;
   usage: {
     input_tokens: number;
     output_tokens: number;
@@ -123,6 +152,12 @@ export interface AnthropicUsageRecord {
       ephemeral_5m_input_tokens: number;
       ephemeral_1h_input_tokens: number;
     };
+    /** `"fast"` when the report says the row ran in fast mode and the model has a fast rate. */
+    speed?: 'fast';
+    /** `"us"` when the report says the row ran with US-only inference. */
+    inference_geo?: 'us';
+    /** `"batch"` when the row ran on the Batch API: billed at the row's batch ratio. */
+    service_tier?: 'batch';
   };
 }
 
@@ -134,8 +169,13 @@ export interface AnthropicUsageConversion {
   rows: number;
   /** Results with `model: null`, which nothing can price. */
   unnamedModel: number;
-  /** Results at a tier a standard rate would misprice. */
+  /**
+   * Results at a tier no rate here prices, left out: priority, flex, or batch
+   * on a model with no batch rate.
+   */
   nonStandardTier: number;
+  /** Results on the Batch API that became records priced at the row's batch ratio. */
+  batchRows: number;
   /**
    * Whether any result named its tier at all.
    *
@@ -146,8 +186,41 @@ export interface AnthropicUsageConversion {
    * question was answered that was never asked.
    */
   tierNamed: boolean;
-  /** Server-side tool calls billed per request, which no token rate prices. */
+  /** Results in fast mode that became records priced from the model's fast rate. */
+  fastRows: number;
+  /** Results in fast mode on a model the catalogue has no fast rate for, left out. */
+  fastUnpriced: number;
+  /** The models those results named, so the refusal has a name. */
+  fastUnpricedModels: string[];
+  /** Whether any result named its speed at all. */
+  speedNamed: boolean;
+  /**
+   * Results on a model with a fast rate, in a report that never named a speed.
+   * Read as standard, because nothing on the row says otherwise, and said.
+   */
+  speedUnknownFastCapable: number;
+  /** Results with `inference_geo: "us"` priced at the model's published US-only multiplier. */
+  usOnlyRows: number;
+  /**
+   * Results with `inference_geo: "us"` on a model the catalogue has no
+   * US-only multiplier for, priced at the global rate: their figure is a floor.
+   */
+  usOnlyFloor: number;
+  /** Whether any result named its inference geography at all. */
+  geoNamed: boolean;
+  /**
+   * Results on a model with a US-only multiplier, in a report that never named
+   * a geography. Read as global, because nothing on the row says otherwise, and said.
+   */
+  geoUnknownMultiplied: number;
+  /**
+   * Web searches carried onto the rows they ran on, as
+   * `usage.server_tool_use.web_search_requests`, and billed at the model's
+   * per-search fee: $10 per 1,000 on every Claude model, on top of the tokens.
+   */
   webSearchRequests: number;
+  /** Web searches on rows left out above (a tier or speed with no rate, no model): in no bill. */
+  webSearchLeftOut: number;
   /** `has_more`: this is one page and the bill from it is understated. */
   truncated: boolean;
   /** Records whose label came from a workspace rule rather than `--label`. */
@@ -184,7 +257,16 @@ const count = (value: unknown): number =>
  */
 export function anthropicUsageRecords(
   text: string,
-  options: { label?: string; labelByWorkspace?: readonly WorkspaceLabel[] } = {},
+  options: {
+    label?: string;
+    labelByWorkspace?: readonly WorkspaceLabel[];
+    /**
+     * Where a model's fast rate is looked for. The bundled catalogue unless a
+     * caller prices with another; a fast row whose model has no fast rate in
+     * it is refused, never priced at the standard one.
+     */
+    catalogue?: PricingCatalogue;
+  } = {},
 ): AnthropicUsageConversion {
   const empty: AnthropicUsageConversion = {
     records: [],
@@ -192,8 +274,19 @@ export function anthropicUsageRecords(
     rows: 0,
     unnamedModel: 0,
     nonStandardTier: 0,
+    batchRows: 0,
     tierNamed: false,
+    fastRows: 0,
+    fastUnpriced: 0,
+    fastUnpricedModels: [],
+    speedNamed: false,
+    speedUnknownFastCapable: 0,
+    usOnlyRows: 0,
+    usOnlyFloor: 0,
+    geoNamed: false,
+    geoUnknownMultiplied: 0,
     webSearchRequests: 0,
+    webSearchLeftOut: 0,
     truncated: false,
     labelledByWorkspace: 0,
     unruledWorkspace: 0,
@@ -235,15 +328,32 @@ export function anthropicUsageRecords(
         ),
     );
 
+  const catalogue = options.catalogue ?? BUNDLED_CATALOGUE;
+  const hasFastRate = (model: string): boolean =>
+    catalogue.byId.get(model)?.tiers?.some((tier) => tier.when.kind === 'speed' && tier.when.speed === 'fast')
+    ?? false;
   const records: AnthropicUsageRecord[] = [];
+  const fastUnpricedModels = new Set<string>();
+  let fastRows = 0;
+  let fastUnpriced = 0;
+  let speedNamed = false;
+  let speedUnknownFastCapable = 0;
+  let usOnlyRows = 0;
+  let usOnlyFloor = 0;
+  let geoNamed = false;
+  let geoUnknownMultiplied = 0;
+  const hasUsMultiplier = (model: string): boolean =>
+    catalogue.byId.get(model)?.inferenceGeoMultipliers?.us !== undefined;
   let labelledByWorkspace = 0;
   let unruledWorkspace = 0;
   let buckets = 0;
   let rows = 0;
   let unnamedModel = 0;
   let nonStandardTier = 0;
+  let batchRows = 0;
   let tierNamed = false;
   let webSearchRequests = 0;
+  let webSearchSeen = 0;
 
   for (const entry of report.data) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -257,6 +367,8 @@ export function anthropicUsageRecords(
       const result = found as {
         model?: unknown;
         service_tier?: unknown;
+        speed?: unknown;
+        inference_geo?: unknown;
         workspace_id?: unknown;
         uncached_input_tokens?: unknown;
         cache_read_input_tokens?: unknown;
@@ -265,14 +377,33 @@ export function anthropicUsageRecords(
         server_tool_use?: unknown;
       };
 
+      /*
+        Counted here, before any refusal below, so that searches on a row that
+        is then left out are said as left out rather than lost: what reaches a
+        record is billed, and the difference is named.
+      */
       const tool = result.server_tool_use as { web_search_requests?: unknown } | undefined;
-      webSearchRequests += count(tool?.web_search_requests);
+      const searches = count(tool?.web_search_requests);
+      webSearchSeen += searches;
 
+      let batchRow = false;
       if (typeof result.service_tier === 'string') {
         tierNamed = true;
-        /* Standard is the tier a catalogue rate is the rate for. Everything
-           else is billed on other terms and is left out rather than mispriced. */
-        if (result.service_tier !== 'standard') {
+        /*
+          Standard is the row's own rate, and batch is the row's batch ratio,
+          half of it, which the pricing page publishes as its own table and
+          `price-drift.mjs` checks weekly. Everything else (priority, flex) is
+          billed on terms no page here publishes, and is left out rather than
+          mispriced. A batch row on a model with no batch rate is left out too.
+        */
+        if (result.service_tier === 'batch') {
+          const row = typeof result.model === 'string' ? catalogue.byId.get(result.model) : undefined;
+          if (row === undefined || multipliersFor(row).batch === null) {
+            nonStandardTier += 1;
+            continue;
+          }
+          batchRow = true;
+        } else if (result.service_tier !== 'standard') {
           nonStandardTier += 1;
           continue;
         }
@@ -281,6 +412,25 @@ export function anthropicUsageRecords(
       if (typeof result.model !== 'string' || result.model === '') {
         unnamedModel += 1;
         continue;
+      }
+
+      /*
+        Fast mode is a rate of its own, decided by the row: priced from it
+        when the model has one, refused and named when it does not.
+      */
+      let fast = false;
+      if (typeof result.speed === 'string') {
+        speedNamed = true;
+        if (result.speed === 'fast') {
+          if (!hasFastRate(result.model)) {
+            fastUnpriced += 1;
+            fastUnpricedModels.add(result.model);
+            continue;
+          }
+          fast = true;
+        }
+      } else if (hasFastRate(result.model)) {
+        speedUnknownFastCapable += 1;
       }
 
       /*
@@ -302,6 +452,15 @@ export function anthropicUsageRecords(
         }
       }
 
+      /*
+        US-only inference is the row's own fact, priced by the model's
+        published multiplier where it has one. A report not grouped by
+        geography says nothing either way, and that is said.
+      */
+      const usOnly = result.inference_geo === 'us';
+      if (typeof result.inference_geo === 'string') geoNamed = true;
+      else if (hasUsMultiplier(result.model)) geoUnknownMultiplied += 1;
+
       const creation = result.cache_creation as
         | { ephemeral_5m_input_tokens?: unknown; ephemeral_1h_input_tokens?: unknown }
         | undefined;
@@ -313,6 +472,7 @@ export function anthropicUsageRecords(
         model: result.model,
         ts: bucket.starting_at,
         ...(label === undefined ? {} : { label }),
+        requests: null,
         usage: {
           input_tokens: count(result.uncached_input_tokens),
           output_tokens: count(result.output_tokens),
@@ -325,9 +485,25 @@ export function anthropicUsageRecords(
                 },
               }
             : {}),
+          ...(fast ? { speed: 'fast' as const } : {}),
+          ...(usOnly ? { inference_geo: 'us' as const } : {}),
+          ...(batchRow ? { service_tier: 'batch' as const } : {}),
+          /*
+            Billed per search on top of the tokens, at the same fee on the
+            Batch API and whatever the speed or geography: the row's searches
+            ride on the row and `profileUsage` prices them off the model.
+          */
+          ...(searches > 0 ? { server_tool_use: { web_search_requests: searches } } : {}),
         },
       });
+      webSearchRequests += searches;
       rows += 1;
+      if (batchRow) batchRows += 1;
+      if (fast) fastRows += 1;
+      if (usOnly) {
+        if (hasUsMultiplier(result.model)) usOnlyRows += 1;
+        else usOnlyFloor += 1;
+      }
     }
   }
 
@@ -337,8 +513,19 @@ export function anthropicUsageRecords(
     rows,
     unnamedModel,
     nonStandardTier,
+    batchRows,
     tierNamed,
+    fastRows,
+    fastUnpriced,
+    fastUnpricedModels: [...fastUnpricedModels],
+    speedNamed,
+    speedUnknownFastCapable,
+    usOnlyRows,
+    usOnlyFloor,
+    geoNamed,
+    geoUnknownMultiplied,
     webSearchRequests,
+    webSearchLeftOut: webSearchSeen - webSearchRequests,
     truncated: report.has_more === true,
     labelledByWorkspace,
     unruledWorkspace,

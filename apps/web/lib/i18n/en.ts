@@ -1,17 +1,20 @@
 import type { WebMessages } from './types';
+import { taskEn } from './tasks-en';
 
 /** English dictionary, the source of truth. */
 export const en: WebMessages = {
+  tasks: taskEn,
   locale: 'en',
   numberLocale: 'en-US',
   endonym: 'English',
 
   meta: {
     title: 'Trazum: where your prompt spend goes',
-    tagline: 'prompt cost analyser',
+    tagline: 'AI spend, measured',
     description:
       'Cut the cost of your AI calls: shorten the prompt without changing what it asks for, and see what that is worth per month. Or read your usage log (entirely in the browser, nothing uploaded) and see where the money actually went.',
     ogLocale: 'en_US',
+    dashboardTitle: 'Dashboard',
   },
 
   booting: 'Loading Trazum…',
@@ -19,6 +22,7 @@ export const en: WebMessages = {
   page: {
     lede: 'Prices every way this prompt costs more than it needs to (caching, model tier, the Batch API) and shortens the text itself without changing what it asks for. Code, URLs and template placeholders stay exactly as they were. The Your bill tab reads a usage log instead, entirely in this browser, and says where the money actually went.',
     purpose: {
+      tasks: taskEn.purpose,
       optimise:
         'Prices every way this prompt costs more than it needs to, then shortens the text '
         + 'without changing what it asks for. Code, URLs and template placeholders stay exactly '
@@ -45,6 +49,10 @@ export const en: WebMessages = {
     footerTail:
       '. Savings are projections over the scenario you describe, not billing.',
     localeSwitchLabel: 'Language',
+    themeLabel: 'Appearance',
+    themeLight: 'Light',
+    themeDark: 'Dark',
+    themeSystem: 'System',
     closeMenu: 'Close menu',
     openMenu: 'Open menu',
     collapseRail: 'Collapse sidebar',
@@ -56,6 +64,7 @@ export const en: WebMessages = {
     linkNpm: 'npm: @trazum/cli',
     linkDocs: 'Documentation',
     opensExternal: 'opens in a new tab',
+    backToSite: 'Back to the site',
   },
 
   input: {
@@ -103,7 +112,7 @@ export const en: WebMessages = {
     apiKey: 'API key',
     apiKeyPlaceholder: 'your key',
     keyNote:
-      'The key travels to this server to make the call and is discarded afterwards: it is never stored or logged. If you would rather not type it here, set the environment variables on the server and leave the fields empty.',
+      'The key travels to this server to make the call and is discarded afterwards: it is never stored or logged. This server never lends a key of its own, so the model-assisted pass needs yours on every request; run the CLI if you would rather the key never left your machine.',
     safetyNote:
       'The LLM result is only accepted when it is shorter and leaves code, URLs and template placeholders intact. Otherwise it is discarded and you keep the deterministic version.',
   },
@@ -115,7 +124,7 @@ export const en: WebMessages = {
     perMonth: (amount) => `${amount}/month`,
     restoreTitle: 'Restore this prompt and its scenario',
     tooLongTitle: 'Prompt too long to store; only the summary is kept.',
-    privacyNote: 'History is stored in this browser only; nothing leaves your machine.',
+    privacyNote: 'History is stored in this browser only, and stays after you sign out until you clear it. The prompt itself is sent to this server to be optimised and is not stored there.',
   },
 
   account: {
@@ -127,11 +136,24 @@ export const en: WebMessages = {
     ephemeral: 'temporary session',
     ephemeralHint:
       'This deployment keeps sessions in memory, so you will be signed out when the server restarts. Set TRAZUM_DATABASE_URL to keep them.',
+    exportData: 'Download my data',
     deleteAccount: 'Delete account',
     deleteConfirm: (login) =>
       `This deletes your account, every prompt and version you saved, and every share link you published. Links you already sent to other people will stop working. It cannot be undone.\n\nType ${login} to confirm.`,
     deleteFailed: 'The account was not deleted. Nothing has changed.',
     menuLabel: (login) => `Account: ${login}`,
+    sessions: 'Your sessions',
+    sessionsLoading: 'Loading your sessions…',
+    sessionsFailed: 'Your sessions could not be loaded.',
+    sessionThisDevice: 'This device',
+    sessionStarted: (when) => `Signed in ${when}`,
+    sessionLastActive: (when) => `Last active ${when}`,
+    sessionEndConfirm: (started) =>
+      `End the session that signed in ${started}? Whoever is using it will have to sign in again.`,
+    sessionEnd: (started) => `End the session that signed in ${started}`,
+    sessionEndFailed: 'The session was not ended. Nothing has changed.',
+    reauthConfirm:
+      'To end another session, or all of them, sign in again first: it proves the request comes from you and not only from a copy of your cookie. Continue to GitHub?',
   },
 
   library: {
@@ -386,7 +408,9 @@ export const en: WebMessages = {
             ? `Route ${label} off ${model} and batch it`
             : kind === 'fix-truncation'
               ? `Stop ${label} on ${model} being truncated and retried`
-              : `Fix caching on ${label} for ${model}`,
+              : kind === 'edit-file'
+                ? `Edit the prompt file ${label} sends to ${model}`
+                : `Fix caching on ${label} for ${model}`,
     projectedAmount: (usd) => `${usd} projected`,
     stakedAmount: (usd) => `${usd} already spent on it`,
     noAmount: 'no figure',
@@ -398,7 +422,9 @@ export const en: WebMessages = {
         ? 'these calls tolerate a batch window. Nobody but you knows whether they do.'
         : kind === 'cache-reuse'
           ? 'the prefix would actually be reused within the cache lifetime.'
-          : 'something the log cannot confirm.',
+          : kind === 'file-is-what-label-sends'
+            ? 'the file is what this workload sends. The configuration says so; the log records tokens, not files.'
+            : 'something the log cannot confirm.',
     check: 'Check it with: ',
     andMore: (count) => `…and ${count} more, in the saved plan.`,
     save: 'Save plan.json',
@@ -433,12 +459,18 @@ export const en: WebMessages = {
         ? 'That workload carries no priced traffic in this log at all. It may have been renamed, moved or stopped, and none of that is a saving.'
         : reason === 'fields-stopped'
           ? 'The fields this action would be judged on are no longer in the log. Nothing degraded here counts as a pass.'
-          : 'The log does not record the tier this action moved to, so the move cannot be seen.',
+          : reason === 'file-not-read'
+            ? 'This is an edit to a file in your repository, and a browser tab cannot read it. trazum verify, run in the repository, can.'
+            : reason === 'file-changed'
+              ? 'The file holds neither the text the plan was made from nor the text it promised. It moved on, and nothing here counts that as a pass.'
+              : 'The log does not record the tier this action moved to, so the move cannot be seen.',
     callsMoved: (before, after) => `Calls: ${before} when the plan was made, ${after} now.`,
   },
 
   bill: {
     tab: 'Your bill',
+    sampleLead: 'No log to hand? Price the sample month and read a whole bill first.',
+    sampleAction: 'Load the sample month',
     format:
       'One JSON object per line, each with a "model" and the "usage" object the API returned. '
       + 'A "label" names the workload and a "session" names the conversation; both are optional, '
@@ -455,12 +487,12 @@ export const en: WebMessages = {
     chooseFile: 'Choose a file',
     chooseFolder: 'Choose a folder',
     dropFolderHint:
-      'Drop your ~/.claude/projects folder here to price your Claude Code sessions. Converted in this tab, nothing uploaded.',
+      'Drop Claude Code or Codex session files here. Converted in this tab, nothing uploaded.',
     transcriptSummary: (transcripts, calls) =>
-      `Converted ${transcripts} Claude Code transcript(s) into ${calls} priced call(s), here in your browser.`,
+      `Converted ${transcripts} agent transcript(s) into ${calls} usage record(s), here in your browser.`,
     transcriptAlsoLogs: (logs) => `Plus ${logs} usage log(s), read as they are.`,
     transcriptCollapsed: (lines) =>
-      `${lines} extra line(s) of already-counted calls collapsed: one API call is written as one line per content block.`,
+      `${lines} duplicate usage snapshot(s) or repeated call block(s) collapsed.`,
     transcriptStreamed: (calls) =>
       `${calls} call(s) were captured mid-stream; their final counts stood.`,
     priceCardApplied: (touched, added) =>
@@ -472,6 +504,8 @@ export const en: WebMessages = {
     otelSkipped: (spans) => `${spans} non-LLM span(s) skipped: counted, never priced.`,
     otelNoCache: (spans) =>
       `${spans} span(s) carried no cache data: OTel has not standardised the cache TTL split, so their cache verdicts read "cannot tell" rather than a guessed one.`,
+    transcriptApiEquivalent:
+      "Claude Code, Codex and Gemini CLI sessions are priced at catalogue API rates, not your subscription invoice. Missing telemetry and custom rates can change this estimate.",
     transcriptPrivacy:
       'The transcripts were read in this tab. The numbers were kept and the words were not: no message text, no paths, no branches crossed the conversion.',
     orPaste: 'or paste the log below',
@@ -488,12 +522,22 @@ export const en: WebMessages = {
       + 'report. The CLI can price unknown models with a pricing overlay: trazum profile '
       + '--pricing.',
     heading: 'Where the money went',
+    reportNavigation: 'Report sections',
+    reportSummary: 'Summary',
+    reportOpportunities: 'Opportunities',
+    reportContext: 'Usage context',
+    reportPlan: 'Action plan',
+    reportSpend: 'Catalogue-priced spend',
+    reportCalls: 'Recorded calls',
+    reportCoverage: 'Calls with a price',
+    reportScope: 'Current selection. Unpriced calls are excluded from spend; invalid records are listed below.',
     headline: (calls, total) =>
       `${calls.toLocaleString('en-US')} ${calls === 1 ? 'call' : 'calls'} · ${total}`,
     partInput: 'Input',
     partCacheRead: 'Cache reads',
     partCacheWrite: 'Cache writes',
     partOutput: 'Output',
+    partWebSearch: (searches) => `Web search (${searches})`,
     spendColumn: 'Spend',
     shareColumn: 'Share',
     tokensColumn: 'Tokens',
@@ -539,10 +583,14 @@ export const en: WebMessages = {
       `${files} LiteLLM spend log${files === 1 ? '' : 's'}, ${rows.toLocaleString('en-US')} logged call${rows === 1 ? '' : 's'} read in this tab. The messages, the response, the hashed key and the requester address stayed in the row.`,
     litellmUnnamed: (count) =>
       `${count.toLocaleString('en-US')} row${count === 1 ? '' : 's'} named no model and ${count === 1 ? 'is' : 'are'} not priced above: "model_group" is the name of a proxy route and several models can sit behind one.`,
-    shapeSummary: (shape, files, records, leftOut) =>
-      `Read ${files} ${shape} file(s) as ${records} priced record(s), here in your browser${leftOut > 0 ? `; ${leftOut} row(s) left out. Run trazum from-${shape} on the file for the reasons.` : '.'}`,
+    shapeSummary: (shape, files, records, leftOut, command) =>
+      `Read ${files} ${shape} file(s) as ${records} priced record(s), here in your browser${leftOut > 0 ? `; ${leftOut} row(s) left out${command === null ? '.' : `. Run trazum ${command} on the file for the reasons.`}` : '.'}`,
     costReportsDropped: (count) =>
       `${count} file(s) were a provider's cost report: a bill rather than usage, so not priced here. Set it beside a receipt with trazum reconcile.`,
+    readInParts: (count) =>
+      `${count} file(s) were too large to hold whole, so they were read line by line with their message text set aside. Token counts and models are read as usual.`,
+    tooLargeToRead: (names) =>
+      `Too large to read in this tab, even line by line, and not in the bill above: ${names}. Run trazum bill on it from a terminal, or split it into smaller files.`,
     litellmCacheFlagged: (count) =>
       `${count.toLocaleString('en-US')} row${count === 1 ? '' : 's'} marked as a cache hit. LiteLLM records that as a flag, never as a token split, so the cache figures read "cannot tell" rather than a guessed one.`,
     routeVerify:
@@ -602,6 +650,10 @@ export const en: WebMessages = {
       'Verify before moving anything: the CLI measures one prompt against both models on your '
       + 'own examples with trazum route.',
     whatIfDearer: 'That direction costs more. The arithmetic is here so the number is not a guess.',
+    whatIfTierCeiling: (slices, target, floor) =>
+      `${target} is priced by prompt length, and ${slices.toLocaleString('en-US')} `
+      + `${slices === 1 ? 'slice holds' : 'slices hold'} a call over its line, so the figure above is a `
+      + `ceiling. With every call under the line it would be ${floor}.`,
     whatIfBatchOnTarget: (batched, moved) =>
       `If those calls can also wait, the target's Batch API takes the moved bill from ${moved} `
       + `to ${batched}: the discount applies to the target's rates, not the ones you left. `
@@ -628,9 +680,12 @@ export const en: WebMessages = {
       'Nothing to compare: every priced call in this log is already on that model, or too large '
       + 'for its context window.',
     historyHeading: 'What re-sending the conversation costs',
-    historyGrowth: (label, model, first, last, turns) =>
-      `${label} on ${model}: input ranges from ${first} tokens on the smallest turn to ${last} `
-      + `on the largest, over conversations of up to ${turns} turns.`,
+    historyGrowth: (label, model, first, last, turns, conversations) =>
+      conversations > 1
+        ? `${label} on ${model}: across ${conversations.toLocaleString('en-US')} conversations, the smallest turn `
+          + `averages ${first} tokens and the largest ${last}, over conversations of up to ${turns} turns.`
+        : `${label} on ${model}: input ranges from ${first} tokens on the smallest turn to ${last} `
+          + `on the largest, over ${turns} turns.`,
     historyCeiling: (usd, pct, flat, spent) =>
       `If every turn had been the size of its smallest one, that input would have cost ${flat} `
       + `instead of ${spent}, so at most ${usd} of this bill is conversation growth (${pct}). `
@@ -725,11 +780,22 @@ export const en: WebMessages = {
     dayChartLabel: (days) =>
       `Spend per day across ${days.toLocaleString('en-US')} days; the tallest bar is the most `
       + 'expensive day.',
+    monthHeading: 'By month',
+    monthHint: 'Click a month to bill it alone.',
+    monthSelect: (month) => `Bill ${month} alone`,
+    monthsShowAll: (count) => `Show all ${count} months`,
+    monthsUndated: (calls, usd) =>
+      `${usd} from ${calls === 1 ? '1 call' : `${calls.toLocaleString('en-US')} calls`} with no timestamp `
+      + 'is in the total and in no month.',
     ttlExpires: (label, model, gap) =>
       `${label} on ${model}: turns arrive a median of ${gap} apart and the 5-minute entry is `
       + 'gone by then; writes expire before the next turn reads them, which from the bill is '
       + 'a cache that only writes. The 1-hour TTL costs 2x input to write and would survive '
       + 'these gaps; the other honest option is caching switched off here.',
+    ttlExpiresOnly: (label, model, gap, ttl) =>
+      `${label} on ${model}: turns arrive a median of ${gap} apart, and this model's cache entry `
+      + `lives ${ttl}, with no longer one to buy. Writes expire before the next turn reads them, so `
+      + 'caching cannot work at this pace; turn it off here and stop paying the write premium.',
     ttlExpiresBoth: (label, model, gap) =>
       `${label} on ${model}: turns arrive a median of ${gap} apart, and no cache entry lives `
       + 'that long; even the 1-hour TTL is gone by the next turn. Caching cannot work at this '
@@ -763,6 +829,7 @@ export const en: WebMessages = {
     windowSinceAria: 'Profile only calls on or after this UTC day',
     windowUntilAria: 'Profile only calls up to and including this UTC day',
     windowClear: 'Clear the window',
+    windowWhole: 'Back to the whole log',
     windowHint: 'UTC days, both ends included. Applies to the previous log too.',
     windowLine:
       'Everything below describes this window, not the whole log.',
@@ -819,21 +886,27 @@ export const en: WebMessages = {
         stopReason: 'A field the log stopped recording is not a finding that got fixed. Gone quiet with it: answers cut off at max_tokens, and the retries billed after them.',
       })[field] ?? '',
     sessionCost: (label, model, sessions, median, medianTurns, p95, max) =>
-      `${label} on ${model}: across ${sessions} conversations, the median one costs ${median} `
+      `${label} on ${model}: across ${sessions} sessions, the median one costs ${median} `
       + `over ${medianTurns} turns, 95% come in under ${p95}, and the dearest was ${max}. Exact `
-      + 'billed counts per conversation; one that started before this log or continues after it '
-      + 'counts only for the turns recorded here.',
+      + 'billed counts per session with its subagents; one that started before this log or '
+      + 'continues after it counts only for the turns recorded here.',
     sessionCostTail: (ratio) =>
-      `The 95th percentile is ${ratio}x the median: most conversations are cheap and a few are `
+      `The 95th percentile is ${ratio}x the median: most sessions are cheap and a few are `
       + 'not, which is a tail a quota can catch rather than a workload that is uniformly expensive.',
     sessionSpendOnly: (sessions, max) =>
-      `${sessions} conversation${sessions === 1 ? '' : 's'} in this log; the most expensive cost `
-      + `${max}. Too few per workload for a percentile: a maximum is a fact at any count, and it `
-      + 'is the figure a per-conversation budget judges.',
+      `${sessions} session${sessions === 1 ? '' : 's'} in this log, subagents included; the most `
+      + `expensive cost ${max}. Too few per workload for a percentile: a maximum is a fact at any `
+      + 'count, and it is the figure a per-session budget judges.',
     byLabelHeading: 'By label',
     byModelHeading: 'By model',
+    priceUnknown: 'Unpriced',
     unlabelled: '(no label)',
     moreRows: (count) => `…and ${count} more.`,
+    tierCeiling: (rows, models, ceiling, floor) =>
+      `${rows.toLocaleString('en-US')} ${rows === 1 ? 'row' : 'rows'} on ${models} ${rows === 1 ? 'sums' : 'sum'} `
+      + `requests without giving any one prompt's length, and that model is priced by prompt length, so `
+      + `${rows === 1 ? 'it is' : 'they are'} billed at the dearer rate: ${ceiling} of this total. At the `
+      + `cheaper rate the same tokens come to ${floor}; the true figure is between the two.`,
     unpriced: (models, calls) =>
       `${calls.toLocaleString('en-US')} ${calls === 1 ? 'call is' : 'calls are'} not in these `
       + `totals. The pricing catalogue does not know: ${models}. The CLI can price `
@@ -1006,7 +1079,7 @@ export const en: WebMessages = {
       welcome: {
         title: 'What Trazum answers',
         body:
-          'What does this prompt cost, what would this change do to the bill, and what would actually move it. Everything here runs in your browser: nothing you paste or drop is uploaded anywhere.',
+          'Where your AI spend went, what would actually move it, and what a prompt or a change costs before you ship it. Your bill is read in this browser: a log or folder you drop is never uploaded. A prompt you optimise, write or compare is sent to this server for that answer and not stored.',
       },
       optimise: {
         title: 'Optimise',
@@ -1046,7 +1119,7 @@ export const en: WebMessages = {
       cli: {
         title: 'The CLI, complete',
         body:
-          '"trazum position usage.jsonl" closes the loop in one line: the month against its configured ceiling, measured, verdict attached. Everything you just watched is the real CLI: 51 commands install with "npm i -g @trazum/cli", and "help" lists what the browser can run.',
+          '"trazum position usage.jsonl" closes the loop in one line: the month against its configured ceiling, measured, verdict attached. This checkout has 61 commands; install the published CLI with "npm i -g @trazum/cli". The new task workflow requires a built checkout until its release. "help" lists what the browser can run.',
       },
       finish: {
         title: 'That is the tour',
@@ -1064,12 +1137,26 @@ export const en: WebMessages = {
   api: {
     rateLimited: 'Too many requests. Wait a minute and try again.',
     invalidJson: 'The request body is not valid JSON.',
+    notJson: 'Send the body as JSON, with Content-Type: application/json.',
     missingPrompt: 'The prompt is missing.',
     missingBefore: 'The "before" version is missing.',
     missingAfter: 'The "after" version is missing.',
     promptTooLong: (limit) => `The prompt exceeds the limit of ${limit} characters.`,
     unknownRule: (id) => `Unknown rule: "${id}".`,
     unknownModel: (id) => `Unknown model: "${id}".`,
+    usageNotAnObject: '"usage" must be an object, such as {"model": "claude-opus-5", "callsPerMonth": 10000}.',
+    usageUnknownField: (field, known) =>
+      `"usage.${field}" is not a field, and its default would have been used without a word. Known: ${known}.`,
+    usageBadField: (field, expected) => {
+      const wanted = {
+        text: 'a model id',
+        count: 'a number of calls, 0 or more',
+        tokens: 'a number of tokens, 0 or more',
+        rate: 'a fraction from 0 to 1, such as 0.6 for 60%',
+        boolean: 'true or false',
+      }[expected];
+      return `"usage.${field}" must be ${wanted}. A value outside that would be priced as if it were real.`;
+    },
     answersNotAnObject: 'Answers must be an object of slot ids and answers.',
     unknownSlot: (id) => `"${id}" is not one of the questions this interview asks.`,
     answerNotText: (id) => `The answer to "${id}" must be text, or null to decline it.`,
@@ -1088,6 +1175,46 @@ export const en: WebMessages = {
       + 'returned silently and changed nothing, which is not an answer.',
     llmNotConfigured:
       'The model-assisted pass needs your own API key, which this request did not carry. This server never lends its own: a key configured here would be spent by whoever asked, with nothing to attribute it to. Paste a key, and an endpoint and model if you are not using Anthropic. Everything else on this page is deterministic and needs no key.',
+    badInput: (issue) => {
+      const field = `"${issue.path.join('.')}"`;
+      const n = (value: number) => value.toLocaleString('en-US');
+      const words = (of: readonly string[]) =>
+        of.length <= 12 ? of.join(', ') : `${of.slice(0, 12).join(', ')} and ${n(of.length - 12)} more`;
+      const e = issue.expected;
+      switch (issue.problem) {
+        case 'unknown':
+          return `${field} is not a field this request takes, and would have been ignored without a word. It takes: ${e.kind === 'object' ? e.fields.join(', ') : ''}.`;
+        case 'missing':
+          return `${field} is required.`;
+        case 'blank':
+          return `${field} is empty.`;
+        case 'long':
+          return `${field} is longer than ${e.kind === 'text' ? n(e.max) : ''} characters.`;
+        case 'pattern':
+          return `${field} is not in the form this field takes.`;
+        case 'many':
+          return `${field} holds more than ${e.kind === 'list' ? n(e.max) : ''} entries.`;
+        default:
+          break;
+      }
+      if (issue.path.length === 0) return 'The body must be a JSON object.';
+      switch (e.kind) {
+        case 'object':
+          return `${field} must be an object.`;
+        case 'text':
+          return `${field} must be text.`;
+        case 'boolean':
+          return `${field} must be true or false.`;
+        case 'number':
+          return `${field} must be a number from ${n(e.min)} to ${n(e.max)}.`;
+        case 'choice':
+          return `${field} must be one of: ${words(e.of)}.`;
+        case 'list':
+          return `${field} must be a list.`;
+      }
+    },
     unexpected: 'Unexpected error.',
+    providerFailed: (status: number) => `The model provider answered with an error (HTTP ${status}). Check the key, the endpoint and the model, then try again.`,
+    providerTimeout: 'The model provider did not answer in time. Try again, or try without the model-assisted pass.',
   },
 };

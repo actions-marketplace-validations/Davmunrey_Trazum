@@ -131,7 +131,7 @@ describe('the palette stays Trazum, not shadcn defaults', () => {
     // looks like a routine token update.
     const css = read('app/globals.css');
     for (const [token, source] of [
-      ['--primary', '--terracotta'],
+      ['--primary', '--acid'],
       ['--background', '--paper'],
       ['--foreground', '--ink'],
       ['--muted-foreground', '--ink-soft'],
@@ -196,7 +196,7 @@ describe('the browser cannot build a request the API refuses', () => {
     const source = codeOf('components/Optimizer.tsx');
     assert.match(
       source,
-      /applySuggestions:\s*suggest\s*&&\s*applySuggestions/,
+      /applySuggestions:\s*options\.auto !== true && suggest\s*&&\s*applySuggestions/,
       'the request passes applySuggestions straight through — with suggest off the ' +
         'API will refuse it',
     );
@@ -448,7 +448,8 @@ describe('the account control does not advertise what the deployment lacks', () 
   it('reloads on sign-out rather than clearing state in place', () => {
     // The page holds prompts and results. Dropping the account without
     // dropping those leaves somebody else's work on a signed-out screen.
-    assert.match(account, /window\.location\.assign\('\/'\)/);
+    // A full load of the application, which lives at /app since #734.
+    assert.match(account, /window\.location\.assign\('\/app'\)/);
   });
 });
 
@@ -876,5 +877,43 @@ describe('an overlay that recedes, and a mode you can still tell is current', ()
     const block = css.slice(from, css.indexOf('}\n}', from) + 3);
     assert.match(block, /\[role='tab'\]\[aria-selected='true'\]/);
     assert.match(block, /outline:\s*2px solid Highlight/);
+  });
+});
+
+describe('the share list is asked for only when there is an account to ask about', () => {
+  /**
+   * Found by auditing the production page with REA: every visit fetched
+   * `/api/shares` while the Compare tab mounted, and on a deployment with no
+   * accounts the server could only answer 503 (401 for a signed-out visitor),
+   * which the browser logs as a failed resource on every load. A link belongs
+   * to an account, so without one the control renders nothing and now asks
+   * nothing.
+   */
+  it('returns before the fetch when nobody is signed in, and asks again on sign-in', () => {
+    const code = codeOf('components/ShareControl.tsx');
+    const start = code.indexOf('useEffect(() => {');
+    const end = code.indexOf('\n  }, [', start);
+    assert.ok(start !== -1 && end !== -1, 'ShareControl has no effect with a dependency list');
+    const effect = code.slice(start, end);
+    const depends = /^\n {2}\}, \[([^\]]*)\]\);/.exec(code.slice(end))?.[1].split(',').map((name) => name.trim()) ?? [];
+    assert.ok(depends.includes('signedIn'), 'the effect must depend on the sign-in state');
+    /*
+      The effect also names `refresh`, which it calls. That is only safe while
+      `refresh` is one function for the life of the control: a new one on
+      every render would run the effect, and the request, on every render,
+      which is the failed resource this test exists to keep off the page.
+    */
+    assert.deepEqual(depends.filter((name) => name !== 'signedIn'), ['refresh']);
+    assert.match(code, /const refresh = useCallback\(async \(\) => \{[\s\S]*?\n {2}\}, \[\]\);/, 'refresh must be stable: useCallback with no dependencies');
+    const guard = effect.indexOf('if (!signedIn)');
+    const ask = effect.indexOf('refresh()');
+    assert.ok(guard !== -1 && ask !== -1 && guard < ask, 'the sign-in guard must come before the request');
+    assert.match(effect.slice(guard, ask), /return;/);
+  });
+
+  it('is handed the page’s one session answer rather than asking for its own', () => {
+    assert.match(codeOf('components/App.tsx'), /<Comparer[\s\S]*?signedIn=\{signedIn\}[\s\S]*?\/>/);
+    assert.match(codeOf('components/Comparer.tsx'), /<ShareControl[\s\S]*?signedIn=\{signedIn\}/);
+    assert.doesNotMatch(codeOf('components/ShareControl.tsx'), /api\/auth\/session/);
   });
 });

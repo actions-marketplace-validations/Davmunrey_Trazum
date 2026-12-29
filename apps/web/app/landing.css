@@ -1,0 +1,1679 @@
+/*
+ * The landing's story: one laptop on a desk, pinned while the chapters scroll
+ * past, one object per capability around it. DESIGN.md, "Landing: the desk",
+ * is the rule; `components/landing/Story.tsx` says how the pieces fit and
+ * `lib/story-timeline.ts` when each thing happens.
+ *
+ * Read this file in four parts.
+ *
+ * 1. The still page, first and unconditional. It is what a reader gets
+ *    without JavaScript: every output on the laptop's screen one after
+ *    another, what never leaves, the receipt with each rate's page, then
+ *    every chapter's words, in reading order. Nothing in it is hidden and
+ *    nothing moves.
+ *
+ * 2. The desk, under `:root[data-desk]` (set before paint by the layout's
+ *    bootstrap whenever a script runs, reduced motion included). The laptop
+ *    stands on a desk drawn in perspective, the objects lie in front of it,
+ *    and the screen shows one thing at a time: what the current chapter
+ *    shows (`data-on`, `data-chapter`), or what a press chose (`data-pressed`,
+ *    whose rules are `!important` and so outrank the scroll's keyframes).
+ *
+ * 3. The stage, in a window at least 560px tall: pinned for the whole story,
+ *    the chapters scrolling past beside it (under it, below 1100px), each
+ *    slot as tall as the timeline says. A shorter window gets the desk at
+ *    rest and the chapters after it.
+ *
+ * 4. The motion, only under `:root[data-motion='scroll']` (never under
+ *    reduced motion) and only for a reader with
+ *    `prefers-reduced-motion: no-preference`. It does not move anything
+ *    itself: it puts each moving element on the section's scroll timeline,
+ *    and the element runs the keyframes of `transform`, `opacity` and
+ *    `clip-path` that `lib/story-motion.ts` writes. No width, height, top or
+ *    left changes with scroll, and nothing in this file changes with scroll.
+ *
+ * Depth: one light, from the top left, for the whole page. Every shadow falls
+ * down and to the right, hard, with no blur: the laptop's, the receipt's on
+ * the desk, each object's, the desk's own front edge. Thickness is a side face
+ * in the darker paper tone (`--layer-hover`), never a gradient.
+ *
+ * Colours: the page's tokens for paper, type, the desk and the objects, so
+ * the explicit Dark theme follows; the laptop and the paper receipt drawn in
+ * the light tokens on either theme, and the screen in the dark terminal
+ * tokens, as the Playground and the README's terminal pictures are. Every
+ * value is one `globals.css` and `scripts/brand.mjs` already name.
+ */
+
+/*
+ * The headline's fallback, sized to Space Grotesk so the swap moves nothing.
+ *
+ * The face arrives after the first paint (`font-display: swap`), and the
+ * first measurement of this page put its whole cumulative layout shift,
+ * 0.036, on that swap: the headline drawn in Arial Bold, then redrawn a
+ * little narrower. The adjustment is Next's own arithmetic on the capsize
+ * metrics it ships: Space Grotesk Bold's average width (490 of 1000) over
+ * Arial Bold's (983 of 2048), and its ascent and descent at that size.
+ */
+@font-face {
+  font-family: 'Trazum Grotesk Fallback';
+  src: local('Arial Bold'), local('Arial-BoldMT'), local('Liberation Sans Bold'), local('Arial'), local('Liberation Sans');
+  font-weight: 700;
+  size-adjust: 102.09%;
+  ascent-override: 96.39%;
+  descent-override: 28.6%;
+  line-gap-override: 0%;
+}
+/* The headline, and the story's display type, which is in the first screen too: the arrival's words. */
+#landing-title,
+.chapter-title,
+.plate-title {
+  font-family: 'Space Grotesk Variable', 'Trazum Grotesk Fallback', sans-serif;
+}
+#landing-title {
+  /* Depth, restrained: the headline's own thickness, a hard offset in the side-face tone, down and to the right. */
+  text-shadow: 0.035em 0.035em 0 var(--layer-hover);
+}
+
+/* A band that overlaps the one above by a hard edge: a ledge in the side-face tone over its top rule. */
+.landing-ledge {
+  position: relative;
+}
+.landing-ledge::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -12px;
+  height: 10px;
+  border-top: 2px solid var(--foreground);
+  background: var(--layer-hover);
+}
+
+.story {
+  /* The terminal's tokens: the dark theme's, on either theme. */
+  --term-bg: #1c211b;
+  --term-text: #f0f1e5;
+  --term-dim: #c0c6af;
+  --term-rule: #67715c;
+  --term-good: #6fc99a;
+  --term-warn: #d6ad63;
+  --term-bad: #f39f87;
+  --term-acid: #dce94d;
+  --term-ink: #20231e;
+  /* The device's and the paper receipt's: the light theme's paper and ink, on either theme. */
+  --dev-ink: #20231e;
+  --dev-shell: #fbf9f1;
+  --dev-deck: #eeeee0;
+  --dev-side: #e6e8d5;
+  --dev-rule: #999f8a;
+  /* The laptop's aluminium, and its edge: a cool grey of the paper's green, on either theme. */
+  --dev-alu: #dcded6;
+  --dev-alu-edge: #b4b8ac;
+  --dev-shadow: var(--ink);
+  --dev-off: #080c07;
+  --pad: 16px;
+  position: relative;
+  border-top: 2px solid var(--foreground);
+  container: story / inline-size;
+}
+:root[data-theme='dark'] .story {
+  --dev-shadow: #080c07;
+}
+@media (min-width: 640px) {
+  .story { --pad: 32px; }
+}
+@media (min-width: 1024px) {
+  .story { --pad: 48px; }
+}
+
+/* ---------------------------------------------------------------- still -- */
+
+.desk {
+  /*
+   * The laptop's size, and from it the screen's, the bezel's and the lid's:
+   * thin bezels, nearly even, round a screen 1.54 times as wide as it is tall,
+   * as a thin laptop's is. The lid stands as tall as it did with a 16:10
+   * screen and a tall chin, so its top is where the first screen holds it.
+   */
+  --L: min(760px, calc(100cqw - 2 * var(--pad)));
+  --sw: calc(var(--L) * 0.95);
+  --sh: calc(var(--sw) / 1.54);
+  --bt: calc(var(--L) * 0.026);
+  --chin: calc(var(--L) * 0.034);
+  --Hl: calc(var(--sh) + var(--bt) + var(--chin));
+  position: relative;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 48px var(--pad) 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.desk-objects {
+  display: none;
+}
+
+.plate-not {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--terracotta);
+}
+
+/* The laptop, still: the bezel round a screen as tall as everything on it. */
+.desk-laptop {
+  width: var(--L);
+  max-width: 100%;
+}
+.lt-front {
+  position: relative;
+  background: var(--dev-ink);
+  border: calc(var(--L) * 0.006) solid var(--dev-alu-edge);
+  /* Rounder at the top than at the hinge, as a laptop's lid is. */
+  border-radius: calc(var(--L) * 0.022) calc(var(--L) * 0.022) calc(var(--L) * 0.008) calc(var(--L) * 0.008);
+  padding: var(--bt) calc((var(--L) - var(--sw)) / 2) var(--chin);
+  /* The lid's own thickness in the rim's grey, a step at a time, then its hard shadow, down and to the right. */
+  box-shadow: 1px 1px 0 var(--dev-rule), 2px 2px 0 var(--dev-rule), 3px 3px 0 var(--dev-rule), calc(var(--L) * 0.014) calc(var(--L) * 0.014) 0 var(--dev-shadow);
+}
+/* The camera, in the middle of the top bezel. */
+.lt-front::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: calc(var(--bt) / 2 - var(--L) * 0.006);
+  width: calc(var(--L) * 0.008);
+  height: calc(var(--L) * 0.008);
+  border-radius: 50%;
+  background: #3d443a;
+  transform: translate(-50%, -50%);
+}
+.lt-screen {
+  position: relative;
+  overflow: hidden;
+  background: var(--term-bg);
+  color: var(--term-text);
+  container-type: inline-size;
+}
+.screen-out {
+  padding: 3.2cqw 3.6cqw;
+}
+.cap-out {
+  position: relative;
+}
+.cap-out + .cap-out {
+  margin-top: 1.5em;
+  padding-top: 1.5em;
+  border-top: 1px solid var(--term-rule);
+}
+/* The example's tag: the screen says the file is an example, not anybody's usage. */
+.screen-tag {
+  display: inline-block;
+  margin-bottom: 0.6em;
+  padding: 1px 6px;
+  background: var(--term-acid);
+  color: var(--term-ink);
+  font-family: var(--font-mono);
+  font-size: clamp(9px, 1.7cqw, 12px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.lt-back,
+.lt-deck,
+.lt-screen-off {
+  display: none;
+}
+.lt-never {
+  padding: 3.2cqw 3.6cqw 4cqw;
+  border-top: 1px solid var(--term-rule);
+}
+.lt-never-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--term-acid);
+}
+.lt-never ul {
+  margin-top: 10px;
+  border-top: 1px solid var(--term-rule);
+}
+.lt-never li {
+  padding: 0.25em 0;
+  border-bottom: 1px solid var(--term-rule);
+  font-family: var(--font-display);
+  font-size: clamp(18px, 4.4cqw, 34px);
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+/* The terminal: the CLI's lines in the mono stack, sized so its widest line fits the screen. */
+.term {
+  margin: 0;
+  min-width: 0;
+  color: var(--term-text);
+  font-family: var(--font-mono);
+  font-size: clamp(8px, calc(92.8cqw / (var(--cols) * 0.61)), 14px);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-variant-ligatures: none;
+}
+.tl {
+  display: block;
+  min-height: 1.5em;
+}
+/* A heading ruled out to the width runs to the screen's edge and is cut there, as a terminal narrower than the rule cuts it. */
+.tl-rule {
+  white-space: pre;
+  overflow: hidden;
+}
+.t-prompt { color: var(--term-acid); font-weight: 700; }
+.tl-command .t-typed { color: var(--term-acid); }
+.t-cursor { display: none; }
+.t-b { font-weight: 700; }
+.t-d { color: var(--term-dim); }
+.t-g { color: var(--term-good); }
+.t-y { color: var(--term-warn); }
+.t-r { color: var(--term-bad); }
+.t-a { color: var(--term-acid); }
+/* The mark: the one figure a report answers with, ink on the acid ground. */
+.t-m { background: var(--term-acid); color: var(--term-ink); }
+.t-bar { display: inline-block; }
+/*
+ * Two transcripts of the same commands: as a pipe gets them, 80 columns, and
+ * as a 60-column window does, the narrowest the CLI draws for. A screen
+ * narrower than 80 columns at 10px shows the narrow one, with less margin, so
+ * a table is never wrapped mid-row; the other is not displayed, so it is
+ * neither drawn nor read out.
+ */
+.term-narrow {
+  display: none;
+}
+@container (max-width: 525px) {
+  .term:not(.term-narrow) {
+    display: none;
+  }
+  .term-narrow {
+    display: block;
+    font-size: clamp(8px, calc(95.2cqw / (var(--cols) * 0.61)), 14px);
+  }
+}
+
+/* The paper receipt, still: a slip under the laptop, each line with a note of the page its rate was read from. */
+.receipt-slot {
+  width: min(320px, 100%);
+}
+.receipt {
+  position: relative;
+}
+.receipt-paper {
+  position: relative;
+  isolation: isolate;
+  padding: 18px 18px 26px;
+  color: var(--dev-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+/* The paper itself, behind the words, so that a note can reach past its edge. */
+.receipt-paper::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--dev-shell);
+  border: 2px solid var(--dev-ink);
+}
+.receipt-cast,
+.receipt-curl {
+  display: none;
+}
+.receipt-mark {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  text-align: center;
+}
+.receipt-meta {
+  text-align: center;
+  font-size: 11px;
+}
+.receipt-lines {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 2px dashed var(--dev-rule);
+}
+.receipt-lines li {
+  position: relative;
+}
+.receipt-lines li + li {
+  margin-top: 6px;
+}
+.receipt-row,
+.receipt-total {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.receipt-src {
+  display: block;
+  font-size: 11px;
+  white-space: nowrap;
+}
+/* The note: a leader rule, then the page the rate was read from and the date. */
+.receipt-note {
+  display: grid;
+  margin-top: 2px;
+  padding-left: 16px;
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.receipt-note::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  width: 10px;
+  margin-top: 0.62em;
+  border-top: 2px solid var(--dev-ink);
+}
+.receipt-note-page {
+  font-weight: 700;
+}
+.receipt-note-page span {
+  display: inline-block;
+}
+/* The tear line, then the total in ink on the acid fill. */
+.receipt-total {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 2px dashed var(--dev-rule);
+  align-items: center;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.receipt-figure {
+  padding: 1px 6px;
+  border: 2px solid var(--dev-ink);
+  background: var(--term-acid);
+  color: var(--term-ink);
+  font-size: 16px;
+}
+.receipt-caveat {
+  margin-top: 10px;
+  font-size: 11px;
+  text-align: center;
+}
+
+/* The chapters, still: one after another, each its own bordered block. */
+.chapters {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0 var(--pad) 48px;
+  display: grid;
+  gap: 16px;
+}
+.chapter-card {
+  border: 2px solid var(--foreground);
+  background: var(--background);
+  padding: 20px 22px;
+}
+/* No word left alone on a paragraph's last line. */
+.chapter-card :is(p, li) {
+  text-wrap: pretty;
+}
+.chapter-title {
+  margin-top: 8px;
+  font-size: clamp(24px, 2.4vw, 34px);
+  line-height: 1.06;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+.plate-title {
+  margin-top: 8px;
+  font-family: var(--font-display);
+  font-size: clamp(21px, 1.9vw, 27px);
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+}
+.chapter-title + .plate-title {
+  margin-top: 14px;
+}
+.plate-title-next {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 2px solid var(--foreground);
+}
+.plate-body {
+  margin-top: 10px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+}
+/* The object's command, at its prompt, in the acid chip the page gives a command: what the screen beside it typed. */
+.plate-run {
+  margin-top: 12px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.plate-run code {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 2px solid var(--foreground);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.plate-prompt {
+  margin-right: 4px;
+  color: var(--muted-foreground);
+}
+.plate-lead {
+  color: var(--foreground);
+  font-weight: 700;
+}
+.plate-not {
+  display: block;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 2px solid var(--foreground);
+}
+.plate-list {
+  margin-top: 8px;
+  padding-left: 18px;
+  list-style: square;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.plate-list li + li {
+  margin-top: 4px;
+}
+.plate-note {
+  margin-top: 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+.plate-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.plate-leaves {
+  margin-top: 14px;
+  font-size: 15px;
+  line-height: 1.5;
+  font-weight: 600;
+}
+.plate-leaves .plate-not {
+  display: inline;
+  margin: 0 6px 0 0;
+  padding: 0;
+  border: 0;
+}
+.chapter-close {
+  font-size: clamp(30px, 3.4vw, 48px);
+  letter-spacing: -0.05em;
+}
+.chapter-cta {
+  margin-top: 18px;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.chapter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.plate-link {
+  margin-top: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 2px solid var(--foreground);
+  padding-bottom: 2px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.plate-link:hover,
+.plate-source:hover {
+  color: var(--terracotta);
+}
+.plate-link:focus-visible,
+.plate-source:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+/* ----------------------------------------------------------------- desk -- */
+
+:root[data-desk] .desk {
+  /* The tilt of the desk, the receipt and the objects lying on it: one plane, seen from above and in front. */
+  --tilt: 12deg;
+  --tilt-obj: 8deg;
+  --gap: 20px;
+  --receipt-w: min(300px, calc(var(--L) - 16px));
+  /* How tall the scene is, lid and deck, for the laptop's width. */
+  --scene-k: 0.92;
+  /* The receipt's poses (see `st-receipt`): a phone has no room for it on the desk, so it rests out of sight and comes forward over the laptop. */
+  --receipt-rest: 0;
+  --receipt-from-x: 0px;
+  --receipt-from-y: 24px;
+  --receipt-fwd-x: 0px;
+  --receipt-fwd-y: 0px;
+  --receipt-fwd-scale: 1;
+  --L: calc(min(100cqw, 760px) - 2 * var(--pad));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    'scene'
+    'objects';
+  gap: 14px;
+  padding-top: 20px;
+  padding-bottom: 20px;
+}
+
+:root[data-desk] .desk-scene {
+  grid-area: scene;
+  position: relative;
+  z-index: 2;
+  align-self: end;
+  justify-self: center;
+  width: var(--L);
+  /* The lid, and the deck in perspective in front of it; the objects in front may cover its lip and shadow. */
+  height: calc(var(--L) * var(--scene-k));
+}
+
+/* The laptop on the desk: open, upright, the deck in perspective under it. */
+:root[data-desk] .desk-laptop {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  width: var(--L);
+  height: var(--Hl);
+  max-width: none;
+  transform-origin: 50% 100%;
+}
+:root[data-desk] .story-3d {
+  position: absolute;
+  inset: 0;
+  /* Far enough that the lid, shut, is drawn no wider than the scene leaves room for, near enough to read as a solid. */
+  perspective: calc(var(--L) * 4.2);
+  perspective-origin: 50% calc(var(--L) * -0.12);
+}
+/* Under 1100px, farther: the deck's front edge and the lid shut, nearer than the hinge, stay inside the gutters. */
+@media (max-width: 1099px) {
+  :root[data-desk] .story-3d {
+    perspective: calc(var(--L) * 8);
+  }
+}
+:root[data-desk] .lt-device {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--L);
+  height: var(--Hl);
+  transform-style: preserve-3d;
+}
+:root[data-desk] .lt-lid {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 100%;
+  transform-style: preserve-3d;
+  transform: rotateX(0deg);
+}
+:root[data-desk] .lt-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+}
+:root[data-desk] .lt-front {
+  padding: 0;
+}
+:root[data-desk] .lt-screen {
+  position: absolute;
+  left: calc((var(--L) - var(--sw)) / 2 - var(--L) * 0.006);
+  top: calc(var(--bt) - var(--L) * 0.006);
+  width: var(--sw);
+  height: var(--sh);
+  /* Its height too, so the output inside knows how many rows it has (`--rows`, in `cqh`). */
+  container-type: size;
+}
+:root[data-desk] .screen-out {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  background: var(--term-bg);
+}
+:root[data-desk] .cap-out,
+:root[data-desk] .lt-never {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+:root[data-desk] .cap-out {
+  padding: 3.2cqw 3.6cqw;
+  /* The rows the screen has, for the output that scrolls up once it is taller than them. */
+  --rows: calc(100cqh - 6.4cqw);
+  /*
+   * Shown whole (a press, reduced motion, a short window), an output stands
+   * as a terminal leaves it: its last line at the foot of the screen, the rest
+   * a scroll up inside it.
+   */
+  display: flex;
+  flex-direction: column-reverse;
+  overflow-y: auto;
+}
+/* The narrow transcript has less margin, so its 60 columns are as large as the screen allows. */
+@container (max-width: 525px) {
+  :root[data-desk] .cap-out {
+    padding: 2.4cqw;
+    --rows: calc(100cqh - 4.8cqw);
+  }
+}
+:root[data-desk] .cap-out:focus-visible {
+  outline: 3px solid var(--term-acid);
+  outline-offset: -3px;
+}
+:root[data-desk] .cap-out[data-on],
+:root[data-desk] .lt-never[data-on] {
+  opacity: 1;
+}
+:root[data-desk] .cap-out + .cap-out {
+  margin: 0;
+  border: 0;
+}
+:root[data-desk] .screen-tag {
+  position: absolute;
+  z-index: 1;
+  top: 3.2cqw;
+  right: 3.6cqw;
+  margin: 0;
+}
+:root[data-desk] .lt-never {
+  /* Over the output's ground, which stays drawn while the lid is shut. */
+  z-index: 2;
+  background: var(--term-bg);
+  border: 0;
+  padding: calc(var(--L) * 0.045) calc(var(--L) * 0.06);
+}
+:root[data-desk] .lt-never-label {
+  font-size: max(11px, calc(var(--L) * 0.019));
+}
+:root[data-desk] .lt-never li {
+  padding: calc(var(--L) * 0.009) 0;
+  font-size: calc(var(--L) * 0.044);
+}
+:root[data-desk] .lt-screen-off {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: var(--dev-off);
+  opacity: 0;
+}
+:root[data-desk] .lt-back {
+  display: grid;
+  transform: rotateX(180deg);
+  place-items: center;
+  background: var(--dev-alu);
+  border: calc(var(--L) * 0.004) solid var(--dev-ink);
+  /* Turned over, its top is the hinge: the same outline as the front's. */
+  border-radius: calc(var(--L) * 0.008) calc(var(--L) * 0.008) calc(var(--L) * 0.022) calc(var(--L) * 0.022);
+}
+:root[data-desk] .lt-back span {
+  font-family: var(--font-display);
+  font-size: calc(var(--L) * 0.085);
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  color: var(--dev-ink);
+}
+:root[data-desk] .lt-deck {
+  display: block;
+  position: absolute;
+  left: 0;
+  top: 100%;
+  width: var(--L);
+  height: calc(var(--L) * 0.68);
+  transform-origin: 50% 0;
+  transform: rotateX(76deg);
+  border: calc(var(--L) * 0.004) solid var(--dev-ink);
+  /* Rounded at the front, where the lip is. */
+  border-radius: 0 0 calc(var(--L) * 0.03) calc(var(--L) * 0.03);
+  overflow: hidden;
+  background: var(--dev-alu);
+  box-shadow: calc(var(--L) * 0.016) calc(var(--L) * 0.016) 0 var(--dev-shadow);
+}
+.lt-deck-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+:root[data-desk] .lt-deck-shade {
+  position: absolute;
+  inset: 0;
+  background: var(--dev-ink);
+  transform-origin: 50% 0;
+  transform: scaleY(0);
+  opacity: 0;
+}
+
+/* The lid, shut: what never leaves is on the screen, and the lid has closed over it about its hinge. */
+:root[data-desk] .story[data-closed] .lt-lid {
+  transform: rotateX(-103deg);
+}
+:root[data-desk] .story[data-closed] .lt-screen-off {
+  opacity: 0.92;
+}
+:root[data-desk] .story[data-closed] .lt-deck-shade {
+  transform: scaleY(1);
+  opacity: 0.18;
+}
+
+/*
+ * The receipt. On a wide desk it lies to the right of the laptop, in the
+ * desk's perspective: its far end curls up where it left the printer, and it
+ * casts its own hard shadow on the desk, down and to the right. On a phone it
+ * stays in the laptop until it comes forward, over the screen.
+ */
+:root[data-desk] .receipt-slot {
+  position: absolute;
+  /* In front of the objects too, when it comes forward on a phone. */
+  z-index: 4;
+  left: calc((var(--L) - var(--receipt-w)) / 2);
+  top: calc(var(--Hl) * 0.03);
+  width: var(--receipt-w);
+  opacity: var(--receipt-rest);
+}
+:root[data-desk] .receipt {
+  transform-origin: 50% 100%;
+  transform: perspective(900px) rotateX(var(--tilt)) rotate(2deg);
+}
+:root[data-desk] .receipt-paper {
+  padding: 14px 14px 24px;
+  font-size: 11px;
+}
+/*
+ * The bottom is torn: the paper stops 8px short of its foot, and the tear is
+ * one row of teeth, a single triangle repeated across it as a mask. The cast
+ * shadow is the same shape, down and to the right.
+ */
+:root[data-desk] .receipt-paper::before,
+:root[data-desk] .receipt-cast {
+  border: 0;
+  bottom: 8px;
+}
+:root[data-desk] .receipt-paper::after,
+:root[data-desk] .receipt-cast::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -8px;
+  height: 8px;
+  background: inherit;
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M0 0h12L6 8z'/%3E%3C/svg%3E");
+  mask-size: 12px 8px;
+  mask-repeat: repeat-x;
+}
+:root[data-desk] .receipt-paper::after {
+  z-index: -1;
+  bottom: 0;
+  background: var(--dev-shell);
+}
+:root[data-desk] .receipt-cast {
+  display: block;
+  position: absolute;
+  inset: 0 0 8px;
+  transform: translate(10px, 12px);
+  background: var(--rule);
+}
+:root[data-desk] .receipt-curl {
+  display: block;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -12px;
+  height: 14px;
+  border-bottom: 1px solid var(--dev-rule);
+  background: var(--dev-side);
+  transform-origin: 50% 100%;
+  transform: perspective(240px) rotateX(-58deg);
+}
+:root[data-desk] .receipt-mark {
+  font-size: 1.6em;
+}
+/*
+ * A phone has the receipt only forward, over the screen, with each note under
+ * its line: the note says when the rate was read, so the line's own count and
+ * date give way to it, and the caveat to the room.
+ */
+@media (max-width: 1099px) {
+  /* Out of sight, it is not there at all: nothing under it, an object included, is ever reached through it. */
+  :root[data-desk] .story:not([data-chapter='sources']) .receipt-slot {
+    visibility: hidden;
+  }
+  :root[data-desk] .receipt-paper {
+    padding: 8px 12px 18px;
+  }
+  :root[data-desk] .receipt-caveat,
+  :root[data-desk] .receipt-src {
+    display: none;
+  }
+  /* Forward, it is nearer than the objects too, and as tall as the desk: the wordmark gives way to the lines. */
+  :root[data-desk] .story[data-chapter='sources'] .desk-scene {
+    z-index: 4;
+  }
+  :root[data-desk] .receipt-mark {
+    display: none;
+  }
+  :root[data-desk] .receipt-lines li + li {
+    margin-top: 3px;
+  }
+  :root[data-desk] .receipt-note {
+    margin-top: 0;
+    line-height: 1.25;
+  }
+}
+/* The notes, until the receipt comes forward: shown one whole note at a time by the story, or all at once in their chapter. */
+:root[data-desk] .receipt-note {
+  opacity: 0;
+}
+/* Forward, in its chapter: upright, nearer, every note drawn. */
+:root[data-desk] .story[data-chapter='sources'] .receipt-slot {
+  transform: translate(var(--receipt-fwd-x), var(--receipt-fwd-y));
+  opacity: 1;
+}
+:root[data-desk] .story[data-chapter='sources'] .receipt {
+  transform: perspective(900px) rotateX(0deg) scale(var(--receipt-fwd-scale));
+}
+:root[data-desk] .story[data-chapter='sources'] .receipt-note {
+  opacity: 1;
+}
+:root[data-desk] .story[data-chapter='arrival'] .receipt-slot {
+  opacity: 0;
+}
+
+/*
+ * The objects, lying on the desk in front of the laptop, in its perspective:
+ * each with a side face toward the bottom right and a hard shadow on the
+ * desk. The pressed one is the acid face (`.obj-skin`, a second drawing of
+ * the same object), lifted off the desk, so its shadow shows longer, its edge
+ * in ink.
+ */
+:root[data-desk] .desk-objects {
+  display: block;
+  grid-area: objects;
+  position: relative;
+  z-index: 3;
+  padding: 4px 0 18px;
+}
+:root[data-desk] .desk-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 10px;
+  transform-origin: 50% 100%;
+  transform: perspective(2400px) rotateX(var(--tilt-obj));
+  transform-style: preserve-3d;
+}
+:root[data-desk] .obj {
+  width: 100%;
+  min-height: 48px;
+  justify-content: center;
+  padding: 6px 4px;
+}
+:root[data-desk] .obj-skin {
+  justify-content: center;
+}
+/* The command is read with the object's name, and shown on its card; on a phone the name is read too, not shown. */
+:root[data-desk] .obj-hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (max-width: 1099px) {
+  :root[data-desk] .obj-words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+:root[data-desk] .obj-slot {
+  position: relative;
+  transform-style: preserve-3d;
+}
+.obj-cast {
+  position: absolute;
+  inset: 0;
+  /* A shadow: a press on the object is the object's, wherever the 3D hit test finds the shadow first. */
+  pointer-events: none;
+  transform: translate(9px, 10px);
+  background: var(--rule);
+}
+.obj {
+  --side: var(--layer-hover);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 172px;
+  min-height: 56px;
+  padding: 8px 10px;
+  border: 2px solid var(--foreground);
+  background: var(--paper-raised);
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 1px 1px 0 var(--side), 2px 2px 0 var(--side), 3px 3px 0 var(--side), 4px 4px 0 var(--side), 5px 5px 0 var(--side);
+}
+.obj-skin {
+  position: absolute;
+  inset: -2px;
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  padding: inherit;
+  border: 2px solid var(--term-ink);
+  background: var(--primary);
+  color: var(--term-ink);
+  opacity: 0;
+  pointer-events: none;
+}
+.obj-skin .obj-icon .ic-paper { fill: var(--dev-shell); }
+.obj[aria-pressed='true'] {
+  transform: translate3d(-3px, -4px, 16px);
+}
+.obj[aria-pressed='true'] .obj-skin {
+  opacity: 1;
+}
+.obj:focus-visible {
+  outline: 3px solid var(--foreground);
+  outline-offset: 4px;
+}
+.obj-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: miter;
+}
+.obj-icon .ic-paper { fill: var(--paper-raised); }
+.obj-icon .ic-acid { fill: var(--acid); }
+.obj-icon .ic-ink { fill: currentColor; }
+.obj-words {
+  display: grid;
+  min-width: 0;
+}
+.obj-name {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+.obj-hint {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+/* The wide desk: the laptop and the receipt side by side, the objects in a row under both, and room on the right for the chapters. */
+@media (min-width: 1100px) {
+  :root[data-desk] .story {
+    --col-w: clamp(320px, 23cqw, 400px);
+  }
+  :root[data-desk] .desk {
+    --tilt: 64deg;
+    --tilt-obj: 36deg;
+    --gap: clamp(20px, 2.2cqw, 32px);
+    /* Wide enough for the receipt's lines at 11px. */
+    --receipt-w: 264px;
+    /* The scene stands in from the left by this much of the laptop, so the lid, shut and nearer, stays inside the window. */
+    --inset: 0.06;
+    /*
+     * As wide as the row leaves beside the receipt and the chapters, and as
+     * tall as the window leaves above the objects: the scene, lid and deck in
+     * perspective, is `--scene-k` of the laptop's width tall.
+     */
+    --scene-k: 0.98;
+    --L: clamp(
+      320px,
+      min(
+        calc((min(100cqw, 1440px) - 2 * var(--pad) - var(--col-w) - var(--receipt-w) - 2.4 * var(--gap)) / (1 + var(--inset))),
+        calc((100svh - 128px) / var(--scene-k))
+      ),
+      760px
+    );
+    --receipt-rest: 1;
+    --receipt-from-x: calc(-100% - var(--gap));
+    --receipt-from-y: 0px;
+    /* Forward: off the desk, upright, over the left of the laptop's screen, so its notes lie over the rest of it. */
+    --receipt-fwd-x: calc(-0.8 * var(--L) - 0.7 * var(--gap));
+    --receipt-fwd-y: calc(var(--Hl) * -0.4 - var(--L) * 0.07);
+    --receipt-fwd-scale: 1.02;
+    grid-template-columns: minmax(0, 1fr) var(--col-w);
+    /*
+     * The scene as tall as the laptop's width says and the objects' row as
+     * tall as its objects, both written down, so neither waits for anything to
+     * arrive; what the window has left over is desk, in front of the objects.
+     */
+    grid-template-rows: calc(var(--L) * var(--scene-k)) 74px minmax(0, 1fr);
+    grid-template-areas:
+      'scene .'
+      'objects .'
+      '. .';
+    gap: 10px var(--gap);
+    padding-top: 16px;
+    padding-bottom: 22px;
+  }
+  :root[data-desk] .desk-scene {
+    justify-self: start;
+    height: calc(var(--L) * var(--scene-k));
+    margin-left: calc(var(--L) * var(--inset));
+  }
+  /* On the desk, to the right of the laptop, its top past the desk's back edge: it lies on the desk, it does not float. */
+  :root[data-desk] .receipt-slot {
+    left: calc(var(--L) + var(--gap) * 0.7);
+    top: calc(var(--Hl) * 0.42 + var(--L) * 0.07);
+  }
+  :root[data-desk] .receipt-lines li + li {
+    margin-top: 8px;
+  }
+  /* In a short window the caveat, which the bill on the screen also prints, gives way, so the receipt clears the objects. */
+  @media (max-height: 799px) {
+    :root[data-desk] .receipt-caveat {
+      display: none;
+    }
+  }
+  /*
+   * Forward, each note stands to the right of its line, over the screen, on
+   * paper of its own with an ink edge, so no line of the desk or the screen
+   * runs through it: the page on one line and the date under it, each whole.
+   */
+  :root[data-desk] .receipt-note {
+    position: absolute;
+    z-index: 1;
+    left: calc(100% + 18px);
+    top: -2px;
+    width: max-content;
+    max-width: calc(0.8 * var(--L) + 1.2 * var(--gap) - 18px);
+    margin: 0;
+    padding: 2px 8px;
+    border: 2px solid var(--dev-ink);
+    background: var(--dev-shell);
+    box-shadow: 3px 3px 0 var(--dev-shadow);
+    font-size: 12px;
+    line-height: 1.25;
+    overflow-wrap: normal;
+  }
+  :root[data-desk] .receipt-note::before {
+    left: -20px;
+    width: 18px;
+  }
+  :root[data-desk] .desk-objects {
+    margin-top: calc(var(--L) * 0.05);
+    padding: 2px 0 8px;
+  }
+  :root[data-desk] .desk-row {
+    display: grid;
+    width: auto;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 12px;
+    transform: perspective(1600px) rotateX(var(--tilt-obj));
+  }
+  /*
+   * Each object its drawing and, under it, its name, on one line where the
+   * row has room for it, and broken only between words where it has not.
+   */
+  :root[data-desk] .obj {
+    height: 64px;
+    min-height: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 3px;
+    padding: 5px 9px;
+  }
+  :root[data-desk] .obj-skin {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+  }
+  :root[data-desk] .obj-icon {
+    width: 22px;
+    height: 22px;
+  }
+  :root[data-desk] .obj-name {
+    font-size: 13px;
+    line-height: 1.1;
+    overflow-wrap: normal;
+    text-wrap: balance;
+  }
+}
+
+/*
+ * What a press puts over the story, `!important` so that it outranks the
+ * scroll's keyframes without stopping them: the pressed command's output,
+ * whole and scrollable, the lid open or shut as pressed, and only the pressed
+ * object lifted. When the next chapter comes the press is let go and the
+ * keyframes, which kept their place, show again. Only `!important` outranks
+ * an animation; nothing else in this file uses it.
+ */
+/* stylelint-disable declaration-no-important */
+:root[data-desk] .story[data-pressed] .cap-out,
+:root[data-desk] .story[data-pressed] .lt-never {
+  opacity: 0 !important;
+}
+:root[data-desk] .story[data-pressed] .cap-out[data-on],
+:root[data-desk] .story[data-pressed] .lt-never[data-on],
+:root[data-desk] .story[data-pressed] .lt-never li {
+  opacity: 1 !important;
+}
+:root[data-desk] .story[data-pressed] .cap-out .term,
+:root[data-desk] .story[data-pressed] .t-typed,
+:root[data-desk] .story[data-pressed] .t-bar {
+  clip-path: none !important;
+  transform: none !important;
+}
+:root[data-desk] .story[data-pressed] .t-cursor {
+  display: none !important;
+}
+:root[data-desk] .story[data-pressed] .lt-lid {
+  transform: rotateX(0deg) !important;
+}
+:root[data-desk] .story[data-pressed] .lt-screen-off {
+  opacity: 0 !important;
+}
+:root[data-desk] .story[data-pressed] .lt-deck-shade {
+  transform: scaleY(0) !important;
+  opacity: 0 !important;
+}
+:root[data-desk] .story[data-pressed][data-closed] .lt-lid {
+  transform: rotateX(-103deg) !important;
+}
+:root[data-desk] .story[data-pressed][data-closed] .lt-screen-off {
+  opacity: 0.92 !important;
+}
+:root[data-desk] .story[data-pressed][data-closed] .lt-deck-shade {
+  transform: scaleY(1) !important;
+  opacity: 0.18 !important;
+}
+:root[data-desk] .story[data-pressed] .obj {
+  transform: none !important;
+}
+:root[data-desk] .story[data-pressed] .obj[aria-pressed='true'] {
+  transform: translate3d(-3px, -4px, 16px) !important;
+}
+:root[data-desk] .story[data-pressed] .obj-skin {
+  opacity: 0 !important;
+}
+:root[data-desk] .story[data-pressed] .obj[aria-pressed='true'] .obj-skin {
+  opacity: 1 !important;
+}
+/* A press, or focus inside the story, completes the arrival: a control is never reached half-arrived. */
+:root[data-desk] .story[data-pressed] [data-arrive],
+:root[data-desk] .story:focus-within [data-arrive] {
+  transform: none !important;
+  opacity: 1 !important;
+}
+/* ...and brings back what has left the stage at the end: a control is never reached on its way out, nor after. */
+:root[data-desk] .story[data-pressed] [data-away],
+:root[data-desk] .story:focus-within [data-away] {
+  transform: none !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+/* Except the closing card while a press has put another card in its place. */
+:root[data-desk] .story[data-swapped] .chapter-card[data-away] {
+  visibility: hidden !important;
+}
+/* stylelint-enable declaration-no-important */
+
+/*
+ * What a press sets off, on a clock, for a reader who has not asked for less
+ * motion: the output appears a line at a time, what never leaves likewise, the
+ * lid swings, and the pressed object lifts. Each starts from the visitor's
+ * press (`data-pressed`), never on its own.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-desk] .story[data-pressed] .cap-out[data-on] .tl,
+  :root[data-desk] .story[data-pressed][data-closed] .lt-never li {
+    animation-name: desk-line;
+    animation-duration: 1ms;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-delay: calc(var(--i) * var(--step, 70ms));
+  }
+  @keyframes desk-line {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  :root[data-desk] .story[data-pressed] .lt-lid,
+  :root[data-desk] .story[data-pressed] .lt-screen-off,
+  :root[data-desk] .story[data-pressed] .lt-deck-shade {
+    transition-property: transform, opacity;
+    transition-duration: 650ms;
+    transition-timing-function: cubic-bezier(0.55, 0, 0.3, 1);
+  }
+  /* Closing waits for what never leaves to be on the screen; opening does not wait. */
+  :root[data-desk] .story[data-pressed][data-closed] .lt-lid,
+  :root[data-desk] .story[data-pressed][data-closed] .lt-screen-off,
+  :root[data-desk] .story[data-pressed][data-closed] .lt-deck-shade {
+    transition-delay: 450ms;
+  }
+  :root[data-desk] .story[data-pressed] .obj,
+  :root[data-desk] .story[data-pressed] .obj-skin {
+    transition-property: transform, opacity;
+    transition-duration: 180ms;
+    transition-timing-function: ease-out;
+  }
+}
+
+/* ---------------------------------------------------------------- stage -- */
+
+/*
+ * The stage, pinned for the whole story in a window tall enough to hold it:
+ * the desk and the chapters in one grid cell, the desk sticky at the top of
+ * the window, each chapter's slot as tall as the timeline says.
+ */
+@media (min-height: 560px) {
+  :root[data-desk] .story {
+    display: grid;
+    grid-template-areas: 'all';
+    /*
+     * As tall as its chapters, from the first paint: while the page is still
+     * arriving the chapters are not all there yet, and a shorter section
+     * would put the scroll timeline past its end, drawing the desk at rest
+     * for a moment before the story starts it.
+     */
+    min-height: var(--story-h);
+    border-top: 0;
+  }
+  :root[data-desk] .story-stage {
+    grid-area: all;
+    align-self: start;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    height: 100svh;
+    overflow: clip;
+    pointer-events: none;
+  }
+  /*
+   * Under 1100px the desk is the top of the window and the chapters scroll
+   * under it: the laptop as wide as the gutters leave, unless the window is
+   * too short for that and three fifths of it, and the desk as tall as the
+   * laptop, its deck and the objects need, written down from the laptop's
+   * width, so the cards know where it ends.
+   */
+  :root[data-desk] .story {
+    --stage-L: clamp(220px, min(calc((min(100cqw, 760px) - 2 * var(--pad)) / 1.06), calc((60svh - 96px) / 0.92)), 760px);
+    --desk-h: calc(var(--stage-L) * 0.92 + 96px);
+  }
+  :root[data-desk] .desk {
+    --L: var(--stage-L);
+    height: var(--desk-h);
+    padding-top: 10px;
+    padding-bottom: 10px;
+    gap: 8px;
+    /* The objects' row as tall as its objects, written down: the scene's place does not wait for them to arrive. */
+    grid-template-rows: minmax(0, 1fr) 62px;
+    overflow: clip;
+    pointer-events: auto;
+    border-top: 2px solid var(--foreground);
+    border-bottom: 2px solid var(--foreground);
+    background: var(--background);
+  }
+  :root[data-desk] .chapters {
+    grid-area: all;
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    display: block;
+    padding: 0 var(--pad);
+    /* Slot after slot, nothing between them: a gap put each chapter 16px further from its moment on the stage. */
+    gap: 0;
+    pointer-events: none;
+  }
+  /*
+   * The band after the story comes up over the stage while the last chapter
+   * clears it, so the stage is never a window of nothing before the band.
+   */
+  :root[data-desk] [data-after-story] {
+    position: relative;
+    z-index: 3;
+    margin-top: calc(-1 * var(--clearing));
+    /* Its ground as wide as the window, as the stage's is, and no taller than the band. */
+    background: var(--background);
+    box-shadow: 0 0 0 100vmax var(--background);
+    clip-path: inset(0 -100vmax);
+  }
+  /* And the footer after it, which the band's lift brings up into the stage's last window too. */
+  :root[data-desk]:has([data-after-story]) [data-site-footer] {
+    position: relative;
+    z-index: 3;
+  }
+  /*
+   * Under the desk, on a phone, a chapter's card holds just under the desk
+   * while its chapter is current; as its slot ends it goes on up under the
+   * desk, and the next card, which has come up from the foot of the window
+   * right behind it, takes its place as its own chapter begins. A card is
+   * always in view under the desk. The arrival's card starts under the desk,
+   * which has not yet pinned.
+   */
+  :root[data-desk] .chapter {
+    height: var(--ch-h);
+    padding-top: 12px;
+  }
+  :root[data-desk] .chapter[data-ch='arrival'] {
+    padding-top: calc(var(--desk-h) + 12px);
+  }
+  /*
+   * Once the story is done with a thing, it is not on the stage: the receipt
+   * after its chapter, and in the last chapter the shut laptop, the objects
+   * and the closing card. The scroll takes each out by its keyframes; without
+   * them (reduced motion) it is gone at once.
+   */
+  :root[data-desk] .story:is([data-chapter='unpriced'], [data-chapter='never'], [data-chapter='close'], [data-chapter='away']) .receipt-slot {
+    visibility: hidden;
+  }
+  :root[data-desk]:not([data-motion='scroll']) .story[data-chapter='away'] [data-away] {
+    visibility: hidden;
+  }
+  /*
+   * In the last chapter the stage is only the ground things leave from: it
+   * keeps no ground, frame or pointer of its own, so the band after the
+   * story, which comes up over it, and the page after that band show whole
+   * and take a press.
+   */
+  :root[data-desk] .story[data-chapter='away'] :is(.story-stage, .desk) {
+    border-color: transparent;
+    background: transparent;
+    pointer-events: none;
+  }
+  :root[data-desk] .chapter-card,
+  :root[data-desk] .press-card {
+    max-width: 640px;
+    margin: 0 auto;
+    pointer-events: auto;
+    padding: 14px 16px;
+  }
+  :root[data-desk] .chapter-card {
+    position: sticky;
+    top: calc(var(--desk-h) + 12px);
+  }
+  /* A link or a button in a chapter is never reached behind the stage: focus brings it below it. */
+  :root[data-desk] .chapter-card :is(a, button) {
+    scroll-margin-top: calc(var(--desk-h) + 24px);
+  }
+  /*
+   * A press of another chapter's object puts that object's card where the
+   * chapter's was (`data-swapped`): under the desk, over the chapters, which
+   * hide their own until the press is let go.
+   */
+  :root[data-desk] .story[data-swapped] .chapter-card {
+    visibility: hidden;
+  }
+  :root[data-desk] .press-place {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(var(--desk-h) + 12px);
+    padding: 0 var(--pad);
+  }
+  :root[data-desk] .press-card {
+    border: 2px solid var(--foreground);
+    background: var(--background);
+    pointer-events: auto;
+  }
+  :root[data-desk] .chapter-close + .plate-body {
+    font-size: 13px;
+  }
+  :root[data-desk] .plate-leaves {
+    margin-top: 8px;
+    font-size: 13.5px;
+  }
+  :root[data-desk] .chapter-cta {
+    margin-top: 10px;
+    gap: 10px;
+  }
+  :root[data-desk] .chapter-title {
+    font-size: 23px;
+  }
+  :root[data-desk] .chapter-close {
+    font-size: 26px;
+  }
+  :root[data-desk] .plate-title {
+    font-size: 20px;
+  }
+  :root[data-desk] .plate-body {
+    margin-top: 6px;
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+  :root[data-desk] .plate-not {
+    margin-top: 10px;
+    padding-top: 8px;
+  }
+  :root[data-desk] .plate-list {
+    font-size: 13px;
+  }
+
+  @media (min-width: 1100px) {
+    :root[data-desk] .desk {
+      --L: clamp(
+        320px,
+        min(
+          calc((min(100cqw, 1440px) - 2 * var(--pad) - var(--col-w) - var(--receipt-w) - 2.4 * var(--gap)) / (1 + var(--inset))),
+          calc((100svh - 128px) / var(--scene-k))
+        ),
+        760px
+      );
+      height: 100svh;
+      /*
+       * The same rows and room as the wide desk's, over the phone's, which the pinned stage sets after it, with
+       * what the window leaves over shared above the laptop and under the objects: in a tall window (1788x1176,
+       * recorded on 2026-11-20) all of it under them left the stage's lower half empty.
+       */
+      grid-template-rows: minmax(0, 1fr) calc(var(--L) * var(--scene-k)) 74px minmax(0, 1fr);
+      grid-template-areas:
+        '. .'
+        'scene .'
+        'objects .'
+        '. .';
+      gap: 10px var(--gap);
+      padding-top: 16px;
+      padding-bottom: 22px;
+      border-bottom: 0;
+      background: transparent;
+    }
+    :root[data-desk] .story-stage {
+      z-index: 1;
+      background: var(--background);
+    }
+    :root[data-desk] .chapters {
+      z-index: 2;
+      max-width: 1440px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+    }
+    /*
+     * Beside the desk, a chapter's words stay in view while it is current: the
+     * card holds near the top until its slot ends and the next card, rising
+     * under it, takes its place.
+     */
+    :root[data-desk] .chapter,
+    :root[data-desk] .chapter[data-ch='arrival'] {
+      width: var(--col-w);
+      padding-top: 8svh;
+    }
+    :root[data-desk] .chapter-card,
+    :root[data-desk] .press-card {
+      position: sticky;
+      top: 7svh;
+      max-width: none;
+      padding: clamp(16px, 1.5cqw, 24px);
+    }
+    /* The pressed object's card, where the chapter's card holds: at the top of the column beside the desk. */
+    :root[data-desk] .press-place {
+      top: 7svh;
+      max-width: 1440px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: flex-end;
+    }
+    :root[data-desk] .press-card {
+      position: relative;
+      top: 0;
+      width: var(--col-w);
+      margin: 0;
+    }
+    :root[data-desk] .chapter-card :is(a, button) {
+      scroll-margin-top: 0;
+    }
+    :root[data-desk] .chapter[data-ch='close'] {
+      justify-content: flex-start;
+      padding-top: 40svh;
+      padding-bottom: 0;
+    }
+    :root[data-desk] .chapter[data-ch='close'] .chapter-card {
+      top: 18svh;
+    }
+    :root[data-desk] .chapter-title {
+      font-size: clamp(24px, 2.1cqw, 32px);
+    }
+    :root[data-desk] .chapter-close {
+      font-size: clamp(30px, 2.8cqw, 42px);
+    }
+    :root[data-desk] .plate-title {
+      font-size: clamp(20px, 1.7cqw, 26px);
+    }
+    :root[data-desk] .plate-body {
+      font-size: 14.5px;
+      line-height: 1.55;
+    }
+    :root[data-desk] .plate-list {
+      font-size: 13.5px;
+    }
+  }
+}
+
+/* -------------------------------------------------------------- motion -- */
+
+@media (prefers-reduced-motion: no-preference) and (min-height: 560px) {
+  /*
+   * Each moving element (`[data-mv]`) runs its own keyframes, written from the
+   * timeline by `lib/story-motion.ts` and named on the element, over the
+   * section's view timeline, and only over its own stretch of the story
+   * (`--mv-c0` to `--mv-c1`, on the section's `cover` range): the story runs
+   * from the hero scrolling out (the section's top half a window below the
+   * top) to the stage letting go. They animate `transform`, `opacity` and
+   * `clip-path` and nothing else.
+   *
+   * Where the browser has no scroll timeline, `Story.tsx` says so with
+   * `data-story="script"`: the same keyframes then sit paused, the story a
+   * second long and each element's stretch its delay and duration, and the
+   * script sets each one's current time to the scroll position.
+   */
+  :root[data-motion='scroll'] .story {
+    view-timeline: --story block;
+  }
+  :root[data-motion='scroll'] .story [data-mv] {
+    animation-duration: auto;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: --story;
+    animation-range: cover calc(var(--mv-c0) * 1%) cover calc(var(--mv-c1) * 1%);
+  }
+  :root[data-motion='scroll'][data-story='script'] .story [data-mv] {
+    animation-timeline: auto;
+    animation-delay: calc(var(--mv-a) * 1s);
+    animation-duration: calc((var(--mv-b) - var(--mv-a)) * 1s);
+    animation-play-state: paused;
+  }
+
+  :root[data-motion='scroll'] .desk {
+    /*
+     * How far each layer rises as it arrives: the laptop less, the objects
+     * more. Short enough that the laptop, open, already stands under the hero
+     * in the first screen, still arriving.
+     */
+    --rise-laptop: 5svh;
+    --rise-obj: 18svh;
+    /* How far each thing drops as it leaves the stage, once the story is done with it. */
+    --away-receipt: 8svh;
+    --away-obj: 12svh;
+    --away-laptop: 10svh;
+  }
+  @media (max-width: 1099px) {
+    :root[data-motion='scroll'] .desk {
+      --rise-laptop: 4svh;
+      --rise-obj: 10svh;
+      --away-receipt: 6svh;
+      --away-obj: 8svh;
+      --away-laptop: 6svh;
+    }
+  }
+  /*
+   * Where the arrival starts, as each layer's own style: a scroll timeline
+   * is resolved only once the section has been laid out, and until then the
+   * page is drawn without its keyframes. Drawn from here, a layer is already
+   * where the story starts it, and does not show at rest and then drop.
+   */
+  :root[data-motion='scroll'] .desk-laptop { transform: translateY(var(--rise-laptop)) scale(0.96); }
+  :root[data-motion='scroll'] .obj-slot { transform: translateY(var(--rise-obj)); }
+
+  /* Printed by the scroll, an output is drawn from the top and moved up by its own keyframes. */
+  :root[data-motion='scroll'] .story:not([data-pressed]) .cap-out {
+    display: block;
+    overflow: hidden;
+  }
+
+  /* A command is typed: the text is all there, and a clip shows it a character at a time. */
+  :root[data-motion='scroll'] .tl-command {
+    position: relative;
+  }
+  :root[data-motion='scroll'] .t-typed[data-mv] {
+    display: inline-block;
+  }
+  :root[data-motion='scroll'] .t-cursor {
+    display: inline-block;
+    position: absolute;
+    left: 2ch;
+    top: 0.12em;
+    width: 1ch;
+    height: 1.2em;
+    background: var(--term-acid);
+    opacity: 0;
+  }
+}

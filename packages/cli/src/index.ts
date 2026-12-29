@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { cpus, tmpdir } from 'node:os';
+import type { FileHandle } from 'node:fs/promises';
+import { cpus, homedir, tmpdir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
-import { dirname, join, resolve as resolvePath } from 'node:path';
+import { basename, dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gunzipSync } from 'node:zlib';
+import { createGunzip, gunzipSync } from 'node:zlib';
+import { Readable } from 'node:stream';
 
 import {
   CONTRACT_NAMES,
@@ -17,7 +19,11 @@ import {
   breaches,
   cacheableMinimum,
   analyzeCachePrefix,
+  analyzeSessionWaste,
+  sessionCwd,
+  billFigures,
   billLevers,
+  buildWeeklySummary,
   bucketedCacheEconomics,
   bucketedProfile,
   buildHistory,
@@ -92,7 +98,6 @@ import {
   getMessages,
   getModel,
   hasMarker,
-  listModels,
   LOCALES,
   MAX_BASELINE_BYTES,
   matchGlob,
@@ -112,8 +117,17 @@ import {
   languagesWithStanding,
   indexUsage,
   parseUsageLine,
+  SHAPE_COMMAND,
+  notAUsageLog,
+  usageShapesOf,
+  type UsageShape,
   plannedCalls,
   claudeCodeRecords,
+  codexRecords,
+  looksLikeCodexTranscript,
+  geminiCliRecords,
+  looksLikeGeminiCliSession,
+  slimUsageLine,
   type CwdLabel,
   type WorkspaceLabel,
   type ProjectLabel,
@@ -126,17 +140,17 @@ import {
   anthropicUsageRecords,
   looksLikeOpenaiCost,
   looksLikeAnthropicCost,
-  looksLikeAnthropicUsage,
-  looksLikeClaudeCodeTranscript,
-  looksLikeHelicone,
-  looksLikeLangsmith,
-  looksLikeLiteLlm,
-  looksLikeOpenaiUsage,
-  looksLikeOpenrouterActivity,
-  looksLikeOtel,
+  batchResultRecords,
   openaiCostReport,
   openaiUsageRecords,
   openrouterActivityRecords,
+  ccusageCoverage,
+  ccusageRecords,
+  ccusageRowsCut,
+  compareCcusage,
+  type CcusageComparison,
+  type CcusageConversion,
+  type CcusageProjectLabel,
   reconcile,
   heliconeRecords,
   langsmithRecords,
@@ -146,12 +160,14 @@ import {
   positionAt,
   positionReport,
   PRICING_LAST_REVIEWED,
+  modelFrom,
   reviewedForModels,
   PROVIDER_REVIEWED,
   STALE_PRICING_DAYS,
   profilePrompt,
   profileToCsv,
   profileUsage,
+  weekWindows,
   promptId,
   providerFromEnv,
   pruneExamples,
@@ -165,25 +181,31 @@ import {
   RULES,
   sharedPrefixes,
   sharesOf,
+  spendByPeriod,
   isOffered,
   SOURCE_EXTENSIONS,
   suggestRewrites,
+  billOtlpInput,
+  toBillOtlpMetrics,
+  toPrometheusText,
   toOtlpMetrics,
   toPromptfoo,
-  TTL_1H_MS,
   UNLABELLED,
   withExactTokenCounts,
+  overlayFromClaudeModelPricing,
+  partnerModelId,
 } from '@trazum/core';
 import { cacheDir, cacheStats, cachingProvider, clearCache } from './suggest-cache.js';
 import { OPTIONAL_COUNTERS } from './optional-counters.js';
 import { dayOf, formatGap, median, spanDays } from './time.js';
 import type {
-  BucketedReport,
   EvalReport,
   FleetSource,
   HistoryRun,
+  ProfileCsvShape,
   MeasuredUsage,
   PruneReport,
+  PlanAction,
   PlanDocument,
   StoredReport,
   VerifiedAction,
@@ -216,6 +238,8 @@ import type {
   FailurePolicy,
   GatewayStanding,
   UsageProfileReport,
+  WeekWindow,
+  BillPeriodUnit,
   WaiverUse,
   InitDecline,
   InitJustification,
@@ -234,6 +258,7 @@ import {
   SAFE_FETCH_INIT,
   applyPricingOverlay,
   catalogueFromOverlay,
+  MAX_PRICING_BYTES,
   checkedEndpoint,
   openrouterOverlay,
   detectHost,
@@ -249,6 +274,9 @@ import type {
 } from '@trazum/core/node';
 
 import {
+  GitUnavailableError,
+  commitTimes,
+  rangeDelivery,
   contentAt,
   gitAvailable,
   namesByRevision,
@@ -258,6 +286,12 @@ import {
   runSelf,
 } from './git.js';
 import type { Revision } from './git.js';
+import { billRange, perDelivery, projectLabelOfRoot, windowOf } from './bill-range.js';
+import { canonicalZone, dayInZone, groupByDayInZone, nextDay, startOfDayInZone } from './zone.js';
+import { currentFileDigests, planEditsFor } from './plan-edits.js';
+import { baseGateFails, priceAgainstBase, readBothSides, volumeFor } from './base-cost.js';
+import type { BaseCostReport } from './base-cost.js';
+import type { EditSkip } from './plan-edits.js';
 import { fetchProviderUsage, findCredential } from './connect.js';
 import { STORE_DIR, appendRecords, readStore, rewriteStore } from './store-fs.js';
 import { WAIVER_LOG, appendWaiverUse, readWaiverLog } from './waiver-log.js';
@@ -268,6 +302,9 @@ import {
   buildGateway,
   listenGateway,
 } from './gateway-server.js';
+import type { GatewayCount } from './gateway-server.js';
+import { GatewayMetrics, buildMetricsServer } from './gateway-metrics.js';
+import { priceGatewayUsage } from './gateway-spend.js';
 import {
   WATCH_STATE_VERSION,
   checkWebhook,
@@ -275,17 +312,25 @@ import {
   readWatchState,
   writeWatchState,
 } from './watch-run.js';
+import { notificationFor, sendNotification } from './watch-notify.js';
+import { RECEIPT_KEY_ENV, checkReceiptTarget, sendReceipt } from './receipt-send.js';
 import { LOCALE_ENV_VARS, detectLocale, getCliMessages } from './i18n/index.js';
 import {
   MAX_SUMMARY_CHARS,
+  baseChangeText,
+  basePriceText,
+  baseSideText,
   fitWithin,
   renderBlameMarkdown,
   renderCheckMarkdown,
   renderDiffMarkdown,
   renderRankMarkdown,
   renderProfileMarkdown,
+  tierCeilingCaveat,
 } from './markdown.js';
+import type { ProfileMarkdownInput } from './markdown.js';
 import { renderPositionHtml, renderProfileHtml, renderRollupHtml } from './html.js';
+import { renderProfilePdf } from './pdf.js';
 import type { CliMessages } from './i18n/index.js';
 
 // --------------------------------------------------------------------------
@@ -296,7 +341,34 @@ import type { CliMessages } from './i18n/index.js';
 // proportion bar and the heading rule — the 1.75 style module. The guard in
 // style.test.js holds the contract: stripped colour output is byte-identical
 // to plain output, and a pipe stays plain.
-import { bar, c, sectionHeading, table } from './style.js';
+import { runCrontab } from './git.js';
+import { checkedWeekly } from './weekly.js';
+import {
+  ITEMS as PROACTIVE_ITEMS,
+  BACKUP_SUFFIX,
+  CRONTAB,
+  inspectAll as inspectProactive,
+  run as runProactive,
+  pathsFor,
+  readJsonObject,
+  shown as shownPath,
+  systemCrontab,
+} from './proactive.js';
+import type { Ctx as ProactiveCtx, Finding as ProactiveFinding, Item as ProactiveItem, ItemResult, ItemStatus } from './proactive.js';
+import {
+  GuardWriteFailed,
+  applyGuardPlan,
+  check as checkSessionGuard,
+  guardState,
+  parseThresholds as parseGuardThresholds,
+  planGuard,
+  viewGuard,
+} from './session-guard.js';
+import { readSession, sizeOf } from './waste.js';
+import { commandHelp } from './command-help.js';
+import { MAX_COLUMNS, Report, WINDOW, c, cErr, fitPath, sectionHeading, table, wrap } from './style.js';
+import type { Cell, TableColumn } from './style.js';
+import { guardStream } from './terminal-guard.js';
 
 // --------------------------------------------------------------------------
 // Argument parsing
@@ -317,6 +389,9 @@ interface Args {
 }
 
 const VALUE_FLAGS = new Set([
+  'only',
+  'id', 'type', 'criterion', 'outcome', 'assessor', 'policy', 'claude-code', 'codex', 'instructions',
+  'recovery-dir',
   'answers',
   'label-by-cwd',
   'label-by-workspace',
@@ -337,14 +412,25 @@ const VALUE_FLAGS = new Set([
   'against',
   'contract',
   'on-cannot-tell',
+  // `session-guard check|install`: the two dollar thresholds, which have no default.
+  'warn',
+  'stop',
+  // `waste`: a CLAUDE.md to size, the MCP servers the person says are loaded, and the fewest reads worth listing.
+  'claude-md',
+  'mcp-servers',
+  'min-reads',
   'from-log',
   'min-usd',
   'payload',
   'keep',
   'interval',
   'webhook',
+  // `bill --receipt --send`: where the receipt is posted. The key is never a flag.
+  'send',
   'port',
   'socket',
+  // `gateway`: the loopback port its counts are scraped from, off unless given.
+  'metrics-port',
   // `route` takes a path here, and the flag is deliberately not `--prompt`:
   // everywhere else in this tool `--prompt` names a marked prompt *inside* a
   // source file, and reusing it for a path would be a trap laid for the reader.
@@ -363,6 +449,9 @@ const VALUE_FLAGS = new Set([
   'max-usd',
   'max-growth-usd',
   'max-cache-loss-usd',
+  // `check --base <ref>` and its gate (#785).
+  'base',
+  'max-monthly-increase-usd',
   'max-stale-hours',
   'measure',
   'workload',
@@ -376,13 +465,23 @@ const VALUE_FLAGS = new Set([
   'what-if',
   'since',
   'until',
+  // `bill --by day|week|month`: the calendar unit the statement is split by.
+  'by',
+  // `bill --agent <name>`: keep one coding agent. `bill --timezone <zone>`: cut days there (#826).
+  'agent',
+  'timezone',
   'export',
   'limit',
   'locale',
   'config',
   'markdown-out',
   'html-out',
+  'pdf-out',
   'otlp-out',
+  // `bill --prom-out <file>`: the bill in the Prometheus text format (#844).
+  'prom-out',
+  // `bill --git-range <range>`: the commits whose span the statement sums.
+  'git-range',
   'pricing',
   'prompt',
   'out',
@@ -393,6 +492,8 @@ const VALUE_FLAGS = new Set([
   'gpu-usd-hour',
   'tokens-per-second',
   'utilization',
+  // `model-pricing --reviewed <date>`: when the contracted rates were last checked (#856).
+  'reviewed',
   'state',
 ]);
 
@@ -471,6 +572,12 @@ function localeFromArgv(argv: string[]): Locale {
   return detectLocale(flag);
 }
 
+/** The arguments without `--locale <value>`, for a command whose own parser does not know it. */
+function withoutLocale(args: string[]): string[] {
+  const index = args.indexOf('--locale');
+  return index === -1 ? args : [...args.slice(0, index), ...args.slice(index + 2)];
+}
+
 function stringFlag(args: Args, name: string): string | undefined {
   const raw = args.flags.get(name);
   return typeof raw === 'string' ? raw : undefined;
@@ -516,6 +623,45 @@ function levelFlag(args: Args, config: TrazumConfig, t: CliMessages): RuleLevel 
 const LOG_EXTENSIONS = ['.jsonl', '.ndjson', '.log', '.json'];
 
 /**
+ * Whether a directory walk reads this file: one of `LOG_EXTENSIONS`, plain or
+ * gzipped, in any case.
+ *
+ * The list above said one list, and six walks still kept four of their own:
+ * `bill` skipped `.log`, which `profile` read, so the same directory billed
+ * $7.51 by one verb and $15.01 by the other, and `bill` did not even count
+ * the file it skipped. A predicate every walk calls is the only form of "one
+ * list" that cannot drift.
+ */
+function isUsageLogName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return LOG_EXTENSIONS.some((extension) => lower.endsWith(extension) || lower.endsWith(`${extension}.gz`));
+}
+
+/**
+ * How many positional arguments a command reads. One unless listed.
+ *
+ * Every command used to read `positional[0]` and ignore the rest, so
+ * `trazum bill logs/*.jsonl`, which the shell expands to every file, priced
+ * the first file alone and reported no gap: a bill understated with the
+ * confidence of a complete one, and a spend gate judging one day of seven.
+ * A command now either reads every path it is given or refuses the extras.
+ */
+const POSITIONAL_LIMIT: Readonly<Record<string, number>> = {
+  bill: Number.POSITIVE_INFINITY,
+  rollup: Number.POSITIVE_INFINITY,
+  diff: 2,
+};
+
+function rejectExtraPositionals(args: Args, t: CliMessages): void {
+  if (!COMMAND_FLAGS[args.command]) return;
+  const limit = POSITIONAL_LIMIT[args.command] ?? 1;
+  if (args.positional.length <= limit) return;
+  throw new Error(
+    t.errors.extraPositional(args.command, limit, args.positional.length, args.positional[limit] ?? ''),
+  );
+}
+
+/**
  * One usage log, gzip included, shared by every command that reads one.
  *
  * A `.gz` that will not decompress is an error naming the file — skipping it
@@ -535,7 +681,7 @@ async function usageIndexFrom(
 ): Promise<ReturnType<typeof indexUsage> | null> {
   const logPath = stringFlag(args, 'log');
   if (logPath === undefined) return null;
-  const text = await readUsageLog(logPath, t);
+  const text = await readUsageLogOnly(logPath, t);
   const records = text
     .split('\n')
     .filter((line) => line.trim() !== '')
@@ -544,14 +690,94 @@ async function usageIndexFrom(
   return indexUsage(records, { catalogue: pricing });
 }
 
+/*
+  Past this many bytes a usage file is read line by line, its message text set
+  aside, rather than held as one string. JavaScript cannot hold a string much
+  past 512 MiB, and an agent session that read large files or ran chatty
+  commands outgrows that: reading one whole failed with the runtime's
+  "Invalid string length" and took the rest of the bill with it. The
+  environment variable exists so the tests can cross the line without writing
+  a quarter of a gigabyte.
+*/
+const WHOLE_READ_MAX_BYTES = ((): number => {
+  const fromEnv = Number(process.env.TRAZUM_WHOLE_READ_MAX_BYTES);
+  return Number.isSafeInteger(fromEnv) && fromEnv > 0 ? fromEnv : 256 * 1024 * 1024;
+})();
+/*
+  What the lines kept may add up to: under the runtime's own string ceiling
+  (just short of 512 MiB). Its own variable, for the same reason as the one
+  above: so the refusal can be tested without filling a disk.
+*/
+const SLIMMED_MAX_CHARS = ((): number => {
+  const fromEnv = Number(process.env.TRAZUM_SLIMMED_MAX_CHARS);
+  return Number.isSafeInteger(fromEnv) && fromEnv > 0 ? fromEnv : 500 * 1024 * 1024;
+})();
+const megabytesOf = (bytes: number): number => Math.round(bytes / 1_000_000);
+
 async function readUsageLog(file: string, t: CliMessages): Promise<string> {
-  if (!file.endsWith('.gz')) return readFile(file, 'utf8');
-  const compressed = await readFile(file);
+  /*
+    One open file, measured and read through the same handle, so the size
+    that chose the path is the size of what is read: a stat by name and a
+    read by name could see two different files.
+  */
+  const handle = await open(file, 'r');
   try {
-    return gunzipSync(compressed).toString('utf8');
+    return await readUsageHandle(handle, file, t);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readUsageHandle(handle: FileHandle, file: string, t: CliMessages): Promise<string> {
+  const size = (await handle.stat()).size;
+  if (!file.endsWith('.gz')) {
+    if (size <= WHOLE_READ_MAX_BYTES) return handle.readFile('utf8');
+    return readInParts(handle.createReadStream({ autoClose: false }), file, size, t);
+  }
+  const compressed = await handle.readFile();
+  let inflated: Buffer;
+  try {
+    // Bounded, so a file that inflates past the line is streamed rather than refused.
+    inflated = gunzipSync(compressed, { maxOutputLength: WHOLE_READ_MAX_BYTES });
   } catch (error) {
+    if (error instanceof RangeError && (error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
+      const gunzip = createGunzip();
+      let failure: Error | undefined;
+      gunzip.on('error', (cause: Error) => { failure = cause; });
+      Readable.from([compressed]).pipe(gunzip);
+      const text = await readInParts(gunzip, file, size, t);
+      if (failure !== undefined) throw new Error(t.profile.badGzip(file, failure.message));
+      return text;
+    }
     throw new Error(t.profile.badGzip(file, error instanceof Error ? error.message : String(error)));
   }
+  return inflated.toString('utf8');
+}
+
+/**
+ * A file too large to hold whole, line by line, each line with its long
+ * strings set aside by `slimUsageLine`: the converters read the same short
+ * fields from it that they would have read from the whole file.
+ */
+async function readInParts(input: NodeJS.ReadableStream, file: string, size: number, t: CliMessages): Promise<string> {
+  const kept: string[] = [];
+  let held = 0;
+  let slimmed = 0;
+  try {
+    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+      const next = slimUsageLine(line);
+      if (next !== line) slimmed += 1;
+      held += next.length + 1;
+      if (held > SLIMMED_MAX_CHARS) throw new Error(t.profile.tooLargeToRead(file, megabytesOf(size)));
+      kept.push(next);
+    }
+  } catch (error) {
+    // A single line past the runtime's ceiling fails inside the line reader.
+    if (error instanceof RangeError) throw new Error(t.profile.tooLargeToRead(file, megabytesOf(size)));
+    throw error;
+  }
+  console.error(t.profile.readInParts(file, megabytesOf(size), slimmed));
+  return kept.join('\n');
 }
 
 function usageFrom(
@@ -689,21 +915,23 @@ function disabledRules(args: Args, config: TrazumConfig): RuleId[] | undefined {
  */
 const GLOBAL_FLAGS = ['help', 'h', 'version', 'v', 'locale', 'json', 'config', 'pricing', 'pricing-live', 'max-input'];
 const COMMAND_FLAGS: Record<string, string[]> = {
+  task: ['id', 'type', 'criterion', 'outcome', 'assessor', 'policy', 'claude-code', 'codex', 'instructions', 'out', 'o', 'json'],
+  filter: ['recovery-dir', 'stats'],
   optimize: [
     'level', 'model', 'calls', 'output-tokens', 'cache-hit-rate', 'batch',
     'disable', 'llm', 'exact-tokens', 'diff', 'reorder', 'out', 'o',
     'tokens-only', 'cost', 'prompt', 'suggest', 'apply-suggestions',
     'cache-suggestions', 'from-log', 'label', 'all-labels',
   ],
-  check: ['max-tokens', 'level', 'exact-tokens', 'markdown-out', 'baseline', 'files-from'],
+  check: ['max-tokens', 'level', 'exact-tokens', 'markdown-out', 'baseline', 'files-from', 'base', 'max-monthly-increase-usd'],
   baseline: ['model', 'calls', 'output-tokens', 'cache-hit-rate', 'batch', 'exact-tokens', 'out', 'o'],
-  profile: ['json', 'pricing', 'pricing-live', 'against', 'what-if', 'markdown-out', 'html-out', 'csv-out', 'csv-shape', 'max-usd', 'max-growth-usd', 'max-cache-loss-usd', 'max-day-usd', 'max-session-usd', 'label', 'since', 'until', 'dry-run', 'markdown-summary', 'by-source', 'allow-empty'],
-  plan: ['json', 'out', 'markdown-out', 'min-usd', 'pricing', 'pricing-live'],
+  profile: ['json', 'pricing', 'pricing-live', 'against', 'what-if', 'markdown-out', 'html-out', 'pdf-out', 'csv-out', 'csv-shape', 'max-usd', 'max-growth-usd', 'max-cache-loss-usd', 'max-day-usd', 'max-session-usd', 'label', 'since', 'until', 'dry-run', 'markdown-summary', 'by-source', 'allow-empty'],
+  plan: ['json', 'out', 'markdown-out', 'min-usd', 'pricing', 'pricing-live', 'edits', 'reorder'],
   verify: ['against', 'gate', 'json', 'markdown-out', 'pricing', 'pricing-live'],
   history: ['store', 'json', 'markdown-out'],
   connect: ['since', 'until', 'payload', 'store', 'json', 'out', 'markdown-out', 'pricing', 'pricing-live', 'dry-run'],
   store: ['prune', 'keep', 'json', 'pricing', 'pricing-live', 'dry-run'],
-  watch: ['once', 'interval', 'since', 'payload', 'webhook', 'json', 'pricing', 'pricing-live'],
+  watch: ['once', 'interval', 'since', 'payload', 'sessions', 'notify', 'webhook', 'json', 'pricing', 'pricing-live'],
   serve: ['port', 'socket', 'log', 'pricing', 'pricing-live'],
   route: ['prompt-file', 'cases', 'label', 'concurrency', 'json', 'yes', 'pricing', 'pricing-live'],
   eval: ['cases', 'level', 'concurrency', 'export', 'out', 'o', 'model'],
@@ -716,7 +944,9 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   schema: [],
   rollup: ['json', 'html-out'],
   position: ['json', 'html-out', 'pricing', 'pricing-live'],
-  receipt: ['out', 'o', 'stamp', 'pricing', 'pricing-live'],
+  receipt: ['out', 'o', 'stamp', 'pricing', 'pricing-live', 'since', 'until'],
+  'from-codex': ['label', 'out', 'o'],
+  'from-gemini-cli': ['label', 'out', 'o'],
   'from-claude-code': ['label', 'label-by-cwd', 'label-from-project', 'out', 'o', 'state'],
   'from-otel': ['label-from-service', 'out', 'o'],
   'from-litellm': ['out', 'o'],
@@ -724,16 +954,19 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   'from-anthropic': ['label', 'label-by-workspace', 'out', 'o'],
   'from-openai': ['label', 'label-by-project', 'out', 'o'],
   'from-openrouter': ['label', 'label-by-workspace', 'out', 'o'],
-  bill: ['label', 'out', 'o', 'stamp', 'pricing', 'pricing-live'],
+  'from-ccusage': ['label', 'label-by-project', 'out', 'o'],
+  bill: ['label', 'label-from-project', 'out', 'o', 'stamp', 'receipt', 'send', 'table', 'pricing', 'pricing-live', 'html-out', 'pdf-out', 'markdown-out', 'csv-out', 'csv-shape', 'otlp-out', 'prom-out', 'git-range', 'delivery', 'since', 'until', 'by', 'agent', 'timezone'],
+  weekly: ['label', 'label-from-project', 'out', 'o', 'until', 'notify', 'pricing', 'pricing-live'],
   'from-helicone': ['out', 'o'],
   'from-langsmith': ['out', 'o'],
   switch: ['to', 'migration-usd', 'cases'],
   ownrate: ['gpu-usd-hour', 'tokens-per-second', 'utilization'],
+  'model-pricing': ['reviewed', 'out', 'o'],
   pulse: ['json', 'max-stale-hours'],
   bench: ['workload', 'json', 'record', 'against', 'max-ratio'],
   write: ['answers', 'json', 'out', 'o', 'calls', 'avg-output'],
   feedback: [],
-  gateway: ['on-cannot-tell', 'port', 'socket', 'log', 'pricing', 'pricing-live'],
+  gateway: ['on-cannot-tell', 'port', 'socket', 'metrics-port', 'log', 'pricing', 'pricing-live'],
   ladder: ['pricing', 'pricing-live', 'since', 'until', 'label'],
   experiment: ['a', 'b', 'min-outcomes', 'pricing', 'pricing-live'],
   quality: ['label', 'at', 'gate', 'pricing', 'pricing-live'],
@@ -745,6 +978,9 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   rules: ['measure', 'level', 'json'],
   blame: ['limit', 'model', 'calls', 'output-tokens', 'batch', 'prompt', 'markdown-out'],
   doctor: ['level', 'model', 'calls', 'output-tokens', 'batch', 'disable', 'prompt', 'otlp-out'],
+  proactive: ['only', 'dry-run', 'yes', 'json'],
+  'session-guard': ['warn', 'stop', 'on-cannot-tell', 'dry-run', 'yes'],
+  waste: ['claude-md', 'mcp-servers', 'min-reads', 'json'],
 };
 
 function rejectUnknownFlags(args: Args, t: CliMessages): void {
@@ -901,7 +1137,7 @@ function biggestLever(
   result: OptimizationResult,
   tokensOnly: boolean,
   t: CliMessages,
-): { line: string } | null {
+): { line: string; amount: string } | null {
   /**
    * One guard, and it is the only thing deciding.
    *
@@ -916,6 +1152,7 @@ function biggestLever(
 
   const ruleSaving = result.savings.monthlySavingsUsd;
   return {
+    amount: formatUsd(best.estimatedMonthlyUsd),
     line: t.report.biggestLeverDetail(
       best.title,
       formatUsd(best.estimatedMonthlyUsd),
@@ -971,21 +1208,24 @@ function printReport(
    *
    * So the answer to "what should I do about this prompt" goes at the top, and
    * the token count follows as the detail it is.
+   *
+   * Drawn as every report's headline is (#758): the question as a heading, the
+   * answer under it with its figure marked. With no lever worth money, the
+   * question is the token count, and the reduction is the marked figure.
    */
   const best = biggestLever(result, tokensOnly, t);
+  const draw = new Report();
+  const reduction = `-${result.reductionPct.toFixed(1)}%`;
   if (best) {
-    console.log();
-    console.log(c.bold(t.report.biggestLever()));
-    console.log(`  ${c.dim(wrap(best.line, 74, '  '))}`);
+    draw.blank().headline(t.report.biggestLever(), best.line, best.amount);
+    draw.blank().title(t.report.inputTokens());
+  } else {
+    draw.blank().heading(t.report.inputTokens());
   }
-
-  console.log();
-  console.log(c.bold(t.report.inputTokens()));
-  console.log(
-    `  ${n(result.tokensBefore)} → ${c.green(n(result.tokensAfter))}   ${c.bold(
-      `-${result.reductionPct.toFixed(1)}%`,
-    )}${sourceNote}`,
+  draw.line(
+    `  ${n(result.tokensBefore)} → ${c.green(n(result.tokensAfter))}   ${best ? c.bold(reduction) : c.mark(reduction)}${sourceNote}`,
   );
+  draw.print();
 
   // Before the rules, because the rearrangement is the bigger change and the
   // one the reader has to make a judgement about.
@@ -1030,7 +1270,7 @@ function printReport(
         console.log(`    ${c.dim(t.report.reorderDeclinedMore(reorder.declined.length - SHOWN))}`);
       }
     }
-    if (reorder.moved.length > 0) console.log(`  ${c.yellow(t.report.reorderReview())}`);
+    if (reorder.moved.length > 0) new Report().note('caution', t.report.reorderReview()).print();
   }
 
   if (result.rules.length > 0) {
@@ -1053,9 +1293,7 @@ function printReport(
      */
     const promptLanguage = detectTextLanguage(result.original);
     if (promptLanguage !== null && dictionaryStanding(promptLanguage)?.standing === 'unreviewed') {
-      console.log(
-        c.yellow(t.report.dictionaryAppliedUnreviewed(t.languages[promptLanguage] ?? promptLanguage)),
-      );
+      new Report().note('caution', t.report.dictionaryAppliedUnreviewed(t.languages[promptLanguage] ?? promptLanguage)).print();
     }
     for (const rule of result.rules) {
       const tag =
@@ -1081,18 +1319,18 @@ function printReport(
     }
   } else {
     console.log();
-    console.log(c.dim(t.report.nothingToTrim()));
+    const draw = new Report();
+    draw.text(t.report.nothingToTrim(), { tone: 'dim' });
     // Which languages the dictionaries actually cover. Only here, because this
     // is the one branch where silence reads as "your prompt is already clean".
-    console.log(c.dim(t.report.dictionaryCoverage(languageNames(PHRASE_LANGUAGES, t))));
+    draw.text(t.report.dictionaryCoverage(languageNames(PHRASE_LANGUAGES, t)), { tone: 'dim' });
     // And which of them nobody here reads. Naming the seven and stopping there
     // reads as seven equal dictionaries; five of them have never been agreed by
     // a speaker of the language, and a reader deciding whether to trust an
     // empty result deserves the difference.
     const unreviewed = languagesWithStanding(PHRASE_LANGUAGES, 'unreviewed');
-    if (unreviewed.length > 0) {
-      console.log(c.dim(t.report.dictionaryUnreviewed(languageNames(unreviewed, t))));
-    }
+    if (unreviewed.length > 0) draw.text(t.report.dictionaryUnreviewed(languageNames(unreviewed, t)), { tone: 'dim' });
+    draw.print();
   }
 
   if (result.llm) {
@@ -1110,7 +1348,7 @@ function printReport(
         )}`,
       );
     } else {
-      console.log(`  ${c.yellow(t.report.llmRejected(result.llm.rejectedReason ?? ''))}`);
+      new Report().note('caution', t.report.llmRejected(result.llm.rejectedReason ?? '')).print();
     }
   }
 
@@ -1166,7 +1404,7 @@ function printReport(
             : c.dim('·');
       const amount = amountOf(advisory);
       const column = width > 0 ? `${c.green(amount.padStart(width))}  ` : '';
-      console.log(`  ${marker} ${column}${c.bold(advisory.title)}`);
+      console.log(`  ${marker} ${column}${c.bold(wrap(advisory.title, 78 - gutter.length, gutter))}`);
       console.log(`${gutter}${c.dim(wrap(advisory.detail, 78 - gutter.length, gutter))}`);
     }
 
@@ -1175,7 +1413,7 @@ function printReport(
   }
 
   printSuggestions(suggestions, t, n);
-  printRest(result, showDiff, t, examplesReview, n);
+  printRest(result, showDiff, t, examplesReview);
 
   /**
    * Where the money actually is, said at the front door.
@@ -1261,9 +1499,7 @@ function printMoney(
     ...result.pricingSource.addedModels,
   ];
   if (touched.length > 0) {
-    console.log(
-      `  ${c.yellow(t.report.pricingOverlaid(touched.join(', '), result.pricingSource.lastReviewed))}`,
-    );
+    new Report().note('caution', t.report.pricingOverlaid(touched.join(', '), result.pricingSource.lastReviewed)).print();
   }
   const periodOnly = measured !== null && measured.scaled === null;
   console.log(
@@ -1296,6 +1532,11 @@ function printMoney(
  * a measurable one, and it is the honest answer to "what did I gain" on a plan
  * that costs the same either way.
  */
+/** A conservative display default, never evidence of a payment arrangement. */
+function prefersTokenReport(host: HostEnvironment): boolean {
+  return ['claude-code', 'codex', 'cursor'].includes(host.id);
+}
+
 function printTokensOnly(
   result: OptimizationResult,
   host: HostEnvironment,
@@ -1307,20 +1548,10 @@ function printTokensOnly(
   const model = getModel(result.usage.model);
   const saved = result.tokensBefore - result.tokensAfter;
 
-  console.log();
-  console.log(sectionHeading(t.report.tokensOnlyHeading(host.displayName)));
-  // Only claim the host bills by subscription when it does. Forced with the
-  // flag on GitHub Actions, the first version said "GitHub Actions bills by
-  // subscription", which is simply false.
-  console.log(
-    `  ${
-      host.billing === 'subscription'
-        ? t.report.tokensOnlyWhy(host.displayName)
-        : t.report.tokensOnlyAsked()
-    }`,
-  );
-  console.log();
-  console.log(`  ${c.green(t.report.tokensSaved(n(saved)))}`);
+  const draw = new Report();
+  draw.blank().heading(t.report.tokensOnlyHeading(host.displayName));
+  draw.text(prefersTokenReport(host) ? t.report.tokensOnlyWhy(host.displayName) : t.report.tokensOnlyAsked());
+  draw.blank().text(t.report.tokensSaved(n(saved)), { tone: 'good' });
 
   /**
    * Share of the window, which is what a saved token is actually worth here.
@@ -1345,16 +1576,16 @@ function printTokensOnly(
    */
   const unchanged = before === after;
   const negligible = after === '0.0%';
-  console.log(
-    `  ${c.dim(
-      !unchanged
-        ? t.report.windowUse(before, after, model.displayName, n(model.contextWindow))
-        : negligible
-          ? t.report.windowNegligible(n(result.tokensAfter), model.displayName, n(model.contextWindow))
-          : t.report.windowUnmoved(after, model.displayName, n(model.contextWindow)),
-    )}`,
+  draw.text(
+    !unchanged
+      ? t.report.windowUse(before, after, model.displayName, n(model.contextWindow))
+      : negligible
+        ? t.report.windowNegligible(n(result.tokensAfter), model.displayName, n(model.contextWindow))
+        : t.report.windowUnmoved(after, model.displayName, n(model.contextWindow)),
+    { tone: 'dim' },
   );
-  console.log(`  ${c.dim(namedScenario ? t.report.tokensOnlyAskedFor() : t.report.tokensOnlyCost())}`);
+  draw.text(namedScenario ? t.report.tokensOnlyAskedFor() : t.report.tokensOnlyCost(), { tone: 'dim' });
+  draw.print();
 }
 
 /**
@@ -1423,7 +1654,6 @@ function printRest(
   showDiff: boolean,
   t: CliMessages,
   examplesReview: ExampleReview | null,
-  n: (v: number) => string,
 ): void {
   if (examplesReview && examplesReview.groups.length > 0) {
     console.log();
@@ -1459,23 +1689,6 @@ function printRest(
 function truncate(text: string, max: number): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   return clean.length <= max ? clean : `${clean.slice(0, max - 1)}\u2026`;
-}
-
-/** Wraps a paragraph to a given width. */
-function wrap(text: string, width: number, indent: string): string {
-  const words = text.split(/\s+/);
-  const lines: string[] = [];
-  let line = '';
-  for (const word of words) {
-    if (line.length + word.length + 1 > width) {
-      lines.push(line);
-      line = word;
-    } else {
-      line = line ? `${line} ${word}` : word;
-    }
-  }
-  if (line) lines.push(line);
-  return lines.join(`\n${indent}`);
 }
 
 // --------------------------------------------------------------------------
@@ -1627,12 +1840,7 @@ async function commandWhere(
   console.log(
     `  ${host.displayName}${host.evidence ? c.dim(` (${host.evidence})`) : ''}`,
   );
-  // The reason this is worth printing at all. Inside a flat plan the monthly
-  // figure Trazum computes is arithmetic about tokens, not money anybody gets
-  // back, and saying so is more useful than saying nothing.
-  if (host.billing === 'subscription') {
-    console.log(`  ${c.yellow(t.where.subscription(host.displayName))}`);
-  }
+  console.log(`  ${c.dim(t.where.billingUnknown(host.displayName))}`);
 
   const target = args.positional[0];
   if (target === undefined) {
@@ -1764,7 +1972,7 @@ const VERSION: string = (() => {
   }
 })();
 
-const FEEDBACK_REPO = 'https://github.com/Davmunrey/Trazum';
+const FEEDBACK_REPO = 'https://github.com/TrazumAPP/Trazum';
 
 /** Problems listed before the rest are counted. A wall of them helps nobody. */
 const MAX_CONFORM_PROBLEMS = 20;
@@ -1812,9 +2020,7 @@ function renderInit(proposal: InitProposal, ctx: InitRenderContext): void {
 
   // 1. Where this is running.
   console.log(`  ${t.init.host(ctx.host.displayName)}`);
-  if (ctx.host.billing === 'subscription') {
-    console.log(`  ${c.yellow(t.where.subscription(ctx.host.displayName))}`);
-  }
+  console.log(`  ${c.dim(t.where.billingUnknown(ctx.host.displayName))}`);
 
   // 2. The prompts.
   console.log(
@@ -2068,7 +2274,7 @@ async function commandInit(
               .sort()
               .map((name) => join(root, readable.where, name));
       if (files.length > 0) {
-        const texts = await Promise.all(files.map((file) => readUsageLog(file, t)));
+        const texts = await Promise.all(files.map((file) => readUsageLogOnly(file, t)));
         measured = profileUsage(texts.join('\n'), { catalogue: pricing });
       }
     } catch (error) {
@@ -2678,10 +2884,38 @@ async function commandWrite(args: Args, t: CliMessages): Promise<void> {
  * exists to refuse, and it does not get an exception for being convenient.
  */
 function projectLabelFor(file: string): string | undefined {
-  const folder = dirname(resolvePath(file)).split('/').pop();
+  const folder = projectFolderOf(file).split('/').pop();
   if (folder === undefined || folder === '') return undefined;
   const trimmed = folder.replace(/^-+/, '');
   return trimmed !== '' ? trimmed : folder;
+}
+
+/**
+ * The project folder a transcript belongs to, which is not always its parent.
+ *
+ * A session's own transcript sits in the project folder,
+ * `<project>/<session>.jsonl`, and everything the session spawned sits in a
+ * folder named after it: subagents at `<project>/<session>/subagents/…`,
+ * workflow agents at `<project>/<session>/subagents/workflows/wf_…/…`. The
+ * parent of those is `subagents` or `wf_…`, and labelling by it filed a
+ * session's subagent spend under projects that never existed: measured on
+ * this repository's own transcripts, a quarter of a $569 bill under six
+ * `wf_` names.
+ *
+ * So the folder is found the way Claude Code lays it out, not by a name: the
+ * nearest ancestor that has a transcript of its own name beside it is the
+ * session's folder, and the project is its parent. A transcript with no such
+ * ancestor is a session's own, and its parent is the project, as before.
+ */
+function projectFolderOf(file: string): string {
+  const parent = dirname(resolvePath(file));
+  let dir = parent;
+  for (;;) {
+    const up = dirname(dir);
+    if (up === dir) return parent;
+    if (existsSync(`${dir}.jsonl`)) return up;
+    dir = up;
+  }
 }
 
 
@@ -2808,6 +3042,44 @@ async function openrouterWorkspaceRulesFrom(
     rules.push({ workspace: rule.workspace, label: rule.label });
   }
   if (rules.length === 0) throw new Error(t.fromOpenrouter.rulesEmpty(file));
+  return rules;
+}
+
+/**
+ * The project mapping `from-ccusage` labels a ccusage report by, under the
+ * refusals the other mappings have. A project here is the folder
+ * name ccusage reports (`-home-dana-acme-payroll`), which is a path: the
+ * person writes the label it becomes, and nothing else of it is written out.
+ */
+async function ccusageProjectRulesFrom(
+  file: string | undefined,
+  t: CliMessages,
+): Promise<CcusageProjectLabel[] | undefined> {
+  if (file === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(file, 'utf8'));
+  } catch {
+    throw new Error(t.fromCcusage.rulesUnreadable(file));
+  }
+  if (!Array.isArray(parsed)) throw new Error(t.fromCcusage.rulesUnreadable(file));
+
+  const rules: CcusageProjectLabel[] = [];
+  for (const [at, entry] of parsed.entries()) {
+    const rule = entry as Record<string, unknown> | null;
+    if (
+      typeof rule !== 'object'
+      || rule === null
+      || typeof rule.project !== 'string'
+      || rule.project === ''
+      || typeof rule.label !== 'string'
+      || rule.label === ''
+    ) {
+      throw new Error(t.fromCcusage.ruleBad(file, at));
+    }
+    rules.push({ project: rule.project, label: rule.label });
+  }
+  if (rules.length === 0) throw new Error(t.fromCcusage.rulesEmpty(file));
   return rules;
 }
 
@@ -3153,7 +3425,7 @@ async function commandFromClaudeCode(args: Args, t: CliMessages): Promise<void> 
 }
 
 /**
- * `trazum receipt <usage.jsonl|dir>` — the bill's counts, with the provenance
+ * `trazum receipt <usage.jsonl>` — the bill's counts, with the provenance
  * of every figure attached.
  *
  * A profile answers a question on the terminal that ran it. The same figures
@@ -3201,7 +3473,10 @@ async function commandReconcile(args: Args, t: CliMessages): Promise<void> {
   const against = stringFlag(args, 'against');
   if (against === undefined) throw new Error(t.reconcile.noReport());
 
-  let receipt: { total?: { usd?: unknown }; span?: { fromMs?: unknown; toMs?: unknown } };
+  let receipt: {
+    total?: { usd?: unknown; batchUsd?: unknown; webSearchUsd?: unknown };
+    span?: { fromMs?: unknown; toMs?: unknown };
+  };
   try {
     receipt = JSON.parse(await readFile(file, 'utf8'));
   } catch {
@@ -3226,7 +3501,19 @@ async function commandReconcile(args: Args, t: CliMessages): Promise<void> {
   const billed = openai ?? anthropicCostReport(billedText);
   if (billed.unparseable) throw new Error(t.reconcile.notAReport(against));
 
-  const answer = reconcile({ usd, fromMs, toMs }, billed);
+  /* The receipt's own batch and search figures, when it is new enough to carry them. */
+  const figure = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  const batchUsd = figure(receipt.total?.batchUsd);
+  const webSearchUsd = figure(receipt.total?.webSearchUsd);
+  const answer = reconcile(
+    {
+      usd, fromMs, toMs,
+      ...(batchUsd === undefined ? {} : { batchUsd }),
+      ...(webSearchUsd === undefined ? {} : { webSearchUsd }),
+    },
+    billed,
+  );
   const json = JSON.stringify(answer, null, 2);
 
   const out = stringFlag(args, 'out') ?? stringFlag(args, 'o');
@@ -3258,8 +3545,15 @@ async function commandReconcile(args: Args, t: CliMessages): Promise<void> {
 
   console.error(t.reconcile.summary(answer.computedUsd, answer.billedUsd, answer.differenceUsd));
   if (answer.attributable) {
-    if (answer.notTokensUsd !== 0) console.error(t.reconcile.notTokens(answer.notTokensUsd));
-    if (answer.batchUsd !== 0) console.error(t.reconcile.batch(answer.batchUsd));
+    if (answer.notTokensUsd !== 0 || (answer.computedWebSearchUsd ?? 0) !== 0) {
+      console.error(t.reconcile.notTokens(answer.notTokensUsd, answer.computedWebSearchUsd ?? 0));
+    }
+    if (answer.batchUsd !== 0 || (answer.computedBatchUsd ?? 0) !== 0) {
+      console.error(t.reconcile.batch(answer.batchUsd, answer.computedBatchUsd ?? 0));
+    }
+    if (!answer.computedSplitKnown && (answer.batchUsd !== 0 || answer.notTokensUsd !== 0)) {
+      console.error(t.reconcile.splitUnknown());
+    }
     console.error(t.reconcile.remainder(answer.remainderUsd));
     if (!answer.batchSeparable) console.error(t.reconcile.batchNotSeparable());
     if (openai !== null && openai.unknownUnitUsd !== 0) {
@@ -3272,6 +3566,117 @@ async function commandReconcile(args: Args, t: CliMessages): Promise<void> {
   if (billed.unreadableAmount > 0) console.error(t.reconcile.unreadableAmount(billed.unreadableAmount));
 }
 
+/**
+ * The period a bill or a receipt covers, from `--since`/`--until`.
+ *
+ * `profile`'s window, read the same way: a UTC day, a timestamp, a relative
+ * window or `now`; a bare day is the whole of it, and the window is half-open
+ * underneath, so two adjacent periods share no call and add up to the whole.
+ * Refused before any file is read: a bad date found after the receipt printed
+ * would end a run that looked finished with an error. `words` is the window as
+ * typed, for the documents to print, because rendering the internal exclusive
+ * bound would name the day after the one asked for.
+ */
+function billingPeriod(
+  args: Args,
+  t: CliMessages,
+  zone?: string,
+): { sinceMs?: number; untilMs?: number; relative: boolean; words?: { since: string; until: string } } {
+  const now = Date.now();
+  const since = parseWhen(args, 'since', false, t, now, zone);
+  const until = parseWhen(args, 'until', true, t, now, zone);
+  if (since.ms !== undefined && until.ms !== undefined && since.ms >= until.ms) {
+    throw new Error(t.profile.sinceAfterUntil());
+  }
+  if (since.ms === undefined && until.ms === undefined) return { relative: false };
+  return {
+    ...(since.ms !== undefined ? { sinceMs: since.ms } : {}),
+    ...(until.ms !== undefined ? { untilMs: until.ms } : {}),
+    relative: since.relative || until.relative,
+    words: { since: stringFlag(args, 'since') ?? '—', until: stringFlag(args, 'until') ?? '—' },
+  };
+}
+
+/**
+ * A period with nothing in it is refused, never billed at $0: that reads as
+ * "this month was free" when it means the dates missed the log. Said against
+ * what was read, so the fix is in the message.
+ */
+function refuseEmptyPeriod(
+  text: string,
+  report: UsageProfileReport,
+  period: ReturnType<typeof billingPeriod>,
+  pricing: PricingCatalogue,
+  t: CliMessages,
+  zone?: string,
+  rows: { counting: BillCounting; covers: ReadonlyArray<{ fromMs: number; toMs: number }> } = { counting: 'calls', covers: [] },
+): void {
+  if (period.words === undefined || report.total.calls > 0 || report.unpriced.calls > 0) return;
+  const whole = profileUsage(text, { catalogue: pricing });
+  if (whole.total.calls === 0 && whole.unpriced.calls === 0) return;
+  /* A ccusage row covers its whole period, not only the instant it is dated at. */
+  const span = spanWith(whole.span, rows.covers);
+  if (span === null) throw new Error(t.profile.windowNeedsClock());
+  const from = zone === undefined ? dayOf(span.fromMs) : dayInZone(span.fromMs, zone);
+  const to = zone === undefined ? dayOf(span.toMs) : dayInZone(span.toMs, zone);
+  throw new Error(
+    `${rows.counting === 'calls' ? t.bill.windowMatchesNothing(from, to) : t.bill.windowMatchesNothingRows(from, to, rows.counting === 'mixed')}${period.relative ? ` ${t.profile.windowRelativeEmpty()}` : ''}`,
+  );
+}
+
+/** A report's span, widened to what the ccusage rows in it cover. */
+function spanWith(
+  span: { fromMs: number; toMs: number } | null,
+  covers: ReadonlyArray<{ fromMs: number; toMs: number }>,
+): { fromMs: number; toMs: number } | null {
+  let out = span;
+  for (const covered of covers) {
+    out = out === null ? { ...covered } : { fromMs: Math.min(out.fromMs, covered.fromMs), toMs: Math.max(out.toMs, covered.toMs) };
+  }
+  return out;
+}
+
+/**
+ * What `bill` will not do to a ccusage report (#786). Each of its rows is the
+ * total of a whole day, week, month or session and does not say how it was
+ * spread across it, so nothing here may present it as finer than that:
+ *
+ * - `--timezone`: ccusage cut its days in the zone it ran in, and a row moved
+ *   to another zone would land whole on another day.
+ * - The side files that count calls and split by day: Markdown, HTML, PDF,
+ *   CSV, OTLP and Prometheus. The statement and the receipt bill the rows.
+ * - A `--since`/`--until` edge inside a row, or a `--by` unit that would split
+ *   one: either would bill a row's total as if it fell on one side.
+ *
+ * Refused before anything is written, so a refusal never follows a file.
+ */
+function refuseCcusageCuts(
+  args: Args,
+  conversions: readonly CcusageConversion[],
+  zone: string | undefined,
+  period: ReturnType<typeof billingPeriod>,
+  by: BillPeriodUnit | undefined,
+  t: CliMessages,
+): void {
+  if (conversions.length === 0) return;
+  if (zone !== undefined) throw new Error(t.bill.ccusageTimezone());
+  for (const flag of ['markdown-out', 'html-out', 'pdf-out', 'csv-out', 'otlp-out', 'prom-out']) {
+    if (args.flags.has(flag)) throw new Error(t.bill.ccusageSideFile(`--${flag}`));
+  }
+  for (const conversion of conversions) {
+    if (conversion.report === null) continue;
+    const window = ccusageRowsCut(conversion.spans, {
+      ...(period.sinceMs !== undefined ? { sinceMs: period.sinceMs } : {}),
+      ...(period.untilMs !== undefined ? { untilMs: period.untilMs } : {}),
+    });
+    if (window.rows > 0) throw new Error(t.bill.ccusageWindowCuts(window.rows, window.startUnknown, conversion.report));
+    if (by !== undefined) {
+      const split = ccusageRowsCut(conversion.spans, { unit: by });
+      if (split.rows > 0) throw new Error(t.bill.ccusageByCuts(by, split.rows, split.startUnknown, conversion.report));
+    }
+  }
+}
+
 async function commandReceipt(
   args: Args,
   pricing: PricingCatalogue,
@@ -3279,9 +3684,15 @@ async function commandReceipt(
 ): Promise<void> {
   const file = args.positional[0];
   if (file === undefined) throw new Error(t.receipt.noLog());
+  const period = billingPeriod(args, t);
 
-  const text = await readUsageLog(file, t);
-  const report = profileUsage(text, { catalogue: pricing });
+  const text = await readUsageLogOnly(file, t);
+  const report = profileUsage(text, {
+    catalogue: pricing,
+    ...(period.sinceMs !== undefined ? { sinceMs: period.sinceMs } : {}),
+    ...(period.untilMs !== undefined ? { untilMs: period.untilMs } : {}),
+  });
+  refuseEmptyPeriod(text, report, period, pricing, t);
   const document = receiptFrom(
     report,
     pricing,
@@ -3307,7 +3718,7 @@ async function commandReceipt(
  * reader is told and what the file carries cannot drift apart. Shared with
  * `bill`, which ends on the same receipt.
  */
-function printReceiptSummary(document: ReceiptDocument, t: CliMessages): void {
+function printReceiptSummary(document: ReceiptDocument, t: CliMessages, counting: BillCounting = 'calls'): void {
   if (document.lines.length === 0) {
     console.error(t.receipt.nothingToBill());
   } else {
@@ -3315,45 +3726,64 @@ function printReceiptSummary(document: ReceiptDocument, t: CliMessages): void {
   }
 
   for (const gap of document.gaps) {
-    if (gap.kind === 'unpriced') console.error(t.receipt.unpriced(gap.models.length, gap.calls));
+    if (gap.kind === 'unpriced') {
+      console.error(
+        counting === 'calls' ? t.receipt.unpriced(gap.models.length, gap.calls) : t.receipt.unpricedRecords(gap.models.length, gap.calls),
+      );
+    }
     if (gap.kind === 'unread-lines') console.error(t.receipt.unread(gap.count));
     if (gap.kind === 'no-clock') console.error(t.receipt.noClock());
+    if (gap.kind === 'undated-excluded') console.error(t.receipt.undatedExcluded(gap.calls));
+    if (gap.kind === 'tier-ceiling') {
+      console.error(
+        t.profile.tierCeiling(gap.calls, gap.models.join(', '), formatUsd(gap.ceilingUsd), formatUsd(gap.floorUsd)),
+      );
+    }
+    if (gap.kind === 'unpriced-web-search') {
+      console.error(t.receipt.unpricedWebSearch(gap.requests, gap.models.join(', ')));
+    }
   }
+  /*
+   * Priced searches are not a gap: they are in the total. Said once anyway,
+   * because a per-search fee is a line nobody expects on a token bill, and a
+   * total that grew by it with nothing on screen reads as a pricing error.
+   */
+  const searches = document.lines.reduce((sum, line) => sum + line.webSearchRequests, 0);
+  const searchUsd = document.lines.reduce((sum, line) => sum + line.money.webSearchUsd, 0);
+  if (searches > 0) console.error(t.receipt.webSearch(searches, formatUsd(searchUsd)));
 }
 
-/** The shapes `bill` can tell apart from a file's own text. */
-type UsageSource =
-  | 'claude-code'
-  | 'otel'
-  | 'litellm'
-  | 'helicone'
-  | 'langsmith'
-  | 'anthropic-usage'
-  | 'openai-usage'
-  | 'openrouter'
-  | 'usage-log';
-
 /**
- * Which shapes claim a text. Every sniffer is asked, not the first that says
- * yes: a file two shapes claim is a file this must not convert, because
- * whichever it picked would be a guess wearing a result's clothes.
+ * A usage log, for a command that reads nothing else.
+ *
+ * `profile` handed a Claude Code session answered "No usage records in that
+ * file, 84 lines could not be read", which reads as a broken file, while
+ * `bill` reads the same file as it is. So the shapes `bill` tells apart are
+ * asked here too, and a file one of them claims is refused by name, with the
+ * two commands that do read it. A provider's cost report is pointed at
+ * `reconcile`, and a directory at `bill`, which walks one.
+ *
+ * Asked only when the first line is not already a usage line, so a usage log
+ * pays one parse for it. A file nothing claims is returned as before, and its
+ * unreadable lines are counted where they always were.
+ *
+ * `billPath` is what to name after `trazum bill`: the directory somebody
+ * gave, when the file came out of one.
  */
-function usageSourcesOf(text: string): UsageSource[] {
-  const claims: UsageSource[] = [];
-  if (looksLikeClaudeCodeTranscript(text)) claims.push('claude-code');
-  if (looksLikeOtel(text)) claims.push('otel');
-  if (looksLikeAnthropicUsage(text)) claims.push('anthropic-usage');
-  if (looksLikeOpenaiUsage(text)) claims.push('openai-usage');
-  if (looksLikeOpenrouterActivity(text)) claims.push('openrouter');
-  if (looksLikeHelicone(text)) claims.push('helicone');
-  if (looksLikeLangsmith(text)) claims.push('langsmith');
-  if (looksLikeLiteLlm(text)) claims.push('litellm');
-  if (claims.length > 0) return claims;
-  /* A plain usage log has no signature but its own lines: if the first
-     non-blank one parses as a usage line, that is what it is. */
-  const first = text.split('\n').find((line) => line.trim() !== '');
-  if (first !== undefined && parseUsageLine(first) !== null) claims.push('usage-log');
-  return claims;
+async function readUsageLogOnly(file: string, t: CliMessages, billPath: string = file): Promise<string> {
+  const handle = await open(file, 'r');
+  let text: string;
+  try {
+    if ((await handle.stat()).isDirectory()) throw new Error(t.errors.logIsDirectory(file));
+    text = await readUsageHandle(handle, file, t);
+  } finally {
+    await handle.close();
+  }
+  const not = notAUsageLog(text);
+  if (not === null) return text;
+  if (not.kind === 'shape') throw new Error(t.errors.logIsOtherShape(file, not.shape, not.command, billPath));
+  if (not.kind === 'ambiguous') throw new Error(t.errors.logIsAmbiguous(file, not.shapes.join(', ')));
+  throw new Error(t.errors.logIsCostReport(file));
 }
 
 /**
@@ -3377,43 +3807,225 @@ function usageSourcesOf(text: string): UsageSource[] {
  * a bill rather than usage, and pointed at `reconcile`.
  */
 async function commandBill(args: Args, pricing: PricingCatalogue, t: CliMessages): Promise<void> {
-  const target = args.positional[0];
-  if (target === undefined) throw new Error(t.bill.noPath());
-
-  let info;
+  /* A range of commits asks a different question and prints its own statement (#777). */
+  const gitRange = stringFlag(args, 'git-range');
+  if (gitRange !== undefined) return billGitRange(args, gitRange, pricing, t);
+  if (args.flags.has('delivery')) throw new Error(t.bill.deliveryNeedsRange());
+  /*
+    The statement answers first (#758). What was read, file by file, is a
+    note on the answer, and on a terminal it printed above it: five lines of
+    file names before the total. So when the statement is what stdout gets,
+    those lines are held and written to stderr after it, in the order they
+    came, and on the way out of an error too. A pipe that reads the receipt
+    gets them as it always did, as they happen.
+  */
+  const statement = !boolFlag(args, 'receipt') && boolFlag(args, 'table', process.stdout.isTTY === true);
+  if (!statement) return billBody(args, pricing, t);
+  const held: unknown[][] = [];
+  const write = console.error;
+  console.error = (...line: unknown[]) => {
+    held.push(line);
+  };
   try {
-    info = await stat(target);
-  } catch {
-    throw new Error(t.bill.notFound(target));
-  }
-  const files: string[] = [];
-  if (info.isDirectory()) {
-    const entries = await readdir(target, { recursive: true, withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isFile() && /\.(json|jsonl|ndjson)(\.gz)?$/i.test(entry.name)) {
-        files.push(join(entry.parentPath, entry.name));
-      }
+    await billBody(args, pricing, t);
+  } finally {
+    console.error = write;
+    // Notes on the answer, not the answer: dimmed on a terminal, below the
+    // statement's own notes, and wrapped to the window when there is one. A
+    // line of its own lines, or a pipe, gets the bytes as they came.
+    for (const line of held) {
+      const [only] = line;
+      if (line.length === 1 && typeof only === 'string') {
+        const text = WINDOW && !only.includes('\n') ? wrap(only, MAX_COLUMNS, '') : only;
+        console.error(text.split('\n').map((part) => cErr.dim(part)).join('\n'));
+      } else console.error(...line);
     }
-    files.sort();
-    if (files.length === 0) throw new Error(t.bill.noFiles(target));
+  }
+}
+
+/**
+ * `trazum weekly [<file|dir>...]`: the week in Markdown, for somebody to read
+ * in an issue (#757).
+ *
+ * It reads what `bill` reads, prices the seven days before `--until` and the
+ * seven before those with the same catalogue, and writes the bill, what moved
+ * and the three changes `plan` ranks first. It writes a file or stdout and
+ * nothing else: it holds no GitHub token and makes no call. Where the summary
+ * is posted is the Action's business, and the Action's inputs are the owner's
+ * word for where.
+ *
+ * Every dollar amount and percentage in the finished text is read back against
+ * the two weeks' bills. A summary with one that is in neither is refused and
+ * nothing is written: the number would be read, believed and not re-added.
+ */
+async function commandWeekly(args: Args, pricing: PricingCatalogue, t: CliMessages): Promise<void> {
+  const now = Date.now();
+  const until = parseWhen(args, 'until', true, t, now);
+  const windows = weekWindows(until.ms ?? now);
+  const { lines, ccusageRows } = await gatherUsageLines(args, t);
+  /* A ccusage row is a whole period's total and not a call: the week would
+     cut rows at its edges and count them as calls (#786). */
+  if (ccusageRows > 0) throw new Error(t.weekly.ccusageRows());
+  const text = lines.join('\n');
+  const profileWeek = (week: WeekWindow): UsageProfileReport =>
+    profileUsage(text, { catalogue: pricing, sinceMs: week.sinceMs, untilMs: week.untilMs });
+  const current = profileWeek(windows.current);
+  const previous = profileWeek(windows.previous);
+  const plan = buildPlan(current, billLevers(current, { catalogue: pricing }), pricing.lastReviewed);
+
+  const { markdown, headline } = checkedWeekly(
+    buildWeeklySummary(current, previous, plan, windows),
+    billFigures(current, previous, plan),
+    t,
+  );
+
+  const out = stringFlag(args, 'out') ?? stringFlag(args, 'o');
+  if (out !== undefined) {
+    await writeFile(out, markdown, 'utf8');
+    console.error(t.weekly.wrote(out));
   } else {
-    files.push(target);
+    process.stdout.write(markdown);
+  }
+
+  /*
+    The person at the machine, once the summary is safely written: the same
+    notifier `watch --notify` uses, carrying one sentence of figures that went
+    through the same check as the file. Off unless asked for; where the
+    platform has no notifier it is said and the file stands.
+  */
+  if (boolFlag(args, 'notify')) {
+    const sent = sendNotification(notificationFor([headline]));
+    if (sent.outcome === 'unavailable') console.error(c.yellow(t.weekly.notifyUnavailable(sent.command)));
+    if (sent.outcome === 'failed') console.error(c.yellow(t.weekly.notifyFailed(sent.command, sent.error)));
+  }
+}
+
+/**
+ * What `bill` and `weekly` read: every path given, or every coding agent's own
+ * sessions when none is, converted in memory to the one record shape the
+ * profile reads. Everything said about a file is said here, once, so the two
+ * commands refuse and report the same way.
+ */
+interface GatheredUsage {
+  lines: string[];
+  sources: number;
+  fileCount: number;
+  claudeCodeFiles: number;
+  codexFiles: number;
+  geminiCliFiles: number;
+  codexEvidence: { source: string; basis: string; files: number; duplicates: number; missingModel: number; unsupported: number; unparseable: number };
+  agentLines: Map<AgentId, string[]>;
+  /** The records no coding agent's session folder produced: a log, a provider export, spans. */
+  otherLines: string[];
+  labelledByProject: number;
+  /** Each ccusage report read, for the comparison with ccusage's own figures. */
+  ccusage: CcusageConversion[];
+  /** Records out of ccusage reports: each a row's total for one model, never a call. */
+  ccusageRows: number;
+}
+
+async function gatherUsageLines(args: Args, t: CliMessages): Promise<GatheredUsage> {
+  /*
+    No path is the most common first run, and it used to be a refusal: the
+    person had to know where Claude Code keeps its sessions before the one
+    line on the README worked. Claude Code's own folders are searched
+    instead, and the ones found are named, so nothing is read silently.
+  */
+  let targets = args.positional;
+  if (targets.length === 0) {
+    /*
+      Every coding agent whose sessions this reads, not only Claude Code:
+      somebody who runs Codex or Gemini CLI as well wants one bill, and asking
+      them to know three folder layouts is the friction this default removes.
+      Each folder found is named on its own line, so nothing is read silently.
+    */
+    const { found, tried } = await agentSessionFolders(process.env);
+    if (found.length === 0) throw new Error(t.bill.noPath(tried.join(', ')));
+    for (const { agent, path } of found) console.error(t.bill.defaultPathFor(AGENT_NAMES[agent], path));
+    targets = found.map(({ path }) => path);
+  }
+
+  /*
+    Every path given, files and directories alike, because a shell glob hands
+    over many and reading the first was a bill missing the rest. A file named
+    twice (a directory and a file inside it) is read once: counting it twice
+    would be the opposite mistake.
+  */
+  const files: string[] = [];
+  const seen = new Set<string>();
+  /* Reached through a directory: where a project folder can name the work. */
+  const walked = new Set<string>();
+  const add = (file: string, fromDirectory: boolean): void => {
+    const key = resolvePath(file);
+    if (fromDirectory) walked.add(file);
+    if (seen.has(key)) return;
+    seen.add(key);
+    files.push(file);
+  };
+  for (const target of targets) {
+    let info;
+    try {
+      info = await stat(target);
+    } catch {
+      throw new Error(t.bill.notFound(target));
+    }
+    if (info.isDirectory()) {
+      const entries = await readdir(target, { recursive: true, withFileTypes: true });
+      const found = entries
+        .filter((entry) => entry.isFile() && isUsageLogName(entry.name))
+        .map((entry) => join(entry.parentPath, entry.name))
+        .sort();
+      if (found.length === 0) throw new Error(t.bill.noFiles(target));
+      for (const file of found) add(file, true);
+    } else {
+      add(target, false);
+    }
   }
 
   const label = stringFlag(args, 'label');
   const withLabel = label === undefined ? {} : { label };
+  /*
+    Claude Code keeps one folder per project, and "per project" is the
+    question this door is for. `from-claude-code` has labelled a directory by
+    its project folders since 1.77; `bill` read the same transcripts with no
+    label at all, so the bill it printed could not say which project spent
+    the money. Same default, same function, same way to decline.
+  */
+  const labelFromProject = boolFlag(args, 'label-from-project', true);
+  let labelledByProject = 0;
+  /* Claude Code transcripts read: their money is an API-rate equivalent. */
+  let claudeCodeFiles = 0;
+  let codexFiles = 0;
+  let geminiCliFiles = 0;
+  let geminiRemainder = 0;
+  /* Each agent's own records, so a bill that read more than one can say which spent what. */
+  const agentLines = new Map<AgentId, string[]>();
+  const otherLines: string[] = [];
+  const ccusage: CcusageConversion[] = [];
+  let ccusageRows = 0;
+  const codexEvidence = { source: 'codex', basis: 'api-equivalent-telemetry', files: 0, duplicates: 0, missingModel: 0, unsupported: 0, unparseable: 0 };
   const lines: string[] = [];
   let sources = 0;
+  /*
+    One line per file is right for a handful and noise for a Claude Code
+    folder of hundreds. Past a handful, the lines are per shape, and the
+    files no shape claims are named for the first few and counted after.
+  */
+  const perFile = files.length <= 8;
+  const unclaimed: string[] = [];
+  /* The folders of the Claude Code sessions read, `<project>/<session>`, where the session keeps its other files. */
+  const sessionFolders = new Set<string>();
+  const byShape = new Map<UsageShape, { files: number; records: number | null; leftOut: number }>();
 
   for (const file of files) {
     const text = await readUsageLog(file, t);
-    const claims = usageSourcesOf(text);
+    const claims = usageShapesOf(text);
 
     if (claims.length === 0) {
       if (looksLikeAnthropicCost(text) || looksLikeOpenaiCost(text)) {
         console.error(t.bill.costReport(file));
       } else {
-        console.error(t.bill.unknown(file));
+        unclaimed.push(file);
       }
       continue;
     }
@@ -3427,10 +4039,40 @@ async function commandBill(args: Args, pricing: PricingCatalogue, t: CliMessages
     let records: unknown[] = [];
     let leftOut = 0;
     switch (shape) {
+      case 'codex': {
+        codexFiles += 1;
+        const c = codexRecords(text, withLabel);
+        codexEvidence.files += 1;
+        codexEvidence.duplicates += c.duplicates;
+        codexEvidence.missingModel += c.missingModel;
+        codexEvidence.unsupported += c.unsupported;
+        codexEvidence.unparseable += c.unparseable;
+        records = c.records;
+        leftOut = c.missingModel + c.unsupported + c.unparseable;
+        if (leftOut > 0) console.error(t.fromCodex.gaps(c.missingModel, c.unsupported, c.unparseable));
+        break;
+      }
+      case 'gemini-cli': {
+        geminiCliFiles += 1;
+        const project =
+          label === undefined && labelFromProject && walked.has(file) ? await geminiProjectLabelFor(file) : undefined;
+        if (project !== undefined && project !== '') labelledByProject += 1;
+        const c = geminiCliRecords(text, project !== undefined && project !== '' ? { label: project } : withLabel);
+        records = c.records;
+        leftOut = c.missingModel + c.unsupported + c.unparseable;
+        geminiRemainder += c.remainderAsOutput;
+        if (leftOut > 0) console.error(t.fromGeminiCli.gaps(c.missingModel, c.unsupported, c.unparseable));
+        break;
+      }
       case 'claude-code': {
-        const c = claudeCodeRecords(text, withLabel);
+        claudeCodeFiles += 1;
+        const project =
+          label === undefined && labelFromProject && walked.has(file) ? projectLabelFor(file) : undefined;
+        if (project !== undefined && project !== '') labelledByProject += 1;
+        const c = claudeCodeRecords(text, project !== undefined && project !== '' ? { label: project } : withLabel);
         records = c.records;
         leftOut = c.assistantWithoutUsage + c.unparseable;
+        sessionFolders.add(resolvePath(file).replace(/\.jsonl$/, ''));
         break;
       }
       case 'otel': {
@@ -3460,7 +4102,7 @@ async function commandBill(args: Args, pricing: PricingCatalogue, t: CliMessages
       case 'anthropic-usage': {
         const c = anthropicUsageRecords(text, withLabel);
         records = c.records;
-        leftOut = c.unnamedModel + c.nonStandardTier;
+        leftOut = c.unnamedModel + c.nonStandardTier + c.fastUnpriced;
         break;
       }
       case 'openai-usage': {
@@ -3469,39 +4111,443 @@ async function commandBill(args: Args, pricing: PricingCatalogue, t: CliMessages
         leftOut = c.unnamedModel + c.batch + c.nonDefaultTier + c.unsplitRows;
         break;
       }
+      case 'batch-results': {
+        /* A provider's Batch API results: every billed line at the batch rate,
+           and the requests the provider says it did not bill left out. */
+        const c = batchResultRecords(text, withLabel);
+        records = c.records;
+        leftOut = c.unpriceable + c.unparseable;
+        break;
+      }
       case 'openrouter': {
         const c = openrouterActivityRecords(text, withLabel);
         records = c.records;
         leftOut = c.unnamedModel + c.undatedRows;
         break;
       }
+      case 'ccusage': {
+        /* ccusage's report: its counts, never its dollars, and never its
+           project folders, which are paths. `--label` is the one label it
+           takes here; `from-ccusage --label-by-project` labels by project. */
+        const c = ccusageRecords(text, withLabel);
+        ccusage.push(c);
+        ccusageRows += c.records.length;
+        records = c.records;
+        leftOut = c.unnamedModel + c.unreadable + c.rowsWithoutBreakdown + c.undatedRows + c.fastUnpriced;
+        break;
+      }
       case 'usage-log': {
         /* Already the shape every door reads: passed through line by line,
            and what does not parse is the receipt's own unread-lines gap. */
-        for (const line of text.split('\n')) if (line.trim() !== '') lines.push(line);
+        for (const line of text.split('\n')) {
+          if (line.trim() === '') continue;
+          lines.push(line);
+          otherLines.push(line);
+        }
         break;
       }
     }
     for (const record of records) lines.push(JSON.stringify(record));
+    if (shape === 'claude-code' || shape === 'codex' || shape === 'gemini-cli') {
+      const own = agentLines.get(shape) ?? [];
+      for (const record of records) own.push(JSON.stringify(record));
+      agentLines.set(shape, own);
+    } else {
+      for (const record of records) otherLines.push(JSON.stringify(record));
+    }
     sources += 1;
-    console.error(t.bill.file(file, shape, shape === 'usage-log' ? null : records.length, leftOut));
+    const count = shape === 'usage-log' ? null : records.length;
+    if (perFile) {
+      console.error(t.bill.file(file, shape, count, leftOut, SHAPE_COMMAND[shape]));
+    } else {
+      const sum = byShape.get(shape) ?? { files: 0, records: count === null ? null : 0, leftOut: 0 };
+      sum.files += 1;
+      if (sum.records !== null && count !== null) sum.records += count;
+      sum.leftOut += leftOut;
+      byShape.set(shape, sum);
+    }
   }
+  for (const [shape, sum] of byShape) {
+    console.error(t.bill.shapeSummary(shape, sum.files, sum.records, sum.leftOut, SHAPE_COMMAND[shape]));
+  }
+  /*
+    A Claude Code session keeps more than its transcript in the folder named
+    after it: each subagent's metadata and prompt prefix, each workflow's
+    journal and script, tool output too long for the transcript. None of it is
+    usage, and naming each as a file no shape claims made a first bill read as
+    a hundred and fifty things gone wrong. Counted once instead, and only
+    inside the folder of a session that was read, so a file anywhere else is
+    still named.
+  */
+  const insideSession = (file: string): boolean => {
+    let dir = dirname(resolvePath(file));
+    for (;;) {
+      if (sessionFolders.has(dir)) return true;
+      const up = dirname(dir);
+      if (up === dir) return false;
+      dir = up;
+    }
+  };
+  const sideFiles = unclaimed.filter(insideSession).length;
+  const unknown = unclaimed.filter((file) => !insideSession(file));
+  if (sideFiles > 0) console.error(t.bill.sessionSideFiles(sideFiles));
+  const named = perFile ? unknown : unknown.slice(0, 3);
+  for (const file of named) console.error(t.bill.unknown(file));
+  if (unknown.length > named.length) console.error(t.bill.unknownMore(unknown.length - named.length));
+  if (labelledByProject > 0) console.error(t.bill.labelledByProject(labelledByProject));
+  if (geminiRemainder > 0) console.error(t.fromGeminiCli.remainder(geminiRemainder));
 
   if (sources === 0) throw new Error(t.bill.nothingRead());
+  return { lines, sources, fileCount: files.length, claudeCodeFiles, codexFiles, geminiCliFiles, codexEvidence, agentLines, otherLines, labelledByProject, ccusage, ccusageRows };
+}
 
-  const report = profileUsage(lines.join('\n'), { catalogue: pricing });
+/**
+ * `trazum bill --git-range <range>` (#777): what was recorded in this
+ * repository's Claude Code sessions between the first and the last commit of
+ * the range. The reasoning, and what the figure is not, is in `bill-range.ts`.
+ *
+ * Every flag that would set the period, the project or a file to write is
+ * refused rather than ignored: a `--since` quietly overridden by the commits
+ * would put a different period on the page than the one asked for.
+ */
+async function billGitRange(args: Args, range: string, pricing: PricingCatalogue, t: CliMessages): Promise<void> {
+  for (const flag of ['since', 'until', 'label', 'by', 'agent', 'timezone', 'out', 'receipt', 'send', 'table', 'stamp', 'html-out', 'pdf-out', 'markdown-out', 'csv-out', 'csv-shape', 'otlp-out', 'prom-out']) {
+    if (args.flags.has(flag)) throw new Error(t.bill.rangeConflict(`--${flag}`));
+  }
+  if (!boolFlag(args, 'label-from-project', true)) throw new Error(t.bill.rangeConflict('--no-label-from-project'));
+
+  const cwd = process.cwd();
+  if (!gitAvailable(cwd)) throw new Error(t.bill.rangeNoGit());
+  const root = repositoryRoot(cwd);
+  if (root === null) throw new Error(t.bill.rangeNoRepository());
+  let times;
+  try {
+    times = commitTimes(range, { cwd: root });
+  } catch (error) {
+    if (error instanceof GitUnavailableError) throw new Error(t.bill.rangeNoGit());
+    throw error;
+  }
+  if (times === null) throw new Error(t.bill.rangeBad(range));
+  const window = windowOf(times);
+  if (window === null) throw new Error(t.bill.rangeEmpty(range));
+
+  const gathered = await gatherUsageLines(args, t);
+  const claudeCodeLines = gathered.agentLines.get('claude-code') ?? [];
+  const otherSources =
+    (gathered.agentLines.get('codex')?.length ?? 0) + (gathered.agentLines.get('gemini-cli')?.length ?? 0) + gathered.otherLines.length;
+  const project = projectLabelOfRoot(root);
+  const answer = billRange({ claudeCodeLines, otherSources, project, window, catalogue: pricing });
+  if (answer.projectRecords === 0) throw new Error(t.bill.rangeNoProject());
+
+  /* `--delivery`: what git shows landed in the same range, as counts (#825). */
+  let delivery: ReturnType<typeof rangeDelivery> = null;
+  if (boolFlag(args, 'delivery')) {
+    try {
+      delivery = rangeDelivery(range, { cwd: root });
+    } catch (error) {
+      if (error instanceof GitUnavailableError) throw new Error(t.bill.rangeNoGit());
+      throw error;
+    }
+  }
+
+  const at = (ms: number): string => new Date(ms).toISOString().replace('.000Z', 'Z');
+  const out: string[] = [
+    '',
+    t.bill.rangeHeading(range),
+    '',
+    t.bill.rangeWindow(at(window.fromMs), at(window.toMs), window.commits),
+    answer.inside.sessions > 0
+      ? t.bill.rangeInside(formatUsd(answer.inside.usd), answer.inside.calls, answer.inside.sessions)
+      : t.bill.rangeNothingInside(),
+  ];
+  if (answer.straddling.length > 0) {
+    out.push('', t.bill.rangeStraddleHeading(answer.straddling.length));
+    for (const s of answer.straddling) {
+      out.push(t.bill.rangeStraddleRow(s.session, at(s.firstMs), at(s.lastMs), formatUsd(s.insideUsd), s.insideCalls, formatUsd(s.outsideUsd), s.outsideCalls));
+    }
+  } else {
+    out.push('', t.bill.rangeNoStraddle());
+  }
+  out.push('', t.bill.rangeMeaning());
+  const left = answer.leftOut;
+  out.push(t.bill.rangeLeftOut(answer.outsideCalls, left.otherProjects, left.otherSources, left.undated));
+  if (answer.inside.unpricedCalls > 0) out.push(t.bill.rangeUnpriced(answer.inside.unpricedCalls));
+  /* After everything the plain view prints, so the flag only adds lines at the end (#825). */
+  if (delivery !== null) {
+    out.push('', t.bill.rangeDelivered(delivery.commits, delivery.merges, delivery.pullRequests, delivery.days));
+    if (answer.inside.sessions > 0) {
+      const per = perDelivery(answer.inside.usd, delivery);
+      const fmt = (usd: number | null): string | null => (usd === null ? null : formatUsd(usd));
+      out.push(t.bill.rangeDividedBy(fmt(per.perCommit), fmt(per.perPullRequest), fmt(per.perDay)));
+    } else {
+      out.push(t.bill.rangeDividedNothing());
+    }
+  }
+  out.push('');
+  console.log(out.join('\n'));
+  if (gathered.claudeCodeFiles > 0) console.error(t.bill.apiEquivalent());
+}
+
+/** The ids `--agent` takes: the ones `bill` names each agent's records by. */
+const agentIds = (): AgentId[] => Object.keys(AGENT_NAMES) as AgentId[];
+
+/**
+ * `bill --agent <name>`, checked: an id (`claude-code`) or the name the bill
+ * prints (`Claude Code`), in any case. An agent it does not know is refused by
+ * name, with the ones it does, never read as "no records".
+ */
+function agentFlagOf(args: Args, t: CliMessages): AgentId | undefined {
+  const raw = stringFlag(args, 'agent');
+  if (raw === undefined) return undefined;
+  const wanted = raw.trim().toLowerCase();
+  const found = agentIds().find((id) => id === wanted || AGENT_NAMES[id].toLowerCase() === wanted);
+  if (found === undefined) throw new Error(t.bill.badAgent(raw, agentIds().join(', ')));
+  return found;
+}
+
+/**
+ * `bill --timezone <zone>`, checked, and refused beside the outputs that cut
+ * their days in UTC: those would print days that are not the ones the flag
+ * asked for. The receipt and the statement are not among them. The receipt
+ * holds instants and no day; the statement is the one that is cut.
+ */
+function zoneFlagOf(args: Args, t: CliMessages, csvShape: ProfileCsvShape): string | undefined {
+  const raw = stringFlag(args, 'timezone');
+  if (raw === undefined) return undefined;
+  const zone = canonicalZone(raw);
+  if (zone === null) throw new Error(t.bill.badTimezone(raw));
+  for (const flag of ['otlp-out', 'prom-out', 'markdown-out', 'html-out', 'pdf-out']) {
+    if (args.flags.has(flag)) throw new Error(t.bill.timezoneConflict(`--${flag}`));
+  }
+  if (args.flags.has('csv-out') && csvShape !== 'slice') throw new Error(t.bill.timezoneConflict(`--csv-out --csv-shape ${csvShape}`));
+  return zone;
+}
+
+/**
+ * The priced, dated calls of a bill by day in `zone`: each day's records priced
+ * through the same profile, window and catalogue as the whole, so the days add
+ * up to what the UTC days would have.
+ */
+function zonedSpendByDay(
+  lines: readonly string[],
+  zone: string,
+  pricing: PricingCatalogue,
+  period: ReturnType<typeof billingPeriod>,
+): UsageProfileReport['spendByDay'] {
+  const rows: UsageProfileReport['spendByDay'] = [];
+  for (const [day, own] of [...groupByDayInZone(lines, zone)].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const part = profileUsage(own.join('\n'), {
+      catalogue: pricing,
+      ...(period.sinceMs !== undefined ? { sinceMs: period.sinceMs } : {}),
+      ...(period.untilMs !== undefined ? { untilMs: period.untilMs } : {}),
+    });
+    const calls = part.spendByDay.reduce((sum, d) => sum + d.calls, 0);
+    const usd = part.spendByDay.reduce((sum, d) => sum + d.usd, 0);
+    if (calls > 0) rows.push({ day, calls, usd, topLabel: null, topLabelUsd: 0, byModel: [] });
+  }
+  return rows;
+}
+
+/** `bill --send` could not deliver the receipt. 1 stays what every other failure exits with. */
+const BILL_SEND_FAILED = 3;
+
+async function billBody(args: Args, pricing: PricingCatalogue, t: CliMessages): Promise<void> {
+  /* `--send` posts the receipt, so it is refused without the flag that asks
+     for the receipt, and its URL and key are judged before any file is read:
+     a send that would be refused must not follow a bill that took a minute. */
+  const sendRaw = stringFlag(args, 'send');
+  let sendTarget: { url: URL; key: string | undefined } | null = null;
+  if (sendRaw !== undefined) {
+    if (!boolFlag(args, 'receipt')) throw new Error(t.bill.sendNeedsReceipt());
+    const checked = checkReceiptTarget(sendRaw);
+    if (!checked.ok) throw new Error(t.bill.badSendTarget(checked.reason, RECEIPT_KEY_ENV));
+    sendTarget = { url: checked.url, key: checked.key };
+  }
+  /* Refused before any file is read: a bad shape found after the receipt
+     printed would end a run that looked finished with an error. */
+  const csvShape = csvShapeOf(args, t);
+  /* `--agent` and `--timezone` are judged here too, for the same reason (#826). */
+  const agent = agentFlagOf(args, t);
+  const zone = zoneFlagOf(args, t, csvShape);
+  /* "What did this month cost" is the question a Claude Code folder of a
+     year's sessions answers worst without a period. */
+  const period = billingPeriod(args, t, zone);
+  const byFlag = stringFlag(args, 'by');
+  if (byFlag !== undefined && byFlag !== 'day' && byFlag !== 'week' && byFlag !== 'month') {
+    throw new Error(t.bill.badBy(byFlag));
+  }
+  const by = byFlag as BillPeriodUnit | undefined;
+
+  const gathered = await gatherUsageLines(args, t);
+  const { sources, fileCount, claudeCodeFiles, geminiCliFiles, codexEvidence, labelledByProject } = gathered;
+  /*
+    `--agent` keeps one coding agent's records, the ones `bill` already tells
+    apart by the folder or shape they were read from, and nothing else: a plain
+    log or a provider export belongs to no agent and is left out, counted. What
+    is left out is said on stderr, so a narrower bill never passes for a whole one.
+  */
+  const only = agent === undefined ? null : (gathered.agentLines.get(agent) ?? []);
+  if (agent !== undefined && only !== null) {
+    if (only.length === 0) throw new Error(t.bill.agentNoRecords(AGENT_NAMES[agent], agentIds().join(', ')));
+    console.error(t.bill.agentOnly(AGENT_NAMES[agent], only.length, gathered.lines.length - only.length));
+  }
+  const lines = only ?? gathered.lines;
+  const agentLines = agent === undefined || only === null ? gathered.agentLines : new Map<AgentId, string[]>([[agent, only]]);
+  const otherLines = only === null ? gathered.otherLines : [];
+  const codexFiles = agent === undefined || agent === 'codex' ? gathered.codexFiles : 0;
+  /*
+    A row of a ccusage report is a period's total for one model, not a call:
+    the statement counts rows where every record is one, and says which are
+    which where they are mixed. And a row is not cut: a zone, a window edge or
+    a split that would fall inside one is refused before anything is written.
+  */
+  const ccusageRead = only === null ? gathered.ccusage : [];
+  const ccusageRows = only === null ? gathered.ccusageRows : 0;
+  const counting: BillCounting = ccusageRows === 0 ? 'calls' : ccusageRows === lines.length ? 'rows' : 'mixed';
+  refuseCcusageCuts(args, ccusageRead, zone, period, by, t);
+  const windowed = {
+    ...(period.sinceMs !== undefined ? { sinceMs: period.sinceMs } : {}),
+    ...(period.untilMs !== undefined ? { untilMs: period.untilMs } : {}),
+  };
+  const ccusageCovers = (window: { sinceMs?: number; untilMs?: number }): Array<{ fromMs: number; toMs: number }> =>
+    ccusageRead.flatMap((conversion) => {
+      const covered = ccusageCoverage(conversion.spans, window);
+      return covered === null ? [] : [covered];
+    });
+
+  const text = lines.join('\n');
+  const report = profileUsage(text, {
+    catalogue: pricing,
+    ...(period.sinceMs !== undefined ? { sinceMs: period.sinceMs } : {}),
+    ...(period.untilMs !== undefined ? { untilMs: period.untilMs } : {}),
+  });
+  refuseEmptyPeriod(text, report, period, pricing, t, zone, { counting, covers: ccusageCovers({}) });
   const document = receiptFrom(report, pricing, boolFlag(args, 'stamp') ? { emittedAt: new Date() } : {});
-  const json = JSON.stringify(document, null, 2);
+  const billDocument = codexFiles === 0 ? document : {
+    ...document,
+    importEvidence: [{ ...codexEvidence, complete: codexEvidence.missingModel + codexEvidence.unsupported + codexEvidence.unparseable === 0 }],
+  };
+  const json = JSON.stringify(billDocument, null, 2);
 
+  /*
+    The bill as OTLP metrics, when asked for: a file and nothing sent, the way
+    `doctor --otlp-out` does it. Priced here from the same records through the
+    same `profileUsage`, split by day, project, model and agent; a day still
+    being measured is counted in the payload's resource and not drawn as a
+    point. See `toBillOtlpMetrics`.
+  */
+  const otlpPath = stringFlag(args, 'otlp-out');
+  const promPath = stringFlag(args, 'prom-out');
+  if (otlpPath !== undefined || promPath !== undefined) {
+    // Built once for both: the Prometheus text is written from the OTLP payload, so the two cannot disagree.
+    const payload = toBillOtlpMetrics(
+      billOtlpInput(
+        [
+          { agent: null, lines: otherLines },
+          ...[...agentLines.entries()].map(([agent, own]) => ({ agent: AGENT_NAMES[agent], lines: own })),
+        ],
+        {
+          catalogue: pricing,
+          ...(period.sinceMs !== undefined ? { sinceMs: period.sinceMs } : {}),
+          ...(period.untilMs !== undefined ? { untilMs: period.untilMs } : {}),
+          nowMs: Date.now(),
+        },
+      ),
+    );
+    if (otlpPath !== undefined && (await writeOtlp(args, () => payload))) console.error(t.report.reportWritten(otlpPath));
+    if (promPath !== undefined && (await writeText(promPath, toPrometheusText(payload)))) console.error(t.report.reportWritten(promPath));
+  }
+
+  /*
+    A terminal gets a statement a person can read; a pipe gets the receipt.
+    The receipt on a terminal was 60 lines of JSON before the first figure a
+    reader wanted, which is the screen a first run ends on. Scripts are
+    untouched: they pipe, and a pipe is not a TTY. `--receipt` forces the
+    receipt and `--table` forces the statement, either way round. Not
+    `--json`: that flag means a documented contract in docs/format.md, and
+    the receipt is `trazum receipt`'s document, emitted here unchanged.
+  */
   const out = stringFlag(args, 'out') ?? stringFlag(args, 'o');
+  const statement = !boolFlag(args, 'receipt') && boolFlag(args, 'table', process.stdout.isTTY === true);
   if (out !== undefined) {
     await writeFile(out, json + '\n', 'utf8');
     console.error(t.bill.written(out));
-  } else {
+  } else if (!statement) {
     console.log(json);
   }
-  console.error(t.bill.sources(sources, files.length));
-  printReceiptSummary(document, t);
+  /*
+    The send comes after the receipt is written, so a refusal or an error
+    leaves the file (or stdout) as it was, and the same `json` is what goes:
+    the bytes of this run's receipt with the newline `--out` ends on, and no
+    log line, path or prompt, which `sendReceipt` is not given.
+  */
+  if (sendTarget !== null) {
+    const sent = await sendReceipt(sendTarget.url, sendTarget.key, `${json}\n`);
+    const where = sendTarget.url.host;
+    if (sent.ok) {
+      console.error(t.bill.sendDelivered(where, String(sent.status)));
+    } else {
+      console.error(c.yellow(t.bill.sendFailed(where, sent.status === null ? null : String(sent.status))));
+      if (sent.detail !== '') console.error(sent.detail);
+      process.exitCode = BILL_SEND_FAILED;
+    }
+  }
+  /* ccusage reads the same agent sessions, so its counts are priced at the same API rates and carry the same caveat. */
+  console.error(t.bill.sources(sources, fileCount));
+  printReceiptSummary(document, t, counting);
+  /*
+    A ccusage report read beside, or instead of, everything else: what ccusage
+    charged for the same counts, per model, where it differs from this bill.
+    Over the whole file, so a window asked for gets a pointer instead of a
+    table that would not be the window's.
+  */
+  if (ccusageRead.length > 0) {
+    if (period.sinceMs !== undefined || period.untilMs !== undefined) console.error(t.bill.ccusageWindowed());
+    else for (const conversion of ccusageRead) printCcusageComparison(compareCcusage(conversion, pricing), t, true);
+  }
+  const agentSessions = claudeCodeFiles + codexFiles + geminiCliFiles + ccusageRead.length > 0;
+  /*
+    By agent, once more than one agent's sessions were read: each agent's own
+    records priced through the same catalogue and window as the whole, so the
+    rows are the total split, not a second estimate beside it.
+  */
+  const byAgent = [...agentLines.entries()]
+    .filter(([, own]) => own.length > 0)
+    .map(([agent, own]) => {
+      const part = profileUsage(own.join('\n'), {
+        catalogue: pricing,
+        ...(period.sinceMs !== undefined ? { sinceMs: period.sinceMs } : {}),
+        ...(period.untilMs !== undefined ? { untilMs: period.untilMs } : {}),
+      });
+      return { name: AGENT_NAMES[agent], calls: part.total.calls, usd: part.total.totalUsd };
+    })
+    .filter((row) => row.calls > 0)
+    .sort((a, b) => b.usd - a.usd);
+  if (statement) {
+    const zoned = zone === undefined ? undefined : zonedSpendByDay(lines, zone, pricing, period);
+    /* What the rows cover, start to end, rather than the instants they are dated at; and whether the months would cut one. */
+    const ccusageView =
+      ccusageRead.length === 0
+        ? undefined
+        : {
+            covers: ccusageCovers(windowed),
+            monthsCut: ccusageRead.reduce(
+              (sum, conversion) =>
+                sum
+                + ccusageRowsCut(
+                  conversion.spans.filter(
+                    (span) => (windowed.sinceMs === undefined || span.atMs >= windowed.sinceMs) && (windowed.untilMs === undefined || span.atMs < windowed.untilMs),
+                  ),
+                  { unit: 'month' },
+                ).rows,
+              0,
+            ),
+          };
+    printBillStatement(report, labelledByProject > 0, t, period.words, agentSessions, byAgent.length > 1 ? byAgent : [], by, zone, zoned, counting, ccusageView);
+  } else if (zone !== undefined) {
+    console.error(t.bill.zoneReceiptNote(zone));
+  }
+  await writeBillSideFiles(args, report, pricing, csvShape, t, period.words, agentSessions);
 
   /*
     A slug with a slash in it is how OpenRouter names a model, and the bundled
@@ -3515,6 +4561,374 @@ async function commandBill(args: Args, pricing: PricingCatalogue, t: CliMessages
   if (slugged.length > 0 && !boolFlag(args, 'pricing-live')) {
     console.error(t.bill.pricingLiveHint(slugged.length));
   }
+  /*
+    `xai/grok-4.3` is LiteLLM's way of saying "grok-4.3, called on xAI", and
+    `anthropic/claude-sonnet-5-5` could be that or an OpenRouter route. The
+    catalogue never strips a prefix by rule, because a router can bill the same
+    model differently and an alias is a statement, never a derivation. What it
+    can do is say which of these it prices under its own name, so the fix is
+    one rename away rather than a guess made on the reader's behalf.
+  */
+  const priceableAfterSlash = slugged.filter((model) => pricing.byId.has(model.slice(model.lastIndexOf('/') + 1)));
+  if (priceableAfterSlash.length > 0) console.error(t.bill.prefixedKnown(priceableAfterSlash.join(', ')));
+
+  /*
+    A Claude model as Bedrock or Vertex names it (#858). The platform sets its
+    own price, so the call stays unpriced; what changes is that the reader is
+    told what the id is, and the model inside when the catalogue knows it.
+  */
+  const partners = document.gaps.flatMap((gap) =>
+    gap.kind === 'unpriced'
+      ? gap.models.flatMap((id) => {
+          const read = partnerModelId(id);
+          if (read === undefined) return [];
+          const known = pricing.byId.get(read.model);
+          return [`${id} (${t.bill.partnerModel(read.platform, known?.id)})`];
+        })
+      : [],
+  );
+  if (partners.length > 0) console.error(t.bill.partnerUnpriced(partners.join('; ')));
+}
+
+/**
+ * Where Claude Code keeps its sessions, in the order it looks itself.
+ *
+ * `CLAUDE_CONFIG_DIR` first, because a person who set it moved the folder on
+ * purpose; then the two defaults Claude Code has used. Every folder that
+ * exists is returned, deduplicated, so a machine with both is billed for
+ * both, once each. `tried` is every candidate, for the refusal to name.
+ */
+async function claudeProjectFolders(env: NodeJS.ProcessEnv): Promise<{ found: string[]; tried: string[] }> {
+  const home = homedir();
+  const tried = [
+    ...(env.CLAUDE_CONFIG_DIR ? [join(env.CLAUDE_CONFIG_DIR, 'projects')] : []),
+    join(home, '.claude', 'projects'),
+    join(home, '.config', 'claude', 'projects'),
+  ];
+  const found: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of tried) {
+    const key = resolvePath(candidate);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      if ((await stat(candidate)).isDirectory()) found.push(candidate);
+    } catch {
+      // Not there, which is the ordinary case for two of the three.
+    }
+  }
+  return { found, tried };
+}
+
+/** The coding agents whose local sessions `bill` reads by itself. */
+type AgentId = 'claude-code' | 'codex' | 'gemini-cli';
+
+const AGENT_NAMES: Readonly<Record<AgentId, string>> = Object.freeze({
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  'gemini-cli': 'Gemini CLI',
+});
+
+/**
+ * Where each agent keeps its sessions, from each agent's own source.
+ *
+ * - Claude Code: `claudeProjectFolders`, unchanged.
+ * - Codex: `$CODEX_HOME` (default `~/.codex`), its `sessions` and
+ *   `archived_sessions`; an archived session was billed when it ran.
+ * - Gemini CLI: `$GEMINI_CLI_HOME` (default the home directory), then
+ *   `.gemini/tmp/<project>/chats`, and `~/.cache/.gemini/tmp` where the macOS
+ *   sandbox moves it. Only the `chats` folders: the rest of `tmp` is shell
+ *   history and checkpoints, not usage.
+ *
+ * Every folder that exists is returned once; `tried` is every candidate, for
+ * the refusal to name when there is none.
+ */
+async function agentSessionFolders(
+  env: NodeJS.ProcessEnv,
+): Promise<{ found: Array<{ agent: AgentId; path: string }>; tried: string[] }> {
+  const claude = await claudeProjectFolders(env);
+  const found: Array<{ agent: AgentId; path: string }> = claude.found.map((path) => ({ agent: 'claude-code', path }));
+  const tried = [...claude.tried];
+  const seen = new Set(claude.found.map((path) => resolvePath(path)));
+  const isDirectory = async (path: string): Promise<boolean> => {
+    try {
+      return (await stat(path)).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const home = homedir();
+  const codexHome = env.CODEX_HOME ? env.CODEX_HOME : join(home, '.codex');
+  for (const candidate of [join(codexHome, 'sessions'), join(codexHome, 'archived_sessions')]) {
+    tried.push(candidate);
+    if (!seen.has(resolvePath(candidate)) && (await isDirectory(candidate))) {
+      seen.add(resolvePath(candidate));
+      found.push({ agent: 'codex', path: candidate });
+    }
+  }
+  const geminiHome = env.GEMINI_CLI_HOME ? env.GEMINI_CLI_HOME : home;
+  for (const tmp of [join(geminiHome, '.gemini', 'tmp'), join(geminiHome, '.cache', '.gemini', 'tmp')]) {
+    tried.push(tmp);
+    if (!(await isDirectory(tmp))) continue;
+    let projects: string[] = [];
+    try {
+      projects = (await readdir(tmp, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+    } catch {
+      continue;
+    }
+    for (const project of projects) {
+      const chats = join(tmp, project, 'chats');
+      if (!seen.has(resolvePath(chats)) && (await isDirectory(chats))) {
+        seen.add(resolvePath(chats));
+        found.push({ agent: 'gemini-cli', path: chats });
+      }
+    }
+  }
+  return { found, tried };
+}
+
+/**
+ * The project a Gemini CLI session belongs to.
+ *
+ * Gemini CLI keeps a folder per project under `tmp`, named by a short slug in
+ * current versions (with the real working directory in `.project_root`
+ * beside it) and by a SHA-256 of the path in older ones. The working
+ * directory's last segment is the name a person recognises; a bare hash is
+ * no name at all, so it labels nothing rather than putting 64 hex digits on
+ * the bill.
+ */
+async function geminiProjectLabelFor(file: string): Promise<string | undefined> {
+  const parts = resolvePath(file).split('/');
+  const at = parts.lastIndexOf('chats');
+  if (at < 1) return undefined;
+  const projectDir = parts.slice(0, at).join('/');
+  try {
+    const root = (await readFile(join(projectDir, '.project_root'), 'utf8')).trim();
+    const name = root.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    if (name !== undefined && name !== '') return name;
+  } catch {
+    // Older versions keep no .project_root: fall back to the folder's name.
+  }
+  const folder = parts[at - 1];
+  if (folder === undefined || folder === '' || /^[0-9a-f]{64}$/i.test(folder)) return undefined;
+  return folder;
+}
+
+/**
+ * What the statement's counts are: calls, rows of a report that sums them
+ * (ccusage's, #786), or both at once. A row is a period's total and is never
+ * printed as a call.
+ */
+type BillCounting = 'calls' | 'rows' | 'mixed';
+
+/**
+ * The bill as a person reads it: the total, by project, by model, and what
+ * is not in the total, on stdout. The receipt's figures, rendered: nothing
+ * here is computed that the receipt does not carry.
+ */
+function printBillStatement(
+  report: UsageProfileReport,
+  byProject: boolean,
+  t: CliMessages,
+  window?: { since: string; until: string },
+  apiEquivalent = false,
+  byAgent: { name: string; calls: number; usd: number }[] = [],
+  by?: BillPeriodUnit,
+  zone?: string,
+  zoned?: UsageProfileReport['spendByDay'],
+  counting: BillCounting = 'calls',
+  ccusageView?: { covers: ReadonlyArray<{ fromMs: number; toMs: number }>; monthsCut: number },
+): void {
+  const n = (value: number): string => value.toLocaleString(t.numberLocale);
+  /* The day an instant falls on: UTC, or the zone `--timezone` named (#826). */
+  const dayAt = (ms: number): string => (zone === undefined ? dayOf(ms) : dayInZone(ms, zone));
+  const pct = (share: number): string => `${(share * 100).toFixed(1)}%`;
+  const total = report.total.totalUsd;
+  const LIMIT = 12;
+  const shareCells = (usd: number): Cell[] => {
+    const share = total > 0 ? usd / total : 0;
+    return [{ bar: share }, pct(share)];
+  };
+  const rowsOf = (entries: { name: string; calls: number; usd: number }[]): Cell[][] => {
+    const shown: Cell[][] = entries.slice(0, LIMIT).map(({ name, calls, usd }) => [name, n(calls), formatUsd(usd), ...shareCells(usd)]);
+    if (entries.length > LIMIT) shown.push([c.dim(t.bill.moreRows(entries.length - LIMIT)), '', '', '', '']);
+    return shown;
+  };
+  const columns = (first: string): TableColumn[] => [
+    { header: first, align: 'left' },
+    { header: counting === 'calls' ? t.bill.colCalls() : counting === 'rows' ? t.bill.colRows() : t.bill.colRecords(), align: 'right' },
+    { header: 'USD', align: 'right' },
+    { header: t.bill.colShare(), align: 'left' },
+    { header: '', align: 'right' },
+  ];
+
+  /*
+    The question and its answer first: the total, marked. Then the
+    breakdown, by agent, project, model and period. Then what qualifies the
+    total, and what to do next. A reader who stops after the total has it.
+  */
+  const draw = new Report();
+  const totalUsd = formatUsd(total);
+  const headline =
+    counting === 'calls' ? t.bill.statementTotal(totalUsd, report.total.calls)
+    : counting === 'rows' ? t.bill.statementTotalRows(totalUsd, report.total.calls)
+    : t.bill.statementTotalMixed(totalUsd, report.total.calls);
+  draw.blank().headline(t.bill.statementHeading(), headline, totalUsd);
+
+  // Which agent spent what, first: it is the split a person running more than one asks for.
+  if (byAgent.length > 1) draw.blank().table(columns(t.bill.colAgent()), rowsOf(byAgent));
+
+  const labelled = report.byLabel.filter((row) => row.label !== UNLABELLED);
+  if (labelled.length > 0) {
+    const entries = report.byLabel.map((row) => ({
+      name: row.label === UNLABELLED ? t.profile.unlabelled() : row.label,
+      calls: row.breakdown.calls,
+      usd: row.breakdown.totalUsd,
+    }));
+    draw.blank().table(columns(byProject ? t.bill.colProject() : t.bill.colWorkload()), rowsOf(entries));
+  }
+
+  const priced = report.byModel.filter((row) => !report.unpricedModels.includes(row.model));
+  if (priced.length > 0) {
+    const entries = priced.map((row) => ({ name: row.model, calls: row.breakdown.calls, usd: row.breakdown.totalUsd }));
+    draw.blank().table(columns(t.bill.colModel()), rowsOf(entries));
+  }
+
+  /*
+    A year of Claude Code sessions billed in one total says what it all cost
+    and not which month cost what, which is the next question. Summed from the
+    report's own days, oldest first, newest kept when there are many; shown
+    only once the bill spans two calendar months, since one month is the total.
+  */
+  /*
+    `--by day` and `--by week` ask the same question at a finer grain, and
+    are printed whenever asked, one period or many. The newest are kept when
+    there are more than a screen holds: a month of days, twelve weeks.
+  */
+  const unit = by ?? 'month';
+  const { periods, undated } = spendByPeriod(zoned === undefined ? report : { spendByDay: zoned, total: report.total }, unit);
+  /* A ccusage row across a month's edge would land whole in the month it is dated in (#786). `--by` that cuts one was refused. */
+  const monthsCut = by === undefined && ccusageView !== undefined && ccusageView.monthsCut > 0;
+  if (monthsCut && periods.length >= 2) {
+    draw.blank().text(t.bill.ccusageMonthsCut(ccusageView.monthsCut), { tone: 'dim' });
+  } else if (periods.length >= (by === undefined ? 2 : 1)) {
+    const keep = unit === 'day' ? 31 : LIMIT;
+    const shown: Cell[][] = periods.slice(-keep).map(({ period, calls, usd }) => [period, n(calls), formatUsd(usd), ...shareCells(usd)]);
+    if (periods.length > keep) {
+      const earlier = periods.length - keep;
+      shown.unshift([c.dim(unit === 'month' ? t.bill.earlierMonths(earlier) : t.bill.earlierPeriods(earlier, unit)), '', '', '', '']);
+    }
+    draw.blank().table(columns(unit === 'month' ? t.bill.colMonth() : t.bill.colPeriod(unit)), shown);
+    if (undated.calls > 0) {
+      const sentence = unit === 'month'
+        ? t.bill.monthsUndated(undated.calls, formatUsd(undated.usd))
+        : t.bill.periodsUndated(undated.calls, formatUsd(undated.usd), unit);
+      draw.text(sentence, { tone: 'dim' });
+    }
+    const newest = periods[periods.length - 1]!;
+    draw.text(unit === 'month' ? t.bill.monthHint(newest.firstDay, newest.lastDay) : t.bill.periodHint(newest.firstDay, newest.lastDay, unit), { tone: 'dim' });
+    if (zone !== undefined) draw.text(t.bill.periodHintZone(zone), { tone: 'dim' });
+  }
+
+  // What qualifies the total: when the calls fell, and what it is not.
+  draw.blank();
+  /* A ccusage row covers its whole day, week or month, not the instant it is dated at. */
+  const span = spanWith(report.span, ccusageView?.covers ?? []);
+  if (span !== null) {
+    draw.text(t.profile.spanLine(dayAt(span.fromMs), dayAt(span.toMs), spanDays(span.fromMs, span.toMs)), { tone: 'dim' });
+  }
+  // Which calendar the days above are on, said whenever it is not UTC.
+  if (zone !== undefined) draw.text(t.bill.zoneLine(zone), { tone: 'dim' });
+  // The period asked for, as typed: the span above is when the calls in it fell.
+  if (window !== undefined) draw.text(t.profile.windowLine(window.since, window.until), { tone: 'dim' });
+  /*
+    "Your bill" over Claude Code transcripts is the API's list price for the
+    work. On a Pro or Max plan the plan is what was paid, and a statement that
+    did not say so would hand somebody a figure they never owed.
+  */
+  if (apiEquivalent) draw.note('caution', t.bill.apiEquivalent());
+  if (report.unpricedModels.length > 0) {
+    draw.note(
+      'caution',
+      counting === 'calls'
+        ? t.bill.statementUnpriced(report.unpricedModels.join(', '), report.unpriced.calls)
+        : t.bill.statementUnpricedRecords(report.unpricedModels.join(', '), report.unpriced.calls),
+    );
+  }
+  if (counting === 'mixed') draw.note('aside', t.bill.statementMixedRows());
+  const ceiling = tierCeilingLine(report, t);
+  if (ceiling !== null) draw.note('caution', ceiling);
+  if (report.skippedLines.length > 0) draw.note('caution', t.bill.statementUnread(report.skippedLines.length));
+  if (report.timeWindow !== null && report.timeWindow.undatedExcluded > 0) {
+    draw.note('caution', t.receipt.undatedExcluded(report.timeWindow.undatedExcluded));
+  }
+  /* On a ccusage report the side files are refused (#786), so the line names only the receipt. */
+  draw.blank().text(ccusageView === undefined ? t.bill.statementNext() : t.bill.statementNextReceipt(), { tone: 'dim' }).blank();
+  draw.print();
+}
+
+/**
+ * The bill as a document for somebody else: PDF, HTML, Markdown, CSV.
+ *
+ * The receipt on stdout is for a machine. The person who signs the bill off
+ * reads a PDF in an email, and until now reaching one meant knowing the log
+ * was a usage log and rerunning `profile` on it, which a converted Claude Code
+ * transcript is not. These are `profile`'s own renderers fed the report `bill`
+ * just priced, so the files and the receipt cannot disagree: one report, five
+ * envelopes. The stale-price caveat travels with them, computed the way
+ * `profile` computes it, for the providers this bill actually used.
+ */
+async function writeBillSideFiles(
+  args: Args,
+  report: UsageProfileReport,
+  pricing: PricingCatalogue,
+  csvShape: ProfileCsvShape,
+  t: CliMessages,
+  window?: { since: string; until: string },
+  apiEquivalent = false,
+): Promise<void> {
+  const markdownOut = stringFlag(args, 'markdown-out');
+  const htmlOut = stringFlag(args, 'html-out');
+  const pdfOut = stringFlag(args, 'pdf-out');
+  const csvOut = stringFlag(args, 'csv-out');
+  if (markdownOut === undefined && htmlOut === undefined && pdfOut === undefined && csvOut === undefined) return;
+
+  const reviewed = reviewedForModels(report.byModel.map((row) => row.model), pricing);
+  const ageDays = reviewAgeDays(reviewed, new Date());
+  const renderInput: ProfileMarkdownInput = {
+    report,
+    levers: billLevers(report, { catalogue: pricing }),
+    cache: cacheEconomics(report.total),
+    t,
+    ...(window !== undefined ? { window } : {}),
+    ...(apiEquivalent ? { apiEquivalent } : {}),
+    ...(ageDays !== null && ageDays > STALE_PRICING_DAYS ? { stalePricing: { date: reviewed, days: ageDays } } : {}),
+  };
+  if (markdownOut !== undefined) {
+    await writeFile(markdownOut, renderProfileMarkdown(renderInput), 'utf8');
+    console.error(t.report.reportWritten(markdownOut));
+  }
+  if (htmlOut !== undefined) {
+    await writeFile(htmlOut, renderProfileHtml(renderInput), 'utf8');
+    console.error(t.html.written(htmlOut));
+  }
+  if (pdfOut !== undefined) {
+    await writeFile(pdfOut, renderProfilePdf(renderInput));
+    console.error(t.pdf.written(pdfOut));
+  }
+  if (csvOut !== undefined) {
+    await writeFile(csvOut, profileToCsv(report, { unlabelled: t.profile.unlabelled(), shape: csvShape }), 'utf8');
+    console.error(t.report.reportWritten(csvOut));
+  }
+}
+
+/** `--csv-shape`, checked: one list of shapes for `profile` and `bill`. */
+function csvShapeOf(args: Args, t: CliMessages): ProfileCsvShape {
+  const shape = stringFlag(args, 'csv-shape') ?? 'slice';
+  if (shape !== 'slice' && shape !== 'day' && shape !== 'hour' && shape !== 'model-day') {
+    throw new Error(t.profile.badCsvShape(shape));
+  }
+  return shape;
 }
 
 /**
@@ -3551,7 +4965,7 @@ async function commandSwitch(args: Args, pricing: PricingCatalogue, t: CliMessag
   const migrationUsd = optional('migration-usd');
   const cases = optional('cases');
 
-  const text = await readUsageLog(file, t);
+  const text = await readUsageLogOnly(file, t);
   const report = profileUsage(text, { catalogue: pricing });
   const analysis = switchAnalysis(report, target, {
     catalogue: pricing,
@@ -3608,6 +5022,62 @@ async function commandSwitch(args: Args, pricing: PricingCatalogue, t: CliMessag
 }
 
 /**
+ * `trazum model-pricing` — the contracted rates an organisation already gave
+ * Claude Code in its `modelPricing` managed setting, as a pricing overlay for
+ * `--pricing` (#856). The conversion is `overlayFromClaudeModelPricing` in the
+ * core; this reads the file, writes the overlay, and says on stderr what the
+ * table could not say, model by model.
+ */
+async function commandModelPricing(args: Args, t: CliMessages): Promise<void> {
+  const file = args.positional[0];
+  if (file === undefined) throw new Error(t.modelPricing.noFile());
+  const reviewed = stringFlag(args, 'reviewed');
+  if (reviewed === undefined) throw new Error(t.modelPricing.noReviewed());
+
+  /*
+    One open file, measured and read through the same handle, as
+    `readUsageLog` does: a stat by name and a read by name could see two
+    different files. At most one byte past the ceiling is read, so a file
+    that grew after the stat is refused rather than read whole.
+  */
+  const handle = await open(file, 'r').catch(() => undefined);
+  if (handle === undefined) throw new Error(t.modelPricing.notFound(file));
+  let raw: string;
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error(t.modelPricing.notFound(file));
+    // A settings file, not a dataset: the same ceiling as an overlay.
+    const buffer = Buffer.alloc(MAX_PRICING_BYTES + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead > MAX_PRICING_BYTES) throw new Error(t.modelPricing.tooLarge(file, MAX_PRICING_BYTES));
+    raw = buffer.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+  let document: unknown;
+  try {
+    document = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(t.modelPricing.notJson(file, error instanceof Error ? error.message : String(error)));
+  }
+
+  const result = overlayFromClaudeModelPricing(document, { reviewed, source: basename(file) });
+  for (const skipped of result.skipped) console.error(`  ${t.modelPricing.skipped(skipped.key, skipped.reason, skipped.detail)}`);
+  const priced = Object.keys(result.overlay.models).length;
+  if (priced === 0) throw new Error(t.modelPricing.empty());
+
+  const text = `${JSON.stringify(result.overlay, null, 2)}\n`;
+  const out = stringFlag(args, 'out') ?? stringFlag(args, 'o');
+  if (out !== undefined) await writeFile(out, text, 'utf8');
+  else process.stdout.write(text);
+
+  console.error(t.modelPricing.summary(result.fromRows.length, result.fromMultiplier.length, result.multiplier));
+  if (result.batchFromRatio.length > 0) console.error(`  ${t.modelPricing.batch(result.batchFromRatio.length)}`);
+  if (result.fastKept.length > 0) console.error(`  ${t.modelPricing.fastKept(result.fastKept.join(', '))}`);
+  if (result.usOnlyDropped.length > 0) console.error(`  ${t.modelPricing.usOnly(result.usOnlyDropped.join(', '))}`);
+  if (out !== undefined) console.error(t.modelPricing.written(out, priced));
+}
+
+/**
  * `trazum ownrate` — the forty-second: a self-hosted model's $/MTok, derived
  * from the operator's own declared numbers, with the overlay snippet ready to
  * paste. Division and a label, nothing modelled.
@@ -3655,12 +5125,109 @@ function commandOwnrate(args: Args, t: CliMessages): void {
         outputPerMTok: Number(usdPerMTok.toFixed(4)),
         contextWindow: 32768,
         cacheMinTokens: null,
-        tier: 'unknown',
         capability: 'unknown',
       },
     },
   };
   console.log(JSON.stringify(snippet, null, 2));
+}
+
+/** Explicit paths only: Codex histories are not discovered from the user's home. */
+async function commandFromCodex(args: Args, t: CliMessages): Promise<void> {
+  const target = args.positional[0];
+  if (target === undefined) throw new Error(t.fromCodex.noPath());
+  let info;
+  try { info = await stat(target); } catch { throw new Error(t.fromCodex.notFound(target)); }
+  const files = info.isDirectory()
+    ? (await readdir(target, { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile() && /\.(jsonl|ndjson)$/i.test(entry.name))
+      .map((entry) => join(entry.parentPath, entry.name)).sort()
+    : [target];
+  if (files.length === 0) throw new Error(t.fromCodex.noFiles(target));
+  const label = stringFlag(args, 'label');
+  const lines: string[] = [];
+  let duplicates = 0;
+  let missingModel = 0;
+  let unsupported = 0;
+  let unparseable = 0;
+  for (const file of files) {
+    const text = await readFile(file, 'utf8');
+    if (!looksLikeCodexTranscript(text)) { unsupported++; continue; }
+    const conversion = codexRecords(text, label === undefined ? {} : { label });
+    for (const record of conversion.records) lines.push(JSON.stringify(record));
+    duplicates += conversion.duplicates;
+    missingModel += conversion.missingModel;
+    unsupported += conversion.unsupported;
+    unparseable += conversion.unparseable;
+  }
+  console.error(t.fromCodex.summary(files.length, lines.length, duplicates));
+  if (missingModel + unsupported + unparseable > 0) {
+    console.error(t.fromCodex.gaps(missingModel, unsupported, unparseable));
+  }
+  console.error(t.fromCodex.caveat());
+  if (lines.length === 0) throw new Error(t.fromCodex.noUsage());
+  const out = stringFlag(args, 'out') ?? stringFlag(args, 'o');
+  const text = lines.join('\n') + '\n';
+  if (out !== undefined) {
+    await writeFile(out, text, 'utf8');
+    console.error(t.fromCodex.written(out));
+  } else console.log(text.trimEnd());
+}
+
+/**
+ * `trazum from-gemini-cli <file|dir>`: Gemini CLI sessions as a usage log.
+ *
+ * Explicit paths, like `from-codex`; `bill` with no path is the door that
+ * looks in `~/.gemini/tmp` by itself. A directory is walked for `.jsonl` and
+ * `.json` files, and each one is converted only when its own text says it is
+ * a Gemini CLI session, so the shell history and checkpoints that share
+ * `tmp` are left alone rather than misread.
+ */
+async function commandFromGeminiCli(args: Args, t: CliMessages): Promise<void> {
+  const target = args.positional[0];
+  if (target === undefined) throw new Error(t.fromGeminiCli.noPath());
+  let info;
+  try { info = await stat(target); } catch { throw new Error(t.fromGeminiCli.notFound(target)); }
+  const files = info.isDirectory()
+    ? (await readdir(target, { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile() && /\.(jsonl|json)$/i.test(entry.name))
+      .map((entry) => join(entry.parentPath, entry.name)).sort()
+    : [target];
+  if (files.length === 0) throw new Error(t.fromGeminiCli.noFiles(target));
+  const label = stringFlag(args, 'label');
+  const lines: string[] = [];
+  let sessions = 0;
+  let repeats = 0;
+  let missingModel = 0;
+  let unsupported = 0;
+  let unparseable = 0;
+  let remainder = 0;
+  for (const file of files) {
+    const text = await readFile(file, 'utf8');
+    if (!looksLikeGeminiCliSession(text)) continue;
+    sessions++;
+    const conversion = geminiCliRecords(text, label === undefined ? {} : { label });
+    for (const record of conversion.records) lines.push(JSON.stringify(record));
+    repeats += conversion.repeats;
+    missingModel += conversion.missingModel;
+    unsupported += conversion.unsupported;
+    unparseable += conversion.unparseable;
+    remainder += conversion.remainderAsOutput;
+  }
+  if (sessions === 0) throw new Error(t.fromGeminiCli.noFiles(target));
+  console.error(t.fromGeminiCli.summary(sessions, lines.length, repeats));
+  if (missingModel + unsupported + unparseable > 0) {
+    console.error(t.fromGeminiCli.gaps(missingModel, unsupported, unparseable));
+  }
+  if (remainder > 0) console.error(t.fromGeminiCli.remainder(remainder));
+  console.error(t.fromGeminiCli.caveat());
+  if (lines.length === 0) throw new Error(t.fromGeminiCli.noUsage());
+  const out = stringFlag(args, 'out') ?? stringFlag(args, 'o');
+  const text = lines.join('\n') + '\n';
+  if (out !== undefined) {
+    await writeFile(out, text, 'utf8');
+    console.error(t.fromGeminiCli.written(out));
+  } else console.log(text.trimEnd());
 }
 
 async function commandFromOtel(args: Args, t: CliMessages): Promise<void> {
@@ -3939,11 +5506,25 @@ async function commandFromAnthropic(args: Args, t: CliMessages): Promise<void> {
      acts in: what was read, then what was left out, then what to ask for. */
   console.error(t.fromAnthropic.summary(conversion.buckets, conversion.rows));
   if (conversion.unnamedModel > 0) console.error(t.fromAnthropic.unnamedModel(conversion.unnamedModel));
+  if (conversion.batchRows > 0) console.error(t.fromAnthropic.batchPriced(conversion.batchRows));
   if (conversion.nonStandardTier > 0) {
     console.error(t.fromAnthropic.nonStandardTier(conversion.nonStandardTier));
   }
   if (!conversion.tierNamed && conversion.rows > 0) console.error(t.fromAnthropic.tierUnknown());
+  if (conversion.fastRows > 0) console.error(t.fromAnthropic.fastPriced(conversion.fastRows));
+  if (conversion.fastUnpriced > 0) {
+    console.error(t.fromAnthropic.fastUnpriced(conversion.fastUnpriced, conversion.fastUnpricedModels.join(', ')));
+  }
+  if (!conversion.speedNamed && conversion.speedUnknownFastCapable > 0) {
+    console.error(t.fromAnthropic.speedUnknown(conversion.speedUnknownFastCapable));
+  }
+  if (conversion.usOnlyRows > 0) console.error(t.fromAnthropic.usOnly(conversion.usOnlyRows));
+  if (conversion.usOnlyFloor > 0) console.error(t.fromAnthropic.usOnlyFloor(conversion.usOnlyFloor));
+  if (!conversion.geoNamed && conversion.geoUnknownMultiplied > 0) {
+    console.error(t.fromAnthropic.geoUnknown(conversion.geoUnknownMultiplied));
+  }
   if (conversion.webSearchRequests > 0) console.error(t.fromAnthropic.webSearch(conversion.webSearchRequests));
+  if (conversion.webSearchLeftOut > 0) console.error(t.fromAnthropic.webSearchLeftOut(conversion.webSearchLeftOut));
   if (conversion.labelledByWorkspace > 0) {
     console.error(t.fromAnthropic.labelledByWorkspace(conversion.labelledByWorkspace));
   }
@@ -3994,8 +5575,12 @@ async function commandFromOpenai(args: Args, t: CliMessages): Promise<void> {
      was left out and why, what to ask the endpoint for next time. */
   console.error(t.fromOpenai.summary(conversion.buckets, conversion.rows, conversion.requests));
   if (conversion.unnamedModel > 0) console.error(t.fromOpenai.unnamedModel(conversion.unnamedModel));
+  if (conversion.batchRows > 0) console.error(t.fromOpenai.batchPriced(conversion.batchRows));
   if (conversion.batch > 0) console.error(t.fromOpenai.batch(conversion.batch));
   if (!conversion.batchNamed && conversion.rows > 0) console.error(t.fromOpenai.batchUnknown());
+  if (conversion.serviceTierRows > 0) {
+    console.error(t.fromOpenai.serviceTierPriced(conversion.serviceTierRows, conversion.tiersPriced.join(', ')));
+  }
   if (conversion.nonDefaultTier > 0) {
     console.error(t.fromOpenai.nonDefaultTier(conversion.nonDefaultTier, conversion.tiersRefused.join(', ')));
   }
@@ -4003,6 +5588,7 @@ async function commandFromOpenai(args: Args, t: CliMessages): Promise<void> {
   if (conversion.mixedRows > 0) {
     console.error(t.fromOpenai.mixed(conversion.mixedRows, conversion.nonTextTokens, conversion.cacheWriteUnplaced));
   }
+  if (conversion.cacheWrite12hTokens > 0) console.error(t.fromOpenai.cacheWrite12h(conversion.cacheWrite12hTokens));
   if (conversion.unsplitRows > 0) console.error(t.fromOpenai.unsplit(conversion.unsplitRows));
   if (conversion.labelledByProject > 0) console.error(t.fromOpenai.labelledByProject(conversion.labelledByProject));
   if (conversion.unruledProject > 0) console.error(t.fromOpenai.unruledProject(conversion.unruledProject));
@@ -4056,6 +5642,117 @@ async function commandFromOpenrouter(args: Args, t: CliMessages): Promise<void> 
   }
   if (conversion.unruledWorkspace > 0) console.error(t.fromOpenrouter.unruledWorkspace(conversion.unruledWorkspace));
   if (conversion.workspaceNotGrouped) console.error(t.fromOpenrouter.workspaceNotGrouped());
+}
+
+/**
+ * `from-ccusage`: the JSON `ccusage --json` wrote, read as a usage log (#786).
+ * The token counts become records priced from the catalogue; what ccusage
+ * charged for the same counts is printed beside, per model, and never merged.
+ * It reads the file it is given and nothing else: it does not run ccusage,
+ * install it, or look for its output. The reasoning is in `ccusage.ts`.
+ */
+async function commandFromCcusage(args: Args, pricing: PricingCatalogue, t: CliMessages): Promise<void> {
+  const target = args.positional[0];
+  if (target === undefined) throw new Error(t.fromCcusage.noPath());
+
+  let text: string;
+  try {
+    text = await readFile(target, 'utf8');
+  } catch {
+    throw new Error(t.fromCcusage.notFound(target));
+  }
+
+  const label = stringFlag(args, 'label');
+  const byProject = await ccusageProjectRulesFrom(stringFlag(args, 'label-by-project'), t);
+  const conversion = ccusageRecords(text, {
+    ...(label === undefined ? {} : { label }),
+    ...(byProject === undefined ? {} : { labelByProject: byProject }),
+    catalogue: pricing,
+  });
+  if (conversion.unparseable > 0) throw new Error(t.fromCcusage.unparseable());
+
+  const lines = conversion.records.map((record) => JSON.stringify(record));
+  const out = stringFlag(args, 'out') ?? stringFlag(args, 'o');
+  if (out !== undefined) {
+    await writeFile(out, lines.join('\n') + (lines.length > 0 ? '\n' : ''), 'utf8');
+    console.error(t.fromCcusage.written(out));
+  } else if (lines.length > 0) {
+    console.log(lines.join('\n'));
+  }
+
+  /* On stderr, in the order somebody acts in: what was read and what a row
+     is, what was left out, then the two price tables side by side. */
+  printCcusageConversion(conversion, t);
+  printCcusageComparison(compareCcusage(conversion, pricing), t, false);
+}
+
+/** What a ccusage conversion read and left out, on stderr. Counts only: no project, no session. */
+function printCcusageConversion(conversion: CcusageConversion, t: CliMessages): void {
+  if (conversion.report !== null) {
+    console.error(t.fromCcusage.summary(conversion.report, conversion.rows, conversion.records.length));
+  }
+  if (conversion.unified) console.error(t.fromCcusage.unified(conversion.agents.join(', ')));
+  if (conversion.sectionsLeftAside.length > 0 && conversion.report !== null) {
+    console.error(t.fromCcusage.sectionsLeftAside(conversion.report, conversion.sectionsLeftAside.join(', ')));
+  }
+  if (conversion.sessionsAcrossDays > 0) console.error(t.fromCcusage.sessionsAcrossDays(conversion.sessionsAcrossDays));
+  if (conversion.unnamedModel > 0) console.error(t.fromCcusage.unnamedModel(conversion.unnamedModel));
+  if (conversion.unreadable > 0) console.error(t.fromCcusage.unreadable(conversion.unreadable));
+  if (conversion.rowsWithoutBreakdown > 0) console.error(t.fromCcusage.noBreakdown(conversion.rowsWithoutBreakdown));
+  if (conversion.undatedRows > 0) console.error(t.fromCcusage.undated(conversion.undatedRows));
+  if (conversion.fastUnpriced > 0) {
+    console.error(t.fromCcusage.fastUnpriced(conversion.fastUnpriced, conversion.fastUnpricedModels.join(', ')));
+  }
+  if (conversion.unsplitTokens > 0) console.error(t.fromCcusage.unsplitTokens(conversion.unsplitTokens));
+  if (conversion.writeTtlUnsplit > 0) console.error(t.fromCcusage.writeTtlUnsplit(conversion.writeTtlUnsplit));
+  if (conversion.labelledByProject > 0) console.error(t.fromCcusage.labelledByProject(conversion.labelledByProject));
+  if (conversion.unruledProject > 0) console.error(t.fromCcusage.unruledProject(conversion.unruledProject));
+  if (conversion.projectNotGrouped) console.error(t.fromCcusage.projectNotGrouped());
+  if (conversion.records.length > 0) {
+    console.error(t.fromCcusage.notCarried());
+    console.error(t.fromCcusage.logCountsCalls());
+  }
+}
+
+/**
+ * ccusage's figure and the catalogue's for the same counts, per model, both
+ * sources named, on stderr. `onlyDifferences` is `bill`'s view: the models
+ * that differ, and a count of the rest. The catalogue's figure is the one the
+ * bill prints; ccusage's is only ever this column.
+ */
+function printCcusageComparison(rows: CcusageComparison[], t: CliMessages, onlyDifferences: boolean): void {
+  if (rows.length === 0) return;
+  const reviewed = [...new Set(rows.flatMap((row) => (row.reviewedOn === null ? [] : [row.reviewedOn])))].sort().join(', ');
+  const shown = onlyDifferences ? rows.filter((row) => !row.agrees) : rows;
+  if (shown.length === 0) {
+    console.error(t.fromCcusage.allAgree(rows.length, reviewed));
+    return;
+  }
+  console.error(t.fromCcusage.comparisonHeading());
+  const columns: TableColumn[] = [
+    { header: t.fromCcusage.colModel(), align: 'left' },
+    { header: t.fromCcusage.colCcusage(), align: 'right' },
+    { header: t.fromCcusage.colTrazum(reviewed), align: 'right' },
+    { header: t.fromCcusage.colDifference(), align: 'right' },
+  ];
+  const cells: Cell[][] = shown.map((row) => [
+    row.name,
+    row.ccusageUsd === null ? t.fromCcusage.noFigure() : formatUsd(row.ccusageUsd),
+    row.trazumUsd === null ? t.fromCcusage.unpriced() : formatUsd(row.trazumUsd),
+    row.differenceUsd === null ? '' : row.agrees ? t.fromCcusage.same() : formatSignedUsd(row.differenceUsd),
+  ]);
+  for (const line of table(columns, cells, '  ', Number.POSITIVE_INFINITY, cErr)) console.error(line);
+  for (const row of shown) {
+    if (row.trazumFloorUsd !== null && row.trazumUsd !== null) {
+      console.error(t.fromCcusage.ceiling(row.name, formatUsd(row.trazumUsd), formatUsd(row.trazumFloorUsd)));
+    }
+  }
+  const trazumUnpriced = shown.filter((row) => row.trazumUsd === null).map((row) => row.name);
+  if (trazumUnpriced.length > 0) console.error(t.fromCcusage.trazumUnpriced(trazumUnpriced.join(', ')));
+  const ccusageUnpriced = shown.filter((row) => row.ccusageUnpriced).map((row) => row.name);
+  if (ccusageUnpriced.length > 0) console.error(t.fromCcusage.ccusageUnpriced(ccusageUnpriced.join(', ')));
+  if (shown.length < rows.length) console.error(t.fromCcusage.othersAgree(rows.length - shown.length));
+  console.error(t.fromCcusage.sources());
 }
 
 async function commandFromHelicone(args: Args, t: CliMessages): Promise<void> {
@@ -4139,7 +5836,7 @@ async function commandPosition(
   const file = args.positional[0];
   if (file === undefined) throw new Error(t.position.noLog());
 
-  const text = await readUsageLog(file, t);
+  const text = await readUsageLogOnly(file, t);
   const records = text
     .split('\n')
     .filter((line) => line.trim() !== '')
@@ -4881,12 +6578,13 @@ async function commandGateway(
   const position = budget.positions[0] ?? null;
 
   /**
-   * Read once at start, like `serve`'s.
+   * Read the baseline once at start. The gateway adds its own completed
+   * usage and reserves in-flight estimates in memory via `liveBudget`.
    *
    * A file read in the request path would put Trazum's own latency between a
    * caller and their provider on every call, which is a cost this product
-   * would otherwise be reporting on somebody else. The staleness is real, so a
-   * refusal carries `asOfMs` and says what it rested on.
+   * would otherwise be reporting on somebody else. External spend is still
+   * stale, so a refusal carries the baseline's `asOfMs`.
    */
   const standing: GatewayStanding | null =
     position === null || position.coverage === 'none'
@@ -4910,7 +6608,18 @@ async function commandGateway(
    * would be the flattering direction.
    */
   let unmeasured = 0;
+  /**
+   * The scrape port, checked before anything listens: a typo here should not
+   * leave a gateway running with no counts behind it.
+   */
+  const metricsRaw = stringFlag(args, 'metrics-port');
+  const metricsPort = metricsRaw === undefined ? null : Number(metricsRaw);
+  if (metricsPort !== null && (!Number.isInteger(metricsPort) || metricsPort < 0 || metricsPort > 65_535)) {
+    throw new Error(t.gateway.badMetricsPort(String(metricsRaw)));
+  }
+  const metrics = metricsPort === null ? null : new GatewayMetrics(provider, Date.now());
   const server = buildGateway({
+    liveBudget: true,
     provider,
     catalogue: pricing,
     policy: {
@@ -4923,6 +6632,7 @@ async function commandGateway(
     standing: () => standing,
     record: (call) => {
       measured.calls += 1;
+      metrics?.measured(call, priceGatewayUsage(pricing, call.model, call, Date.now()));
       console.error(
         c.dim(
           t.gateway.measured(
@@ -4937,11 +6647,13 @@ async function commandGateway(
     },
     unmeasured: (cause) => {
       unmeasured += 1;
+      metrics?.unmeasured(cause);
       console.error(c.yellow(`  ${t.gateway.unmeasured(cause, unmeasured)}`));
     },
     note: (line) => {
       console.error(c.yellow(`  ${line}`));
     },
+    ...(metrics === null ? {} : { count: (event: GatewayCount) => metrics.count(event) }),
   });
 
   const socket = stringFlag(args, 'socket');
@@ -4954,6 +6666,10 @@ async function commandGateway(
   const where = await listenGateway(server, socket !== undefined ? { socket } : { port });
   console.log(c.bold(t.gateway.listening(where, provider)));
   console.log(`  ${c.dim(wrap(t.gateway.pointYourSdk(where), 74, '    '))}`);
+  if (metrics !== null && metricsPort !== null) {
+    const scrape = await listenGateway(buildMetricsServer(metrics), { port: metricsPort });
+    console.log(`  ${c.dim(wrap(t.gateway.metrics(scrape), 74, '    '))}`);
+  }
   console.log(`  ${c.dim(wrap(t.gateway.credential(), 74, '    '))}`);
   console.log(`  ${c.dim(wrap(t.gateway.neverSubstitutes(), 74, '    '))}`);
   console.log(
@@ -4989,7 +6705,7 @@ async function commandLadder(
   if (path === undefined) {
     throw new Error(t.errors.missingInputFile());
   }
-  const report = profileUsage(await readUsageLog(path, t), { catalogue: pricing });
+  const report = profileUsage(await readUsageLogOnly(path, t), { catalogue: pricing });
   const ladders = config.ladders ?? {};
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
   const pct = (value: number): string => `${(value * 100).toFixed(1)}%`;
@@ -5129,7 +6845,7 @@ async function commandExperiment(
     throw new Error(t.experiment.needsRule());
   }
 
-  const report = profileUsage(await readUsageLog(path, t), { catalogue: pricing });
+  const report = profileUsage(await readUsageLogOnly(path, t), { catalogue: pricing });
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
   const pct = (value: number): string => `${(value * 100).toFixed(1)}%`;
 
@@ -5268,7 +6984,7 @@ async function commandQuality(
    * this whole module exists to avoid: two files gathered under conditions
    * nobody wrote down.
    */
-  const raw = await readUsageLog(path, t);
+  const raw = await readUsageLogOnly(path, t);
   const sideOf = (since: number | undefined, until: number | undefined): GateSide => {
     const report = profileUsage(raw, { catalogue: pricing, label, sinceMs: since, untilMs: until });
     const slice = report.outcomeTallyByLabel.find((entry) => entry.label === label);
@@ -5522,7 +7238,7 @@ async function commandOwners(
     return;
   }
 
-  const report = profileUsage(await readUsageLog(path, t), { catalogue: pricing });
+  const report = profileUsage(await readUsageLogOnly(path, t), { catalogue: pricing });
   const result = allocate(
     report.byLabel.map((entry) => ({
       label: entry.label,
@@ -5649,7 +7365,6 @@ async function commandOwners(
  */
 async function commandCommitment(
   args: Args,
-  config: TrazumConfig,
   pricing: PricingCatalogue,
   t: CliMessages,
 ): Promise<void> {
@@ -5669,7 +7384,7 @@ async function commandCommitment(
   const months = Number(stringFlag(args, 'months') ?? 12);
   const terms = { monthlyFloorUsd: floor, discount, months };
 
-  const report = profileUsage(await readUsageLog(path, t), { catalogue: pricing });
+  const report = profileUsage(await readUsageLogOnly(path, t), { catalogue: pricing });
   /**
    * Whole calendar months only.
    *
@@ -5819,7 +7534,7 @@ async function commandReport(
   const year = stringFlag(args, 'year');
   if (year === undefined || !/^\d{4}$/.test(year)) throw new Error(t.annual.needsYear());
 
-  const report = profileUsage(await readUsageLog(path, t), { catalogue: pricing });
+  const report = profileUsage(await readUsageLogOnly(path, t), { catalogue: pricing });
 
   /**
    * One period per calendar month, built from the day series.
@@ -6219,7 +7934,13 @@ interface LocalCounter {
  * did not opt in, and turning it into a crash would make an optional dependency
  * a required one by accident.
  */
-async function localCounterFor(model: string): Promise<LocalCounter | null> {
+/**
+ * A counter, or why there is none: `null` when the package is not installed,
+ * `{ refused }` when it is and holds no table for this model. Two refusals,
+ * because they send a reader to different places: one to `npm install`, the
+ * other nowhere, since installing what is already installed fixes nothing.
+ */
+async function localCounterFor(model: string): Promise<LocalCounter | { refused: readonly string[] } | null> {
   let loaded: OptionalCounterModule;
   try {
     /*
@@ -6240,7 +7961,7 @@ async function localCounterFor(model: string): Promise<LocalCounter | null> {
   }
 
   const result = await loaded.openaiCounter(model);
-  if (!result.ok) return null;
+  if (!result.ok) return { refused: result.refusal.known };
   return {
     count: result.count,
     counter: 'openai-tiktoken',
@@ -6272,7 +7993,7 @@ async function commandOptimize(
     if (fromLogPath === undefined) throw new Error(t.errors.allLabelsNeedsLog());
     const labelsMap = config.labels ?? {};
     if (Object.keys(labelsMap).length === 0) throw new Error(t.errors.allLabelsNeedsMap());
-    const report = profileUsage(await readUsageLog(fromLogPath, t), { catalogue: pricing });
+    const report = profileUsage(await readUsageLogOnly(fromLogPath, t), { catalogue: pricing });
     const coverage = labelCoverage(report, labelsMap);
     const level = levelFlag(args, config, t);
 
@@ -6318,7 +8039,7 @@ async function commandOptimize(
         ? t.report.allLabelsRowPeriod(formatUsd(row.savingUsd))
         : t.report.allLabelsRow(formatUsd(row.savingUsd));
       console.log(
-        `  ${row.savingUsd > 0 ? c.green('→') : c.dim('·')} ${c.bold(row.label)}  ${saving}  ${c.dim(`${row.path} · ${n(row.tokensBefore)} → ${n(row.tokensAfter)} tokens · ${formatUsd(row.spentUsd)} measured`)}`,
+        `  ${row.savingUsd > 0 ? c.accent('→') : c.dim('·')} ${c.bold(row.label)}  ${saving}  ${c.dim(`${row.path} · ${n(row.tokensBefore)} → ${n(row.tokensAfter)} tokens · ${formatUsd(row.spentUsd)} measured`)}`,
       );
     }
     if (rows.length > 0) {
@@ -6388,7 +8109,7 @@ async function commandOptimize(
         throw new Error(t.errors.fromLogConflict(flag));
       }
     }
-    const report = profileUsage(await readUsageLog(fromLog, t), { catalogue: pricing });
+    const report = profileUsage(await readUsageLogOnly(fromLog, t), { catalogue: pricing });
 
     /**
      * Which label this prompt is. `--label` says it outright; otherwise the
@@ -6557,7 +8278,9 @@ async function commandOptimize(
      * the network at all. A prompt counted here is read in this process and
      * goes nowhere, which is the distinction `TokenProvenance.where` carries.
      */
-    const local = await localCounterFor(result.usage.model);
+    const found = await localCounterFor(result.usage.model);
+    const local = found !== null && !('refused' in found) ? found : null;
+    const refusedEncodings = found !== null && 'refused' in found ? found.refused : null;
     if (local !== null) {
       result = await withExactTokenCounts(
         result,
@@ -6596,7 +8319,9 @@ async function commandOptimize(
       throw new Error(
         offered === undefined
           ? t.errors.exactTokensWrongFamily(result.usage.model, priced?.provider ?? null)
-          : t.errors.exactTokensNeedsPackage(result.usage.model, offered),
+          : refusedEncodings !== null
+            ? t.errors.exactTokensNoEncoding(result.usage.model, offered, refusedEncodings.join(', '))
+            : t.errors.exactTokensNeedsPackage(result.usage.model, offered),
       );
     }
     const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -6665,24 +8390,12 @@ async function commandOptimize(
     return;
   }
 
-  // Tokens-only when the host bills by subscription: there is no bill to
-  // reduce, so a monthly figure would be arithmetic about tokens dressed as
-  // money. Either flag overrides it, because the host says where *Trazum* runs
-  // and not where the prompt goes — somebody editing a production prompt inside
-  // Cursor wants the dollars, and they should not have to leave the editor to
-  // see them.
+  // Agent harnesses default to token context; their identity does not establish
+  // billing. Explicit API-cost requests and usage-log scenarios retain pricing.
   const host = detectHost();
-  /**
-   * `--from-log` implies `--cost`, and the reasoning is different from the
-   * `--calls` case documented below: `--calls` is a typed scenario parameter,
-   * but a usage log with billed token counts is *evidence* — proof this
-   * prompt's traffic goes to a metered API, whatever the terminal running
-   * the command bills like. Withholding the money there would suppress
-   * exactly the figures the person measured in order to see.
-   */
   const tokensOnly = boolFlag(args, 'cost') || measured !== null
     ? false
-    : boolFlag(args, 'tokens-only') || host.billing === 'subscription';
+    : boolFlag(args, 'tokens-only') || prefersTokenReport(host);
   /**
    * Whether they named a scenario while the money was being withheld.
    *
@@ -6786,6 +8499,25 @@ async function commandCheck(
   // A flag beats the config, as everywhere else. -1 means "not given".
   const flagBudget = numberFlag(args, 'max-tokens', -1, t);
 
+  /*
+    `--base <ref>` (#785): each changed prompt's cost on that commit and
+    here. Its gate needs it, and standard input has no base side; both are
+    refused before anything is read.
+  */
+  const baseRef = stringFlag(args, 'base');
+  const maxIncrease = args.flags.has('max-monthly-increase-usd')
+    ? numberFlag(args, 'max-monthly-increase-usd', 0, t)
+    : null;
+  if (maxIncrease !== null && baseRef === undefined) throw new Error(t.againstBase.gateNeedsBase());
+  const compare = async (
+    kind: 'file' | 'directory' | 'list',
+    on: string,
+    listed?: readonly string[],
+  ): Promise<BaseCostReport | null> =>
+    baseRef === undefined
+      ? null
+      : againstBase(baseRef, kind, on, listed, maxIncrease, config, counter, pricing);
+
   /**
    * `--files-from -` reads a file list from stdin — the shape
    * `git diff --name-only` already produces — so a pre-commit hook is one
@@ -6801,18 +8533,22 @@ async function commandCheck(
       .split('\n')
       .map((line) => line.trim())
       .filter((line) => line !== '');
-    await checkDirectory('.', args, flagBudget, config, counter, level, t, locale, pricing, listed);
+    const base = await compare('list', '.', listed);
+    await checkDirectory('.', args, flagBudget, config, counter, level, t, locale, pricing, listed, base);
     return;
   }
 
   const asDirectory = target !== undefined && target !== '-' ? await isDirectory(target) : false;
 
   if (asDirectory) {
-    await checkDirectory(target!, args, flagBudget, config, counter, level, t, locale, pricing);
+    const base = await compare('directory', target!);
+    await checkDirectory(target!, args, flagBudget, config, counter, level, t, locale, pricing, undefined, base);
     return;
   }
 
+  if (baseRef !== undefined && (target === undefined || target === '-')) throw new Error(t.againstBase.noStdin());
   const prompt = await readInput(target, t, maxInputFlag(args, t));
+  const base = target === undefined ? null : await compare('file', target);
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
 
   // A single file falls back to the config budget for its own path, so
@@ -6836,6 +8572,7 @@ async function commandCheck(
       t,
       locale,
       pricing,
+      base,
     );
     return;
   }
@@ -6861,6 +8598,7 @@ async function commandCheck(
       tokenSource: counter.source,
       band: bandFor(prompt),
       truncated: false,
+      ...(base === null ? {} : { againstBase: base }),
       t,
     }),
   );
@@ -6876,24 +8614,125 @@ async function commandCheck(
         optimizedTokens: verdict.optimizedTokens,
         wouldFitOptimized:
           verdict.optimizedTokens !== null ? verdict.optimizedTokens <= maxTokens : null,
+        ...(base === null ? {} : { againstBase: base }),
       }),
     );
   } else if (ok) {
     console.log(`${c.green(t.check.okLabel())} ${t.check.ok(n(verdict.tokens), n(maxTokens))}`);
   } else {
-    console.error(
-      `${c.red(t.check.failedLabel())} ${t.check.failed(n(verdict.tokens), n(maxTokens))}`,
-    );
+    // The verdict first, in a word and its colour; then what would make it fit.
+    const draw = new Report();
+    draw.text(t.check.failed(n(verdict.tokens), n(maxTokens)), { first: `${c.red(t.check.failedLabel())} `, indent: '' });
     if (verdict.optimizedTokens !== null) {
-      console.error(
+      draw.text(
         verdict.optimizedTokens <= maxTokens
           ? t.check.wouldFit(level, n(verdict.optimizedTokens))
           : t.check.stillTooBig(n(verdict.optimizedTokens)),
+        { indent: '' },
       );
     }
+    draw.print((line) => console.error(line));
   }
+  if (base !== null && !boolFlag(args, 'json')) printAgainstBase(base, t);
 
   if (!ok) process.exitCode = 1;
+  if (base !== null && baseGateFails(base)) process.exitCode = 1;
+}
+
+/**
+ * Reads both sides and prices them: the CLI's half of `check --base` (#785).
+ *
+ * The model is the one `usage.model` names, or Trazum's default, and the
+ * report says which. The volume comes from `volumes` through `labels`, and
+ * from nowhere else.
+ */
+async function againstBase(
+  ref: string,
+  kind: 'file' | 'directory' | 'list',
+  target: string,
+  listed: readonly string[] | undefined,
+  maxIncreaseUsd: number | null,
+  config: TrazumConfig,
+  counter: Counter,
+  pricing: PricingCatalogue,
+): Promise<BaseCostReport> {
+  const read = await readBothSides({
+    ref,
+    target,
+    kind,
+    ...(listed === undefined ? {} : { listed }),
+    extensions: config.extensions ?? [...DEFAULT_EXTENSIONS, ...SOURCE_EXTENSIONS],
+    ignore: config.ignore ?? [],
+  });
+  if (read.status === 'unavailable') {
+    return {
+      status: 'unavailable',
+      ref,
+      why: read.why,
+      gate: maxIncreaseUsd === null ? null : { maxIncreaseUsd },
+    };
+  }
+  const configured = config.usage?.model;
+  return priceAgainstBase({
+    ref,
+    sha: read.sha,
+    pairs: read.pairs,
+    count: (text) => counter.count(text),
+    model: modelFrom(pricing, configured ?? DEFAULT_USAGE.model),
+    modelFrom: configured === undefined ? 'default' : 'config',
+    pricing,
+    volumeOf: (pair) => volumeFor(pair, config.labels ?? {}, config.volumes ?? {}),
+    maxIncreaseUsd,
+  });
+}
+
+/** The base comparison in the terminal: the same figures as the Markdown, one prompt a row. */
+function printAgainstBase(report: BaseCostReport, t: CliMessages): void {
+  const ab = t.againstBase;
+  const n = (value: number): string => value.toLocaleString(t.numberLocale);
+  const draw = new Report();
+  draw.blank();
+  if (report.status === 'unavailable') {
+    draw.note('caution', ab.unavailable(report.why, report.ref));
+    if (report.gate !== null) draw.text(ab.gateUnavailable(formatUsd(report.gate.maxIncreaseUsd)), { tone: 'error' });
+    draw.print();
+    return;
+  }
+  draw.heading(ab.heading(report.ref, report.sha.slice(0, 7)));
+  if (report.gate !== null) {
+    const change = formatSignedUsd(report.totals?.changeUsd ?? 0);
+    const limit = formatUsd(report.gate.maxIncreaseUsd);
+    draw.text(report.gate.breached ? ab.gateBreached(change, limit) : ab.gateWithin(change, limit), {
+      tone: report.gate.breached ? 'error' : 'good',
+    });
+  }
+  if (report.rows.length === 0) draw.text(ab.nothingChanged());
+  for (const row of report.rows) {
+    const tokens = `${row.base === null ? '–' : n(row.base.tokens)} → ${row.head === null ? '–' : n(row.head.tokens)}`;
+    draw.blank();
+    draw.text(row.id, { tone: 'bold' });
+    draw.text(
+      `${ab.columnTokens()}: ${tokens} · ${ab.columnCalls()}: ${row.callsPerMonth === null ? ab.notStated() : n(row.callsPerMonth)}`,
+      { indent: '    ' },
+    );
+    draw.text(
+      `${ab.columnBase()}: ${baseSideText(row.base, t)} · ${ab.columnHead()}: ${baseSideText(row.head, t)} · ${t.markdown.columnChange()}: ${baseChangeText(row, t)}`,
+      { indent: '    ' },
+    );
+    draw.text(basePriceText(row, report.price, t), { indent: '    ', tone: 'dim' });
+  }
+  if (report.totals !== null) {
+    draw.blank().text(
+      ab.totals(formatUsd(report.totals.baseUsd), formatUsd(report.totals.headUsd), formatSignedUsd(report.totals.changeUsd)),
+    );
+  }
+  draw.blank();
+  if (report.gate !== null && report.perCallOnly > 0) draw.text(ab.gateNotJudged(report.perCallOnly), { tone: 'dim' });
+  if (report.perCallOnly > 0) draw.text(ab.perCallNote(report.perCallOnly), { tone: 'dim' });
+  if (report.unchanged > 0) draw.text(ab.unchanged(report.unchanged), { tone: 'dim' });
+  if (report.modelFrom === 'default') draw.text(ab.modelDefault(report.price.displayName), { tone: 'dim' });
+  draw.text(ab.inputOnly(), { tone: 'dim' });
+  draw.print();
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -6939,15 +8778,29 @@ async function writeMarkdown(args: Args, render: () => string): Promise<void> {
  * full disk on a metrics runner must not turn a survey into a failure — the
  * survey is the thing somebody asked for, and the metrics are a copy of it.
  */
-async function writeOtlp(args: Args, build: () => unknown): Promise<void> {
-  const path = stringFlag(args, 'otlp-out');
-  if (!path) return;
-
+/** Writes a text file, reporting and swallowing a failure, as `writeOtlp` does: the bill is what was asked for. */
+async function writeText(path: string, text: string): Promise<boolean> {
   try {
-    await writeFile(path, `${JSON.stringify(build(), null, 2)}\n`, 'utf8');
+    await writeFile(path, text, 'utf8');
+    return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(c.yellow(`Could not write ${path}: ${message}`));
+    return false;
+  }
+}
+
+async function writeOtlp(args: Args, build: () => unknown): Promise<boolean> {
+  const path = stringFlag(args, 'otlp-out');
+  if (!path) return false;
+
+  try {
+    await writeFile(path, `${JSON.stringify(build(), null, 2)}\n`, 'utf8');
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(c.yellow(`Could not write ${path}: ${message}`));
+    return false;
   }
 }
 
@@ -6982,6 +8835,7 @@ async function checkEmbedded(
   t: CliMessages,
   locale: Locale,
   pricing: PricingCatalogue,
+  base: BaseCostReport | null = null,
 ): Promise<void> {
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
 
@@ -7008,6 +8862,7 @@ async function checkEmbedded(
       tokenSource: counter.source,
       band,
       truncated: false,
+      ...(base === null ? {} : { againstBase: base }),
       t,
     }),
   );
@@ -7026,12 +8881,13 @@ async function checkEmbedded(
             ok: !isOverBudget(v),
           })),
           declined: extraction.declined,
+          ...(base === null ? {} : { againstBase: base }),
         },
         null,
         2,
       ),
     );
-    if (!ok) process.exitCode = 1;
+    if (!ok || (base !== null && baseGateFails(base))) process.exitCode = 1;
     return;
   }
 
@@ -7056,7 +8912,8 @@ async function checkEmbedded(
   }
 
   console.log();
-  if (!ok) process.exitCode = 1;
+  if (base !== null) printAgainstBase(base, t);
+  if (!ok || (base !== null && baseGateFails(base))) process.exitCode = 1;
 }
 
 /**
@@ -7109,6 +8966,7 @@ function parseWhen(
   endOfDay: boolean,
   t: CliMessages,
   now: number,
+  zone?: string,
 ): { ms: number | undefined; relative: boolean } {
   const value = stringFlag(args, flag);
   if (value === undefined) return { ms: undefined, relative: false };
@@ -7124,6 +8982,10 @@ function parseWhen(
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     const midnight = Date.parse(`${value}T00:00:00Z`);
     if (Number.isFinite(midnight)) {
+      /* A bare day is a day of the zone asked for, `--timezone`, and of UTC otherwise (#826). */
+      if (zone !== undefined) {
+        return { ms: startOfDayInZone(endOfDay ? nextDay(value) : value, zone), relative: false };
+      }
       return { ms: endOfDay ? midnight + 86_400_000 : midnight, relative: false };
     }
   }
@@ -7228,6 +9090,198 @@ async function commandServe(
 }
 
 /**
+ * `trazum proactive`: the three places Trazum can speak first, turned on and
+ * off from one command. The logic and the one function that writes live in
+ * `proactive.ts`; this reads the machine once, asks, and says what happened.
+ *
+ * **A separate command and not a mode of `init`**, because the two edit
+ * different things for different reasons. `init` proposes a config for one
+ * repository and has `--dry-run` and `--yes` meaning "the config"; this edits
+ * files in a home directory and the project's MCP config. Two jobs under one
+ * name would have made `init --dry-run` ambiguous about which it printed.
+ */
+async function commandProactive(args: Args, pricing: PricingCatalogue, t: CliMessages): Promise<void> {
+  const action = args.positional[0] ?? 'status';
+  if (action !== 'status' && action !== 'on' && action !== 'off') throw new Error(t.proactive.unknownAction(action));
+
+  let items: readonly ProactiveItem[] = PROACTIVE_ITEMS;
+  const only = stringFlag(args, 'only');
+  if (only !== undefined) {
+    const named = only.split(',').map((name) => name.trim()).filter(Boolean);
+    const unknown = named.find((name) => !(PROACTIVE_ITEMS as readonly string[]).includes(name));
+    if (unknown !== undefined || named.length === 0) {
+      throw new Error(t.proactive.unknownItem(unknown ?? '', PROACTIVE_ITEMS.join(', ')));
+    }
+    items = PROACTIVE_ITEMS.filter((item) => named.includes(item));
+  }
+
+  /*
+    The home directory is read from the environment here and nowhere else, once,
+    and everything in proactive.ts takes it as a parameter. HOME first, as the
+    shell does, then USERPROFILE for Windows, then what the operating system says.
+  */
+  const home = process.env.HOME || process.env.USERPROFILE || homedir();
+  const entry = (() => {
+    try {
+      return realpathSync(process.argv[1] ?? '');
+    } catch {
+      return resolvePath(process.argv[1] ?? '');
+    }
+  })();
+  const ctx: ProactiveCtx = {
+    home,
+    cwd: process.cwd(),
+    platform: process.platform,
+    execPath: process.execPath,
+    entry,
+    trazumBin: process.env.TRAZUM_BIN,
+    crontab: systemCrontab(runCrontab),
+    script: () => readFile(fileURLToPath(new URL('../assets/trazum-statusline.sh', import.meta.url)), 'utf8'),
+    catalogue: pricing,
+  };
+
+  const asJson = boolFlag(args, 'json');
+  const terminal = process.stdin.isTTY === true;
+  const yes = boolFlag(args, 'yes');
+  const dryRun = action === 'status' || boolFlag(args, 'dry-run') || (!yes && !terminal);
+  const forcedDryRun = action !== 'status' && !boolFlag(args, 'dry-run') && !yes && !terminal;
+
+  const name = (item: ProactiveItem): string => t.proactive.item[item];
+  const reason = (finding: ProactiveFinding): string => t.proactive.reason[finding.code](finding.params);
+  const place = (target: string): string => (target === CRONTAB ? t.proactive.crontab() : shownPath(ctx, target));
+
+  /** One file and the lines that go and that come, as they would be read in it. */
+  const printChange = (change: { target: string; added: string[]; removed: string[] }, say: (line: string) => void = console.log): void => {
+    say(`    ${place(change.target)}`);
+    for (const line of change.removed) say(`      ${c.red(`- ${line}`)}`);
+    for (const line of change.added) say(`      ${c.green(`+ ${line}`)}`);
+  };
+
+  const prompt: { reader: ReturnType<typeof createInterface> | null } = { reader: null };
+  /** The items whose lines were printed before their question, so they are not printed twice. */
+  const shownBeforeAsking = new Set<ProactiveItem>();
+  const decide = async (item: ProactiveItem, changes: { target: string; added: string[]; removed: string[] }[]): Promise<boolean> => {
+    if (yes) return true;
+    /*
+      Every file and every line, and then the question. A yes to "write the
+      status line?" with the lines printed afterwards is a yes to something
+      nobody had read: the first version asked first, and its changelog entry
+      said the opposite.
+    */
+    // With --json the standard output is the document, so the lines go beside the question.
+    const say = asJson ? console.error : console.log;
+    say('');
+    say(`  ${c.bold((action === 'off' ? t.proactive.wouldTurnOff : t.proactive.wouldTurnOn)(name(item)))}`);
+    for (const change of changes) printChange(change, say);
+    shownBeforeAsking.add(item);
+    prompt.reader ??= createInterface({ input: process.stdin, output: process.stderr });
+    const files = [...new Set(changes.map((change) => place(change.target)))].join(', ');
+    const answer = await prompt.reader.question(action === 'off' ? t.proactive.askOff(name(item), files) : t.proactive.askOn(name(item), files));
+    return /^(y|yes|s|si|sí)$/i.test(answer.trim());
+  };
+
+  let outcome: { before: ItemStatus[]; results: ItemResult[]; after: ItemStatus[] };
+  try {
+    if (action === 'status') {
+      const inspected = await inspectProactive(ctx);
+      const statuses = PROACTIVE_ITEMS.map((item) => inspected.items[item].status);
+      outcome = { before: statuses, results: [], after: statuses };
+    } else {
+      outcome = await runProactive(ctx, { action, items, dryRun, decide });
+    }
+  } finally {
+    prompt.reader?.close();
+  }
+
+  const shownStatuses = (list: ItemStatus[]): ItemStatus[] => list.filter((status) => items.includes(status.item));
+  if (asJson) {
+    const document = {
+      schemaVersion: 1,
+      action,
+      dryRun,
+      home: ctx.home,
+      project: ctx.cwd,
+      items: shownStatuses(outcome.after).map((status) => ({
+        item: status.item,
+        state: status.verdict,
+        reason: status.code,
+        detail: reason(status),
+        files: status.files,
+        notes: status.notes.map((note) => ({ reason: note.code, detail: reason(note) })),
+      })),
+      changes: outcome.results.map((result) => ({
+        item: result.item,
+        outcome: result.outcome,
+        error: result.error === null ? null : { reason: result.error.code, detail: reason(result.error) },
+        files: result.changes.map((change) => ({ file: change.target, added: change.added, removed: change.removed })),
+      })),
+    };
+    console.log(JSON.stringify(document, null, 2));
+    if (outcome.results.some((result) => result.outcome === 'failed')) process.exitCode = 1;
+    return;
+  }
+
+  const verdictPaint = (status: ItemStatus, text: string): string =>
+    status.verdict === 'on' ? c.green(text) : status.verdict === 'off' ? text : status.verdict === 'could-not-tell' ? c.red(text) : c.yellow(text);
+  /*
+    The question is the heading and the rows are its answer, one item a line:
+    the name, its state in a word, and why (#758). The state's colour repeats
+    the word; the reason hangs under itself, inside the window.
+  */
+  const draw = new Report();
+  const block = (list: ItemStatus[]): void => {
+    const width = Math.max(...items.map((item) => name(item).length));
+    const verdictWidth = Math.max(...Object.values(t.proactive.verdict).map((word) => word.length));
+    const hang = ' '.repeat(width + verdictWidth + 6);
+    // The module's `wrap`: the layout a pipe always had, and inside the window when there is one.
+    const said = (finding: ProactiveFinding): string => c.dim(wrap(reason(finding), 76 - width - verdictWidth, hang).trimStart());
+    for (const status of shownStatuses(list)) {
+      draw.line(`  ${name(status.item).padEnd(width)}  ${verdictPaint(status, t.proactive.verdict[status.verdict].padEnd(verdictWidth))}  ${said(status)}`);
+      for (const note of status.notes) draw.line(`  ${' '.repeat(width + verdictWidth + 4)}${said(note)}`);
+    }
+  };
+
+  draw.blank().heading(t.proactive.heading());
+  block(outcome.before);
+  if (action === 'status') {
+    draw.print();
+    return;
+  }
+
+  let anyChange = false;
+  for (const result of outcome.results) {
+    if (result.outcome === 'nothing') {
+      draw.blank().text(t.proactive.nothingToChange(name(result.item)), { tone: 'dim' });
+      continue;
+    }
+    anyChange = true;
+    const done = result.outcome === 'written';
+    const header = action === 'off'
+      ? (done ? t.proactive.didTurnOff : t.proactive.wouldTurnOff)(name(result.item))
+      : (done ? t.proactive.didTurnOn : t.proactive.wouldTurnOn)(name(result.item));
+    draw.blank().text(header, { tone: 'bold' });
+    // Asked about in a terminal, an item's lines are already above its question.
+    // The lines a file gains or loses are its content: drawn as they are.
+    if (!shownBeforeAsking.has(result.item)) for (const change of result.changes) printChange(change, (line) => draw.line(line));
+    if (result.outcome === 'declined') draw.text(t.proactive.declined(name(result.item)));
+    if (result.outcome === 'failed' && result.error !== null) {
+      draw.note('error', t.proactive.failed(name(result.item), reason(result.error)), { tone: 'error' });
+    }
+  }
+  // The module's `wrap` at the widths these always had, so a pipe gets the same lines.
+  if (action === 'on' && anyChange) draw.blank().line(`  ${c.dim(wrap(t.proactive.backupNote(BACKUP_SUFFIX), 74, '    ').trimStart())}`);
+  if (dryRun && anyChange) {
+    draw.blank().line(`  ${wrap(forcedDryRun ? t.proactive.dryRunNoTerminal() : t.proactive.dryRunAsked(), 74, '    ').trimStart()}`);
+  }
+  if (outcome.results.some((result) => result.outcome === 'written')) {
+    draw.blank();
+    block(outcome.after);
+  }
+  draw.print();
+  if (outcome.results.some((result) => result.outcome === 'failed')) process.exitCode = 1;
+}
+
+/**
  * `trazum watch` — the afternoon it happened, said that afternoon.
  *
  * One cycle is the primitive: measure, keep, evaluate, emit, remember. The
@@ -7278,6 +9332,16 @@ async function commandWatch(
     webhook = checked.url;
   }
 
+  /*
+    One source to a cycle. `--sessions` is the sessions `bill` reads with no
+    path, so the command that needs no setup can alert; refused beside
+    `--payload` before anything is read, because a cycle that quietly picked
+    one of two would be watching the other's silence.
+  */
+  const sessions = boolFlag(args, 'sessions');
+  if (sessions && stringFlag(args, 'payload') !== undefined) throw new Error(t.watch.sessionsAndPayload());
+  const notify = boolFlag(args, 'notify');
+
   const intervalRaw = stringFlag(args, 'interval');
   const once = boolFlag(args, 'once') || intervalRaw === undefined;
   let intervalMs = 0;
@@ -7293,38 +9357,59 @@ async function commandWatch(
   }
 
   const cycle = async (): Promise<number> => {
-    const state = await readWatchState(root);
+    /*
+      What was reported about one source says nothing about the other's
+      figures: a crossing kept quiet because the store had already said it
+      must not keep quiet one that only the sessions show. A state the other
+      source wrote is a first cycle for this one, and writing over it below is
+      what keeps the two from reading each other's record.
+    */
+    const prior = await readWatchState(root);
+    const state = prior !== null && (prior.source === 'sessions') !== sessions ? null : prior;
     const nowMs = Date.now();
 
     /**
-     * Where the measurements come from: a saved payload when one is named
-     * (which is how this is tested and how an air-gapped run works), and the
-     * store otherwise. A cycle that found nothing to measure says so — a
-     * watcher over nothing is a green light nobody earned.
+     * Where the measurements come from: the sessions on this machine when
+     * `--sessions` is given, a saved payload when one is named (which is how
+     * this is tested and how an air-gapped run works), and the store
+     * otherwise. A cycle that found nothing to measure says so — a watcher
+     * over nothing is a green light nobody earned.
      */
     const payloadPath = stringFlag(args, 'payload');
-    let pull;
-    if (payloadPath !== undefined) {
-      pull = normalizeAnthropicUsage(JSON.parse(await readFile(payloadPath, 'utf8')));
+    let report: WatchedReport;
+    let cacheDeltaUsd: number | undefined;
+    let sessionFolders: string[] = [];
+    if (sessions) {
+      const measured = await watchedSessions(pricing, t);
+      report = measured.report;
+      cacheDeltaUsd = measured.cacheDeltaUsd;
+      sessionFolders = measured.folders;
     } else {
-      const { resolved } = await readStore(root);
-      if (resolved.records.length === 0) throw new Error(t.watch.nothingToWatch(STORE_DIR));
-      pull = {
-        provider: 'store',
-        granularity: 'bucketed' as const,
-        buckets: bucketsFromRecords(resolved.records),
-        window: null,
-        gaps: [],
-        unavailable: [],
-      };
-    }
+      let pull;
+      if (payloadPath !== undefined) {
+        pull = normalizeAnthropicUsage(JSON.parse(await readFile(payloadPath, 'utf8')));
+      } else {
+        const { resolved } = await readStore(root);
+        if (resolved.records.length === 0) throw new Error(t.watch.nothingToWatch(STORE_DIR));
+        pull = {
+          provider: 'store',
+          granularity: 'bucketed' as const,
+          buckets: bucketsFromRecords(resolved.records),
+          window: null,
+          gaps: [],
+          unavailable: [],
+        };
+      }
 
-    const report = bucketedProfile(pull, { catalogue: pricing });
-    const cache = bucketedCacheEconomics(report);
+      const bucketed = bucketedProfile(pull, { catalogue: pricing });
+      const cache = bucketedCacheEconomics(bucketed);
+      report = bucketed;
+      cacheDeltaUsd = cache.verdict === 'no-cache' ? undefined : cache.deltaUsd;
+    }
     const result = evaluateWatch({
       report,
       thresholds,
-      cacheDeltaUsd: cache.verdict === 'no-cache' ? undefined : cache.deltaUsd,
+      cacheDeltaUsd,
       nowMs,
       lastCoveredToMs: state?.lastCoveredToMs ?? undefined,
       alreadyFired: new Set(Object.keys(state?.fired ?? {})),
@@ -7333,6 +9418,7 @@ async function commandWatch(
     if (asJson) {
       console.log(JSON.stringify({ schemaVersion: 1, firedAtMs: nowMs, ...result }, null, 2));
     } else {
+      for (const line of sessionFolders) console.log(c.dim(line));
       if (result.gap !== null) {
         console.log(c.yellow(wrap(t.watch.gap(day(result.gap.fromMs), day(result.gap.toMs)), 76, '  ')));
       }
@@ -7408,6 +9494,27 @@ async function commandWatch(
       }
     }
 
+    /*
+      The person at the machine, for what is new this cycle and nothing else:
+      a crossing already reported is `suppressed`, and a notification about it
+      would be the second one. The text is the sentence the terminal printed,
+      built from the same figures, and `notificationFor` takes nothing but
+      sentences, so a prompt, a path or a project name has no way in.
+    */
+    if (notify && result.crossings.length > 0) {
+      const sent = sendNotification(
+        notificationFor(
+          result.crossings.map((crossing) =>
+            t.watch.crossed(crossing.gate, formatUsd(crossing.measuredUsd), formatUsd(crossing.limitUsd), crossing.day),
+          ),
+        ),
+      );
+      // Said on stderr so a `--json` reader's stdout stays the document, and
+      // swallowed for the reason the webhook's failure is.
+      if (sent.outcome === 'unavailable') console.error(c.yellow(t.watch.notifyUnavailable(sent.command)));
+      if (sent.outcome === 'failed') console.error(c.yellow(t.watch.notifyFailed(sent.command, sent.error)));
+    }
+
     const fired = { ...(state?.fired ?? {}) };
     for (const crossing of result.crossings) fired[firedKey(crossing.gate, crossing.day)] = nowMs;
     await writeWatchState(root, {
@@ -7415,6 +9522,7 @@ async function commandWatch(
       lastCycleMs: nowMs,
       lastCoveredToMs: report.span?.toMs ?? state?.lastCoveredToMs ?? null,
       fired,
+      ...(sessions ? { source: 'sessions' as const } : {}),
     });
 
     return result.crossings.length + result.suppressed.length;
@@ -7432,6 +9540,66 @@ async function commandWatch(
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
     await cycle();
   }
+}
+
+/** What a gate is judged against: a connected report has it, and so do the sessions. */
+type WatchedReport = Parameters<typeof evaluateWatch>[0]['report'];
+
+/**
+ * What `trazum watch --sessions` judges: the sessions Claude Code, Codex and
+ * Gemini CLI keep on this machine, read the way `bill` reads them with no
+ * path and priced the way `bill` prices them.
+ *
+ * The folders are `agentSessionFolders`, the walk is `bill`'s, the converters
+ * are the ones `from-claude-code`, `from-codex` and `from-gemini-cli` use, and
+ * the money is `profileUsage`'s, so a total here is the total `bill` prints for
+ * the same folders. Only those three agents' files: a file no agent claims is
+ * not this command's to guess at, and `bill` is where it gets named.
+ *
+ * What comes back is the part of a report a gate is judged against, with no
+ * prompt text in it: the records the converters make carry counts and a model,
+ * and the folders named are the agents' own, never a project.
+ */
+async function watchedSessions(
+  pricing: PricingCatalogue,
+  t: CliMessages,
+): Promise<{ report: WatchedReport; cacheDeltaUsd: number | undefined; folders: string[] }> {
+  const { found, tried } = await agentSessionFolders(process.env);
+  if (found.length === 0) throw new Error(t.bill.noPath(tried.join(', ')));
+  const lines: string[] = [];
+  for (const { path } of found) {
+    const entries = await readdir(path, { recursive: true, withFileTypes: true });
+    const files = entries
+      .filter((entry) => entry.isFile() && isUsageLogName(entry.name))
+      .map((entry) => join(entry.parentPath, entry.name))
+      .sort();
+    for (const file of files) {
+      const text = await readUsageLog(file, t);
+      const [shape, ...others] = usageShapesOf(text);
+      if (shape === undefined || others.length > 0) continue;
+      const records =
+        shape === 'claude-code'
+          ? claudeCodeRecords(text, {}).records
+          : shape === 'codex'
+            ? codexRecords(text, {}).records
+            : shape === 'gemini-cli'
+              ? geminiCliRecords(text, {}).records
+              : [];
+      for (const record of records) lines.push(JSON.stringify(record));
+    }
+  }
+  const profile = profileUsage(lines.join('\n'), { catalogue: pricing });
+  if (profile.total.calls === 0) throw new Error(t.watch.noSessionUsage());
+  const cache = cacheEconomics(profile.total);
+  return {
+    report: {
+      span: profile.span === null ? null : { fromMs: profile.span.fromMs, toMs: profile.span.toMs },
+      total: { totalUsd: profile.total.totalUsd },
+      byDay: profile.spendByDay.map((entry) => ({ day: entry.day, usd: entry.usd, calls: entry.calls })),
+    },
+    cacheDeltaUsd: cache.verdict === 'not-attempted' || cache.verdict === 'unpriced' ? undefined : cache.deltaUsd,
+    folders: found.map(({ agent, path }) => t.watch.readingSessions(AGENT_NAMES[agent], path)),
+  };
 }
 
 /**
@@ -7804,6 +9972,19 @@ async function commandConnect(
     for (const model of report.unpricedModels) {
       out.push('');
       const line = t.connect.unpriced(model.model, n(model.inputTokens + model.outputTokens));
+      out.push(md ? `- ${line}` : `! ${line}`);
+    }
+
+    /* A bucket sums requests, so a model priced by prompt length is a range. */
+    const ceilinged = report.byModel.filter((slice) => slice.tierCeilingBuckets > 0);
+    if (ceilinged.length > 0) {
+      out.push('');
+      const line = t.profile.tierCeiling(
+        ceilinged.reduce((sum, slice) => sum + slice.tierCeilingBuckets, 0),
+        ceilinged.map((slice) => slice.model).join(', '),
+        formatUsd(ceilinged.reduce((sum, slice) => sum + slice.tierCeilingUsd, 0)),
+        formatUsd(ceilinged.reduce((sum, slice) => sum + slice.tierFloorUsd, 0)),
+      );
       out.push(md ? `- ${line}` : `! ${line}`);
     }
 
@@ -8185,13 +10366,21 @@ async function commandVerify(
       .filter((entry) => entry.isFile() && READABLE.some((ext) => entry.name.endsWith(ext)))
       .map((entry) => join(againstPath, entry.name))
       .sort((a, b) => a.localeCompare(b));
-    if (files.length === 0) throw new Error(t.profile.noLogsInDirectory(againstPath, READABLE.join(', ')));
+    if (files.length === 0) {
+      const folders = entries.some((entry) => entry.isDirectory());
+      throw new Error(t.profile.noLogsInDirectory(againstPath, READABLE.join(', '), folders));
+    }
   }
-  const texts = await Promise.all(files.map((file) => readUsageLog(file, t)));
+  const texts = await Promise.all(files.map((file) => readUsageLogOnly(file, t, againstPath)));
   const raw = texts.map((text) => (text.endsWith('\n') ? text : `${text}\n`)).join('');
   const report = profileUsage(raw, { catalogue: pricing });
 
-  const verification = verifyPlan(plan, report, { currentPricingLastReviewed: pricing.lastReviewed });
+  // An edit is checked in the tree as well as in the log: the files it names
+  // are hashed where they are now, and a file that is not there says so.
+  const verification = verifyPlan(plan, report, {
+    currentPricingLastReviewed: pricing.lastReviewed,
+    files: await currentFileDigests(plan),
+  });
   const gate = boolFlag(args, 'gate');
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
 
@@ -8219,6 +10408,17 @@ async function commandVerify(
       }
       if (v.action.kind === 'fix-caching' && v.outcome !== 'cannot-tell') {
         rows.push(t.verify.cacheObserved(formatUsd(Number(v.observed.deltaUsd ?? 0)), v.outcome));
+      }
+      if (v.action.kind === 'edit-file' && v.observed.file === 'as-planned-from') {
+        rows.push(t.verify.editNotMade(v.action.detail.edit?.path ?? ''));
+      }
+      if (v.action.kind === 'edit-file' && v.observed.file === 'edited' && v.outcome !== 'cannot-tell') {
+        rows.push(
+          t.verify.editObserved(
+            n(Math.round(Number(v.observed.inputPerCallTokensBefore ?? 0))),
+            n(Math.round(Number(v.observed.inputPerCallTokens ?? 0))),
+          ),
+        );
       }
       if (v.attribution?.calls !== undefined) {
         rows.push(
@@ -8354,7 +10554,7 @@ async function profileBySource(
             unmatchedFiles: unmatched,
           },
         },
-        (key, value) => (value instanceof Map ? undefined : value),
+        (_key, value) => (value instanceof Map ? undefined : value),
         2,
       ),
     );
@@ -8498,7 +10698,7 @@ async function runProfileGates(context: {
   pricing: PricingCatalogue;
   t: CliMessages;
 }): Promise<{ failed: boolean; verdicts: string[] }> {
-  const { args, config, configDir, report, previous, againstDelta, windowed, now, pricing, t } =
+  const { args, config, configDir, report, previous, againstDelta, windowed, pricing, t } =
     context;
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
   const pct = (share: number): string => `${(share * 100).toFixed(1)}%`;
@@ -8970,7 +11170,7 @@ async function writeProfileSideFiles(context: {
   t: CliMessages;
 }): Promise<void> {
   const {
-    args, path, report, previous, pressures, labelDrivers, modelDrivers, againstOverlap,
+    args, report, previous, pressures, labelDrivers, modelDrivers, againstOverlap,
     whatIf, pricingStale, windowed, gates, pricing, t,
   } = context;
   /**
@@ -8990,7 +11190,8 @@ async function writeProfileSideFiles(context: {
    */
   const markdownOut = stringFlag(args, 'markdown-out');
   const htmlOut = stringFlag(args, 'html-out');
-  if (markdownOut !== undefined || htmlOut !== undefined) {
+  const pdfOut = stringFlag(args, 'pdf-out');
+  if (markdownOut !== undefined || htmlOut !== undefined || pdfOut !== undefined) {
     /**
      * Derived here, not borrowed from the terminal path. Under `--json`
      * that path never runs, and the outer `levers` this block used to
@@ -9052,11 +11253,15 @@ async function writeProfileSideFiles(context: {
     });
     if (markdownOut !== undefined) {
       await writeFile(markdownOut, renderProfileMarkdown(renderInput), 'utf8');
-      notice(c.dim(t.report.wroteTo(markdownOut)));
+      notice(c.dim(t.report.reportWritten(markdownOut)));
     }
     if (htmlOut !== undefined) {
       await writeFile(htmlOut, renderProfileHtml(renderInput), 'utf8');
       notice(c.dim(t.html.written(htmlOut)));
+    }
+    if (pdfOut !== undefined) {
+      await writeFile(pdfOut, renderProfilePdf(renderInput));
+      notice(c.dim(t.pdf.written(pdfOut)));
     }
   }
 
@@ -9073,16 +11278,13 @@ async function writeProfileSideFiles(context: {
      * spreadsheet that has to filter before it can sum is a spreadsheet
      * somebody sums wrong.
      */
-    const shape = stringFlag(args, 'csv-shape') ?? 'slice';
-    if (shape !== 'slice' && shape !== 'day' && shape !== 'hour' && shape !== 'model-day') {
-      throw new Error(t.profile.badCsvShape(shape));
-    }
+    const shape = csvShapeOf(args, t);
     await writeFile(
       csvOut,
       profileToCsv(report, { unlabelled: t.profile.unlabelled(), shape }),
       'utf8',
     );
-    notice(c.dim(t.report.wroteTo(csvOut)));
+    notice(c.dim(t.report.reportWritten(csvOut)));
   }
 }
 
@@ -9337,9 +11539,8 @@ function reportAgainstPrevious(context: {
   now: number;
   t: CliMessages;
 }): void {
-  const { report, previous, againstOverlap, labelDrivers, modelDrivers, gates, now, t } =
+  const { report, previous, againstOverlap, labelDrivers, modelDrivers, t } =
     context;
-  const n = (value: number): string => value.toLocaleString(t.numberLocale);
   const pct = (share: number): string => `${(share * 100).toFixed(1)}%`;
   /**
    * This bill against the previous one — how spend actually gets out of hand.
@@ -9617,26 +11818,24 @@ function reportContextPressure(
    * prediction of *when*: a straight line through two points is a guess
    * wearing arithmetic's clothes.
    */
-  {
-    if (pressures.length > 0) {
+  if (pressures.length > 0) {
+    console.log();
+    console.log(sectionHeading(t.profile.pressureHeading()));
+    for (const row of pressures.slice(0, 3)) {
+      const label = row.label === UNLABELLED ? t.profile.unlabelled() : row.label;
+      const line = t.profile.pressureLine(
+        label,
+        row.modelName,
+        n(row.maxCallInputTokens),
+        n(row.contextWindow),
+        pct(row.share),
+      );
       console.log();
-      console.log(sectionHeading(t.profile.pressureHeading()));
-      for (const row of pressures.slice(0, 3)) {
-        const label = row.label === UNLABELLED ? t.profile.unlabelled() : row.label;
-        const line = t.profile.pressureLine(
-          label,
-          row.modelName,
-          n(row.maxCallInputTokens),
-          n(row.contextWindow),
-          pct(row.share),
-        );
-        console.log();
-        if (row.share >= 0.85) {
-          console.log(`  ${c.yellow('!')} ${c.bold(wrap(line, 74, '    '))}`);
-          console.log(`  ${c.dim(wrap(t.profile.pressureAdvice(), 74, '  '))}`);
-        } else {
-          console.log(`  ${c.dim(wrap(line, 74, '  '))}`);
-        }
+      if (row.share >= 0.85) {
+        console.log(`  ${c.yellow('!')} ${c.bold(wrap(line, 74, '    '))}`);
+        console.log(`  ${c.dim(wrap(t.profile.pressureAdvice(), 74, '  '))}`);
+      } else {
+        console.log(`  ${c.dim(wrap(line, 74, '  '))}`);
       }
     }
   }
@@ -9803,7 +12002,7 @@ function reportConversationHistory(report: UsageProfileReport, t: CliMessages): 
       const label = growth.label === UNLABELLED ? t.profile.unlabelled() : growth.label;
       console.log();
       console.log(
-        `  ${c.bold(wrap(t.profile.historyGrowth(label, growth.modelName, n(Math.round(growth.minTurnTokens)), n(Math.round(growth.maxTurnTokens)), n(growth.longestSession)), 74, '  '))}`,
+        `  ${c.bold(wrap(t.profile.historyGrowth(label, growth.modelName, n(Math.round(growth.minTurnTokens)), n(Math.round(growth.maxTurnTokens)), n(growth.longestSession), growth.sessions), 74, '  '))}`,
       );
       console.log(
         `  ${c.dim(wrap(t.profile.historyCeiling(formatUsd(growth.growthUsd), pct(growth.shareOfBill), formatUsd(growth.flatUsd), formatUsd(growth.inputUsd)), 74, '  '))}`,
@@ -9830,11 +12029,9 @@ function reportConversationHistory(report: UsageProfileReport, t: CliMessages): 
  */
 function reportWhatIf(
   whatIf: ReturnType<typeof repriceProfile>,
-  report: UsageProfileReport,
   t: CliMessages,
 ): void {
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
-  const pct = (share: number): string => `${(share * 100).toFixed(1)}%`;
   /**
    * `--what-if <model>`: these exact calls, at another model's rates.
    *
@@ -9864,7 +12061,7 @@ function reportWhatIf(
         formatUsd(whatIf.targetUsd),
         formatUsd(Math.abs(whatIf.deltaUsd)),
       );
-      console.log(`  ${cheaper ? c.green('→') : c.yellow('!')} ${c.bold(wrap(line, 74, '    '))}`);
+      console.log(`  ${cheaper ? c.accent('→') : c.yellow('!')} ${c.bold(wrap(line, 74, '    '))}`);
       console.log(
         `  ${c.dim(wrap(cheaper ? t.profile.whatIfCheaper() : t.profile.whatIfDearer(), 74, '  '))}`,
       );
@@ -9874,6 +12071,11 @@ function reportWhatIf(
        * adding two savings, and hedged the only honest way — whether these
        * calls can wait is not in the log.
        */
+      if (whatIf.tierCeiling !== null) {
+        console.log(
+          `  ${c.yellow('!')} ${wrap(t.profile.whatIfTierCeiling(whatIf.tierCeiling.slices, whatIf.target.displayName, formatUsd(whatIf.tierCeiling.targetFloorUsd)), 74, '    ')}`,
+        );
+      }
       if (whatIf.batchOnTarget !== null) {
         console.log(
           `  ${c.dim(wrap(t.profile.whatIfBatchOnTarget(formatUsd(whatIf.batchOnTarget.targetUsd), formatUsd(whatIf.targetUsd)), 74, '  '))}`,
@@ -9938,7 +12140,6 @@ function reportLevers(
   pricing: PricingCatalogue,
   t: CliMessages,
 ): void {
-  const n = (value: number): string => value.toLocaleString(t.numberLocale);
   const pct = (share: number): string => `${(share * 100).toFixed(1)}%`;
   /**
    * The section this command is for, and the answer to the fairest complaint the
@@ -9989,7 +12190,7 @@ function reportLevers(
        * than the bill it came from, in the flattering direction.
        */
       console.log(
-        `  ${c.green('→')} ${c.bold(wrap(t.profile.leverSlice(label, slice.modelName, formatUsd(slice.combinedUsd), pct(slice.shareOfBill)), 74, '    '))}`,
+        `  ${c.accent('→')} ${c.bold(wrap(t.profile.leverSlice(label, slice.modelName, formatUsd(slice.combinedUsd), pct(slice.shareOfBill)), 74, '    '))}`,
       );
       console.log(`    ${c.dim(t.profile.leverCalls(t.profile.calls(slice.calls), formatUsd(slice.spentUsd)))}`);
       if (slice.route) {
@@ -10149,10 +12350,13 @@ async function reportLabelsBudgetsAndCache(
     const name = fit.label === UNLABELLED ? t.profile.unlabelled() : fit.label;
     const gap = formatGap(fit.medianGapMs);
     if (fit.verdict === 'expires-before-reuse') {
+      // The model's own entries: one kind on OpenAI, two on Anthropic.
       const line =
-        fit.medianGapMs > TTL_1H_MS
-          ? t.profile.ttlFitExpiresBoth(name, fit.modelName, gap)
-          : t.profile.ttlFitExpires(name, fit.modelName, gap);
+        fit.longerTtlMs === null
+          ? t.profile.ttlFitExpiresOnly(name, fit.modelName, gap, formatGap(fit.entryTtlMs))
+          : fit.medianGapMs > fit.longerTtlMs
+            ? t.profile.ttlFitExpiresBoth(name, fit.modelName, gap)
+            : t.profile.ttlFitExpires(name, fit.modelName, gap);
       console.log(`  ${c.yellow('!')} ${c.bold(wrap(line, 74, '    '))}`);
     } else if (fit.verdict === 'overlong-ttl') {
       console.log(
@@ -10251,6 +12455,11 @@ async function reportLabelsBudgetsAndCache(
       `  ${c.dim(wrap(t.profile.assumedWriteTtl(report.total.assumedWriteTtlCalls), 74, '  '))}`,
     );
   }
+}
+
+/** The ceiling caveat for a report, or `null` when nothing was billed at one. */
+function tierCeilingLine(report: UsageProfileReport, t: CliMessages): string | null {
+  return report.total.tierCeilingCalls === 0 ? null : tierCeilingCaveat(report, t);
 }
 
 /**
@@ -10408,11 +12617,21 @@ function reportCacheVerdict(report: UsageProfileReport, t: CliMessages): void {
  */
 async function commandPlan(
   args: Args,
+  config: TrazumConfig,
   pricing: PricingCatalogue,
   t: CliMessages,
 ): Promise<void> {
   const path = args.positional[0];
   if (path === undefined) throw new Error(t.plan.noTarget());
+  /*
+    `--edits` (#796): an edit to each prompt file the configuration maps a
+    label to, made by the deterministic steps and recorded by hash. Refused
+    before the log is read when it cannot do anything, rather than after.
+  */
+  const withEdits = boolFlag(args, 'edits');
+  if (boolFlag(args, 'reorder') && !withEdits) throw new Error(t.plan.reorderNeedsEdits());
+  const labelMap = config.labels ?? {};
+  if (withEdits && Object.keys(labelMap).length === 0) throw new Error(t.plan.editsNeedLabels());
 
   const GZ = LOG_EXTENSIONS.map((ext) => `${ext}.gz`);
   const READABLE = [...LOG_EXTENSIONS, ...GZ];
@@ -10424,22 +12643,59 @@ async function commandPlan(
       .filter((entry) => entry.isFile() && READABLE.some((ext) => entry.name.endsWith(ext)))
       .map((entry) => join(path, entry.name))
       .sort((a, b) => a.localeCompare(b));
-    if (files.length === 0) throw new Error(t.profile.noLogsInDirectory(path, READABLE.join(', ')));
+    if (files.length === 0) {
+      const folders = entries.some((entry) => entry.isDirectory());
+      throw new Error(t.profile.noLogsInDirectory(path, READABLE.join(', '), folders));
+    }
   }
-  const texts = await Promise.all(files.map((file) => readUsageLog(file, t)));
+  const texts = await Promise.all(files.map((file) => readUsageLogOnly(file, t, path)));
   const raw = texts.map((text) => (text.endsWith('\n') ? text : `${text}\n`)).join('');
 
   const report = profileUsage(raw, { catalogue: pricing });
   if (report.total.calls === 0) throw new Error(t.plan.nothingPriced());
   const levers = billLevers(report, { catalogue: pricing });
   const plan = buildPlan(report, levers, pricing.lastReviewed);
+  let editSkips: EditSkip[] = [];
+  if (withEdits) {
+    const planned = await planEditsFor({
+      report,
+      labels: labelMap,
+      steps: boolFlag(args, 'reorder') ? ['reorder', 'trim'] : ['trim'],
+      disabledRules: config.disable ?? [],
+      pricing,
+    });
+    // Last, because they carry no money to rank by: the edit's figure is the
+    // workload's measured bill, not a saving, and ranking it among savings
+    // would be ranking it by a number it does not have.
+    plan.actions.push(...planned.actions);
+    editSkips = planned.skipped;
+  }
 
+  /*
+    `--min-usd` is a floor on money, and an edit carries none, so it keeps
+    every edit: one dropped for having no projected saving would have been
+    dropped for being honest about it.
+  */
   const minUsd = typeof args.flags.get('min-usd') === 'string' ? numberFlag(args, 'min-usd', 0, t) : 0;
-  const actions = plan.actions.filter((a) => (a.savingUsd ?? a.stakeUsd ?? 0) >= minUsd);
+  const kept = (a: PlanAction): boolean => a.kind === 'edit-file' || (a.savingUsd ?? a.stakeUsd ?? 0) >= minUsd;
+  const actions = plan.actions.filter(kept);
   const filtered = plan.actions.length - actions.length;
   const droppedUsd = plan.actions
-    .filter((a) => (a.savingUsd ?? a.stakeUsd ?? 0) < minUsd)
+    .filter((a) => !kept(a))
     .reduce((sum, a) => sum + (a.savingUsd ?? a.stakeUsd ?? 0), 0);
+  /** An edit's figure and change, in the order the reader needs them. */
+  const editLines = (action: PlanAction): { money: string; rows: string[] } | null => {
+    const edit = action.detail.edit;
+    const base = action.detail.baseline;
+    if (action.kind !== 'edit-file' || edit === undefined || base === undefined) return null;
+    return {
+      money: t.plan.editMeasured(formatUsd(base.usd), n(base.calls), n(Math.round(base.inputPerCallTokens))),
+      rows: [
+        t.plan.editChange(edit.path, edit.steps.includes('reorder'), n(edit.beforeTokens), n(edit.afterTokens)),
+        t.plan.editCheck(),
+      ],
+    };
+  };
 
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
   /**
@@ -10473,19 +12729,33 @@ async function commandPlan(
     }
     for (const action of actions) {
       const name = action.label === UNLABELLED ? t.profile.unlabelled() : action.label;
+      const edit = editLines(action);
       const money =
-        action.savingUsd !== null
-          ? t.plan.projected(formatUsd(action.savingUsd))
-          : t.plan.staked(formatUsd(action.stakeUsd ?? 0));
+        edit !== null
+          ? edit.money
+          : action.savingUsd !== null
+            ? t.plan.projected(formatUsd(action.savingUsd))
+            : t.plan.staked(formatUsd(action.stakeUsd ?? 0));
       lines.push('');
       lines.push(`### ${t.plan.action(action.kind, name, action.model)} — ${money}`);
-      if (action.detail.routeTo !== undefined) lines.push(`- ${t.plan.routeTo(action.detail.routeTo.displayName)}`);
+      for (const row of edit?.rows ?? []) lines.push(`- ${row}`);
+      if (action.detail.routeTo !== undefined) {
+        lines.push(`- ${t.plan.routeTo(action.detail.routeTo.displayName, action.kind === 'route+batch')}`);
+      }
       for (const assumption of action.assumes) lines.push(`- ${t.plan.assume(assumption)}`);
       if (action.check !== null) lines.push(`- ${t.plan.check(action.check)}`);
+    }
+    if (editSkips.length > 0) {
+      lines.push('');
+      for (const skip of editSkips) lines.push(`- _${t.plan.editSkipped(skip.why, skip.label, skip.path)}_`);
     }
     if (filtered > 0) {
       lines.push('');
       lines.push(`_${t.plan.filtered(n(filtered), formatUsd(minUsd), formatUsd(droppedUsd))}_`);
+    }
+    if (plan.batchExcludedUsd > 0) {
+      lines.push('');
+      lines.push(`_${t.plan.batchExcluded(formatUsd(plan.batchExcludedUsd))}_`);
     }
     lines.push('');
     lines.push(`_${t.plan.footer()}_`);
@@ -10497,38 +12767,51 @@ async function commandPlan(
     return;
   }
 
-  console.log(sectionHeading(t.plan.heading(n(actions.length), formatUsd(plan.totalUsd))));
-  console.log(
-    `  ${wrap(t.plan.totals(formatUsd(stamped.projectedSavingUsd), formatUsd(stamped.measuredStakeUsd)), 74, '  ')}`,
+  /*
+    The question and its answer first: what the plan would save, marked.
+    Then the actions, then what was left out and how to read it (#758).
+  */
+  const draw = new Report();
+  const projected = formatUsd(stamped.projectedSavingUsd);
+  draw.headline(
+    t.plan.heading(n(actions.length), formatUsd(plan.totalUsd)),
+    t.plan.totals(projected, formatUsd(stamped.measuredStakeUsd)),
+    projected,
   );
-  if (plan.span === null) {
-    console.log(`  ${c.dim(wrap(t.plan.noClock(), 74, '  '))}`);
-  }
+  if (plan.span === null) draw.text(t.plan.noClock(), { tone: 'dim' });
   for (const action of actions) {
     const name = action.label === UNLABELLED ? t.profile.unlabelled() : action.label;
+    const edit = editLines(action);
     const money =
-      action.savingUsd !== null
-        ? t.plan.projected(formatUsd(action.savingUsd))
-        : t.plan.staked(formatUsd(action.stakeUsd ?? 0));
-    console.log();
-    console.log(`  ${c.green('→')} ${c.bold(t.plan.action(action.kind, name, action.model))}  ${money}`);
+      edit !== null
+        ? edit.money
+        : action.savingUsd !== null
+          ? t.plan.projected(formatUsd(action.savingUsd))
+          : t.plan.staked(formatUsd(action.stakeUsd ?? 0));
+    draw.blank();
+    // The action and its money on one line when the window holds them; the
+    // money under the action when it does not, never split from its word.
+    const title = t.plan.action(action.kind, name, action.model);
+    const whole = `  ${draw.markOf('point')} ${c.bold(title)}  ${money}`;
+    if (draw.fits(whole)) draw.line(whole);
+    else draw.text(title, { first: `  ${draw.markOf('point')} `, indent: '    ', tone: 'bold' }).text(money, { indent: '    ' });
+    // The module's `wrap`, at the widths these lines always had on a pipe.
+    for (const row of edit?.rows ?? []) draw.line(`    ${c.dim(wrap(row, 72, '    '))}`);
     if (action.detail.routeTo !== undefined) {
-      console.log(`    ${c.dim(t.plan.routeTo(action.detail.routeTo.displayName))}`);
+      draw.line(`    ${c.dim(wrap(t.plan.routeTo(action.detail.routeTo.displayName, action.kind === 'route+batch'), 1000, '    '))}`);
     }
     for (const assumption of action.assumes) {
-      console.log(`    ${c.yellow('?')} ${c.dim(wrap(t.plan.assume(assumption), 72, '      '))}`);
+      draw.line(`    ${draw.markOf('question')} ${c.dim(wrap(t.plan.assume(assumption), 72, '      '))}`);
     }
-    if (action.check !== null) {
-      console.log(`    ${c.dim(wrap(t.plan.check(action.check), 72, '      '))}`);
-    }
+    if (action.check !== null) draw.line(`    ${c.dim(wrap(t.plan.check(action.check), 72, '      '))}`);
   }
-  if (filtered > 0) {
-    console.log();
-    console.log(`  ${c.dim(wrap(t.plan.filtered(n(filtered), formatUsd(minUsd), formatUsd(droppedUsd)), 74, '  '))}`);
-  }
-  console.log();
-  console.log(`  ${c.dim(wrap(t.plan.footer(), 74, '  '))}`);
-  if (outPath !== undefined) console.log(c.dim(wrap(t.plan.wrote(outPath), 74, '')));
+  if (editSkips.length > 0) draw.blank();
+  for (const skip of editSkips) draw.text(t.plan.editSkipped(skip.why, skip.label, skip.path), { tone: 'dim' });
+  if (filtered > 0) draw.blank().text(t.plan.filtered(n(filtered), formatUsd(minUsd), formatUsd(droppedUsd)), { tone: 'dim' });
+  if (plan.batchExcludedUsd > 0) draw.blank().text(t.plan.batchExcluded(formatUsd(plan.batchExcludedUsd)), { tone: 'dim' });
+  draw.blank().text(t.plan.footer(), { tone: 'dim' });
+  if (outPath !== undefined) draw.text(t.plan.wrote(outPath), { indent: '', tone: 'dim' });
+  draw.print();
 }
 
 async function commandProfile(
@@ -10589,7 +12872,9 @@ async function commandProfile(
       .map((entry) => join(entry.parentPath ?? path, entry.name))
       .sort((a, b) => a.localeCompare(b));
     if (logFiles.length === 0) {
-      throw new Error(t.profile.noLogsInDirectory(path, READABLE.join(', ')));
+      /* Folders only matter to the flat walk: --by-source went into them. */
+      const folders = !bySourceMode && entries.some((entry) => entry.isDirectory());
+      throw new Error(t.profile.noLogsInDirectory(path, READABLE.join(', '), folders));
     }
   }
   /**
@@ -10604,7 +12889,7 @@ async function commandProfile(
    * alternative — skipping it — is a total quietly missing a day, which is
    * the failure this repository refuses in every other place it can occur.
    */
-  const logTexts = await Promise.all(logFiles.map((file) => readUsageLog(file, t)));
+  const logTexts = await Promise.all(logFiles.map((file) => readUsageLogOnly(file, t, path)));
   // A file that does not end in a newline would otherwise glue its last record
   // to the next file's first one, and both would be reported as unreadable.
   const raw = logTexts.map((text) => (text.endsWith('\n') ? text : `${text}\n`)).join('');
@@ -10763,7 +13048,7 @@ async function commandProfile(
       // The same reader as the log itself, so `--against last-month.jsonl.gz`
       // works: a comparison that could only read one of the two formats would
       // be a flag that fails on exactly the rotated file it exists to read.
-      ? profileUsage(await readUsageLog(againstPath, t), {
+      ? profileUsage(await readUsageLogOnly(againstPath, t), {
           catalogue: pricing,
           label: onlyLabel,
           // The same window on both sides, for the same reason as the label:
@@ -10968,7 +13253,7 @@ async function commandProfile(
   if (report.total.calls === 0) {
     console.log();
     console.log(c.dim(report.unpriced.calls === 0 ? t.profile.empty() : t.profile.nothingPriced()));
-    reportProfileGaps(report, t, n, pricingStale);
+    reportProfileGaps(report, t, pricingStale);
     return;
   }
 
@@ -10980,9 +13265,46 @@ async function commandProfile(
     [t.profile.partOutput(), report.total.outputUsd, shares.output, report.total.outputTokens],
   ];
 
-  console.log();
-  console.log(sectionHeading(t.profile.heading()));
-  console.log(`  ${t.profile.spent(t.profile.calls(report.total.calls), formatUsd(report.total.totalUsd))}`);
+  /*
+    The question and its answer first: what this log cost, the total marked.
+    Then where it went, part by part. Then what qualifies the total: the
+    period, the files, a doubled line, the window (#758).
+  */
+  const draw = new Report();
+  const totalUsd = formatUsd(report.total.totalUsd);
+  draw.blank().headline(t.profile.heading(), t.profile.spent(t.profile.calls(report.total.calls), totalUsd), totalUsd);
+  draw.blank();
+  // Every part, including the zero ones. A row missing because it was zero reads
+  // as a row somebody forgot, and "you are not caching at all" is a finding.
+  const partRows: { share: number; text: string }[] = parts.map(([name, usd, share, tokens]) => ({
+    share,
+    text: t.profile.part(name, formatUsd(usd), pct(share), n(tokens)),
+  }));
+  // Billed per search, so it counts searches where the rows above count tokens.
+  if (report.total.webSearchRequests > 0) {
+    partRows.push({
+      share: shares.webSearch,
+      text: t.profile.partSearches(t.profile.partWebSearch(), formatUsd(report.total.webSearchUsd), pct(shares.webSearch), report.total.webSearchRequests),
+    });
+  }
+  draw.shares(partRows);
+
+  /**
+   * The line the command exists for: which part of the bill to argue with.
+   *
+   * When output is both the biggest part and over half, the two sentences say the
+   * same thing and the second says more — so only the second prints. Reporting a
+   * fact twice in adjacent lines reads as a bug, and it was one.
+   */
+  const [biggestName, , biggestShare] = parts.reduce((a, b) => (b[1] > a[1] ? b : a));
+  const outputDominates = shares.output > 0.5;
+  draw.blank();
+  if (outputDominates) {
+    draw.text(t.profile.outputDominates(pct(shares.output)), { tone: 'bold' });
+  } else {
+    draw.text(t.profile.biggestPart(biggestName, pct(biggestShare)), { tone: 'bold' });
+  }
+
   /**
    * The period, when the log carries a clock — stated, never extrapolated. A
    * span makes the reader's own monthly arithmetic valid; a per-month figure
@@ -10997,15 +13319,11 @@ async function commandProfile(
       report.span.calls < totalParsed
         ? ` ${t.profile.spanPartial(n(report.span.calls), n(totalParsed))}`
         : '';
-    console.log(
-      `  ${c.dim(wrap(`${t.profile.spanLine(dayOf(report.span.fromMs), dayOf(report.span.toMs), spanDays(report.span.fromMs, report.span.toMs))}${partial}`, 74, '  '))}`,
-    );
+    draw.text(`${t.profile.spanLine(dayOf(report.span.fromMs), dayOf(report.span.toMs), spanDays(report.span.fromMs, report.span.toMs))}${partial}`, { tone: 'dim' });
   }
   // How many files this report covers, when it covers more than one: a total
   // over "the logs" that silently skipped one is wrong by an unknown amount.
-  if (logFiles.length > 1) {
-    console.log(`  ${c.dim(wrap(t.profile.readFiles(logFiles.length, path), 74, '  '))}`);
-  }
+  if (logFiles.length > 1) draw.text(t.profile.readFiles(logFiles.length, path), { tone: 'dim' });
 
   /**
    * A doubled bill, said before anything is believed.
@@ -11018,9 +13336,7 @@ async function commandProfile(
    * double export or a genuinely busy millisecond is the reader's to know.
    */
   if (report.duplicateLines.count > 0) {
-    console.log(
-      `  ${c.yellow('!')} ${c.dim(wrap(t.profile.duplicateLines(report.duplicateLines.count, formatUsd(report.duplicateLines.usd)), 74, '    '))}`,
-    );
+    draw.note('caution', t.profile.duplicateLines(report.duplicateLines.count, formatUsd(report.duplicateLines.usd)), { tone: 'dim' });
   }
 
   /**
@@ -11031,40 +13347,13 @@ async function commandProfile(
    * figures are a floor on the period, and only this line says so.
    */
   if (report.timeWindow !== null) {
-    console.log(
-      `  ${c.dim(wrap(t.profile.windowLine(stringFlag(args, 'since') ?? '—', stringFlag(args, 'until') ?? '—'), 74, '  '))}`,
-    );
-    if (relativeWindow) {
-      console.log(`  ${c.dim(wrap(t.profile.windowRelative(), 74, '  '))}`);
-    }
+    draw.text(t.profile.windowLine(stringFlag(args, 'since') ?? '—', stringFlag(args, 'until') ?? '—'), { tone: 'dim' });
+    if (relativeWindow) draw.text(t.profile.windowRelative(), { tone: 'dim' });
     if (report.timeWindow.undatedExcluded > 0) {
-      console.log(
-        `  ${c.yellow(wrap(t.profile.windowUndated(report.timeWindow.undatedExcluded), 74, '  '))}`,
-      );
+      draw.note('caution', t.profile.windowUndated(report.timeWindow.undatedExcluded));
     }
   }
-  console.log();
-  // Every part, including the zero ones. A row missing because it was zero reads
-  // as a row somebody forgot, and "you are not caching at all" is a finding.
-  for (const [name, usd, share, tokens] of parts) {
-    console.log(`  ${bar(share)}  ${t.profile.part(name, formatUsd(usd), pct(share), n(tokens))}`);
-  }
-
-  /**
-   * The line the command exists for: which part of the bill to argue with.
-   *
-   * When output is both the biggest part and over half, the two sentences say the
-   * same thing and the second says more — so only the second prints. Reporting a
-   * fact twice in adjacent lines reads as a bug, and it was one.
-   */
-  const [biggestName, , biggestShare] = parts.reduce((a, b) => (b[1] > a[1] ? b : a));
-  const outputDominates = shares.output > 0.5;
-  console.log();
-  if (outputDominates) {
-    console.log(`  ${c.bold(wrap(t.profile.outputDominates(pct(shares.output)), 74, '  '))}`);
-  } else {
-    console.log(`  ${c.bold(t.profile.biggestPart(biggestName, pct(biggestShare)))}`);
-  }
+  draw.print();
 
   /**
    * The most expensive day, with a suspect attached.
@@ -11085,9 +13374,10 @@ async function commandProfile(
         peak.topLabel !== null && report.byLabel.length > 1
           ? ` ${t.profile.dayPeakLabel(peak.topLabel === UNLABELLED ? t.profile.unlabelled() : peak.topLabel, formatUsd(peak.topLabelUsd))}`
           : '';
+      // Loud past twice the median: the mark says so, a pipe included.
       const loud = peak.usd > 2 * medianUsd;
-      const text = wrap(`${line}${labelClause}`, 74, '  ');
-      console.log(`  ${loud ? c.yellow(text) : c.dim(text)}`);
+      if (loud) new Report().note('caution', `${line}${labelClause}`).print();
+      else new Report().text(`${line}${labelClause}`, { tone: 'dim' }).print();
     }
   }
 
@@ -11133,7 +13423,7 @@ async function commandProfile(
 
   reportLevers(report, pricing, t);
 
-  reportWhatIf(whatIf, report, t);
+  reportWhatIf(whatIf, t);
 
   reportConversationHistory(report, t);
 
@@ -11156,17 +13446,21 @@ async function commandProfile(
     [t.profile.byModelHeading(), report.byModel.map((r) => [r.model, r.breakdown] as const)],
   ] as const) {
     if (rows.length <= 1) continue; // One row is the total again, said twice.
-    console.log();
-    console.log(sectionHeading(heading));
-    for (const [name, breakdown] of rows) {
-      const share = report.total.totalUsd > 0 ? breakdown.totalUsd / report.total.totalUsd : 0;
-      console.log(`  ${bar(share)}  ${t.profile.row(name, formatUsd(breakdown.totalUsd), pct(share), t.profile.calls(breakdown.calls))}`);
-    }
+    new Report()
+      .blank()
+      .heading(heading)
+      .shares(
+        rows.map(([name, breakdown]) => {
+          const share = report.total.totalUsd > 0 ? breakdown.totalUsd / report.total.totalUsd : 0;
+          return { share, text: t.profile.row(name, formatUsd(breakdown.totalUsd), pct(share), t.profile.calls(breakdown.calls)) };
+        }),
+      )
+      .print();
   }
 
   reportOutcomesAndCoverage(report, config, t);
 
-  reportProfileGaps(report, t, n, pricingStale);
+  reportProfileGaps(report, t, pricingStale);
 
   gates = await runProfileGates({
     args, config, configDir, report, previous, againstDelta, windowed, now, pricing, t,
@@ -11188,7 +13482,6 @@ async function commandProfile(
 function reportProfileGaps(
   report: ReturnType<typeof profileUsage>,
   t: CliMessages,
-  n: (value: number) => string,
   stalePricing: { date: string; days: number } | null = null,
 ): void {
   /**
@@ -11208,6 +13501,15 @@ function reportProfileGaps(
     console.log(
       `  ${c.yellow('!')} ${c.dim(wrap(t.profile.unpriced(report.unpricedModels.join(', '), report.unpriced.calls), 74, '    '))}`,
     );
+  }
+  /*
+   * A total that billed summed rows at the dearer rate is a ceiling, said with
+   * the other end beside it: the range is the finding, not the doubt.
+   */
+  const ceiling = tierCeilingLine(report, t);
+  if (ceiling !== null) {
+    console.log();
+    console.log(`  ${c.yellow('!')} ${wrap(ceiling, 74, '    ')}`);
   }
   if (report.skippedLines.length > 0) {
     const shown = report.skippedLines.slice(0, 5).join(', ');
@@ -11760,6 +14062,7 @@ async function checkDirectory(
   locale: Locale,
   pricing: PricingCatalogue,
   only?: readonly string[],
+  base: BaseCostReport | null = null,
 ): Promise<void> {
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
 
@@ -11778,7 +14081,7 @@ async function checkDirectory(
     only = checkable;
   }
 
-  const { verdicts, declined, truncated, extensions, band } = await scanPrompts(
+  const { verdicts, declined, truncated, band } = await scanPrompts(
     root,
     args,
     flagBudget,
@@ -11879,6 +14182,7 @@ async function checkDirectory(
             path: baselineOutcome.path,
           }
         : undefined,
+      ...(base === null ? {} : { againstBase: base }),
       t,
     }),
   );
@@ -11904,12 +14208,14 @@ async function checkDirectory(
                 ? v.optimizedTokens <= v.maxTokens
                 : null,
           })),
+          ...(base === null ? {} : { againstBase: base }),
         },
         null,
         2,
       ),
     );
     if (failures.length > 0 || declined.length > 0) process.exitCode = 1;
+    if (base !== null && baseGateFails(base)) process.exitCode = 1;
     return;
   }
 
@@ -11923,52 +14229,11 @@ async function checkDirectory(
     ...verdicts.map((v) => (v.maxTokens === null ? 0 : n(v.maxTokens).length)),
   );
 
-  console.log();
-  console.log(sectionHeading(t.check.directoryHeading(root, verdicts.length)));
-  console.log();
-
-  for (const verdict of verdicts) {
-    const tokens = n(verdict.tokens).padStart(tokenWidth);
-
-    if (verdict.maxTokens === null) {
-      // Blanks where " / <budget>" would be, so the path column does not shift.
-      console.log(
-        `  ${c.dim('—'.padEnd(labelWidth))}${tokens}${' '.repeat(3 + budgetWidth)}   ` +
-          `${verdict.path} ${c.dim(t.check.noBudget())}`,
-      );
-      continue;
-    }
-
-    const over = isOverBudget(verdict);
-    const plain = over ? t.check.failedLabel() : t.check.okLabel();
-    const label = (over ? c.red(plain) : c.green(plain)) + ' '.repeat(labelWidth - plain.length);
-    const budget = n(verdict.maxTokens).padEnd(budgetWidth);
-    console.log(`  ${label}${tokens} / ${budget}   ${verdict.path}`);
-
-    if (over && verdict.optimizedTokens !== null) {
-      console.log(
-        `  ${' '.repeat(labelWidth)}${c.dim(
-          verdict.optimizedTokens <= verdict.maxTokens
-            ? t.check.wouldFit(level, n(verdict.optimizedTokens))
-            : t.check.stillTooBig(n(verdict.optimizedTokens)),
-        )}`,
-      );
-    }
-  }
-
-  // A marker Trazum could not read is a failure, not a footnote. The author
-  // marked that prompt to have it governed; it is not being governed, and a
-  // green summary alongside would be the same lie as "0 failures" from a run
-  // that measured nothing.
-  if (declined.length > 0) {
-    console.log();
-    console.log(c.red(t.check.declinedHeading(declined.length)));
-    for (const entry of declined) {
-      console.log(`  ${c.dim(`${entry.path} ${t.check.declinedAt(entry.line, entry.detail)}`)}`);
-    }
-  }
-
-  console.log();
+  /*
+    The question and its answer first (#758): how many prompts, and whether
+    they fit, in the colour of the verdict and in words that say it without
+    one. Then the prompts, one a line; then what could not be read.
+  */
   const summary = t.check.directorySummary(failures.length, verdicts.length);
   // Three independent verdicts about one run: a busted budget, an unreadable
   // marker, and drift past the baseline. Any of them failing fails the build —
@@ -11979,8 +14244,50 @@ async function checkDirectory(
   // a breach ride out on a green budget.
   const budgetBad = failures.length > 0 || declined.length > 0;
   const bad = budgetBad || (baselineOutcome?.breached.length ?? 0) > 0;
-  console.log(`  ${budgetBad ? c.red(summary) : c.green(summary)}`);
-  if (truncated) console.log(`  ${c.yellow(t.check.walkTruncated())}`);
+  const draw = new Report();
+  draw.blank().heading(t.check.directoryHeading(root, verdicts.length));
+  draw.text(summary, { tone: budgetBad ? 'error' : 'good' });
+  draw.blank();
+
+  for (const verdict of verdicts) {
+    const tokens = n(verdict.tokens).padStart(tokenWidth);
+
+    if (verdict.maxTokens === null) {
+      // Blanks where " / <budget>" would be, so the path column does not shift.
+      const lead = `  ${c.dim('—'.padEnd(labelWidth))}${tokens}${' '.repeat(3 + budgetWidth)}   `;
+      draw.line(`${lead}${fitPath(`${verdict.path} ${t.check.noBudget()}`, draw.room(lead))}`);
+      continue;
+    }
+
+    const over = isOverBudget(verdict);
+    const plain = over ? t.check.failedLabel() : t.check.okLabel();
+    const label = (over ? c.red(plain) : c.green(plain)) + ' '.repeat(labelWidth - plain.length);
+    const budget = n(verdict.maxTokens).padEnd(budgetWidth);
+    const lead = `  ${label}${tokens} / ${budget}   `;
+    draw.line(`${lead}${fitPath(verdict.path, draw.room(lead))}`);
+
+    if (over && verdict.optimizedTokens !== null) {
+      draw.text(
+        verdict.optimizedTokens <= verdict.maxTokens
+          ? t.check.wouldFit(level, n(verdict.optimizedTokens))
+          : t.check.stillTooBig(n(verdict.optimizedTokens)),
+        { indent: `  ${' '.repeat(labelWidth)}`, tone: 'dim' },
+      );
+    }
+  }
+
+  // A marker Trazum could not read is a failure, not a footnote. The author
+  // marked that prompt to have it governed; it is not being governed, and a
+  // green summary alongside would be the same lie as "0 failures" from a run
+  // that measured nothing.
+  if (declined.length > 0) {
+    draw.blank().line(c.red(t.check.declinedHeading(declined.length)));
+    for (const entry of declined) {
+      draw.text(`${entry.path} ${t.check.declinedAt(entry.line, entry.detail)}`, { tone: 'dim' });
+    }
+  }
+  if (truncated) draw.blank().note('caution', t.check.walkTruncated());
+  draw.print();
 
   // After the per-file summary, because the two answer different questions and
   // the wider one reads last: budgets are about files, the baseline is about the
@@ -11998,9 +14305,12 @@ async function checkDirectory(
       t,
     );
   }
+  if (base !== null) printAgainstBase(base, t);
   console.log();
 
   if (bad) process.exitCode = 1;
+  // A fourth verdict about the same run, and as independent as the others.
+  if (base !== null && baseGateFails(base)) process.exitCode = 1;
 }
 
 /** Joins two path fragments for display and glob matching, always with `/`. */
@@ -12094,7 +14404,7 @@ async function commandPrune(args: Args, t: CliMessages): Promise<void> {
      */
     const needed = contribution.verdict === 'diverges';
     const unknown = contribution.verdict === 'inconclusive';
-    const mark = unknown ? c.yellow('?') : needed ? c.dim('·') : c.green('→');
+    const mark = unknown ? c.yellow('?') : needed ? c.dim('·') : c.accent('→');
     const label = unknown
       ? t.prune.verdictUnknown()
       : needed
@@ -13001,8 +15311,260 @@ function printRank(
   console.log(`${c.dim(t.rank.recoverableNote())}\n`);
 }
 
+/**
+ * `trazum session-guard`: a Claude Code hook that warns, then stops a session,
+ * at two dollar figures the person sets. The logic is in `session-guard.ts`;
+ * this reads the flags and the machine once and says what happened.
+ *
+ * **It never loads the project's config or a pricing overlay.** `check` is the
+ * hook Claude Code runs before every prompt and tool call, and a
+ * `trazum.config.json` that fails to parse in whatever directory the session
+ * is in must not decide whether a spending limit holds. It prices at the
+ * bundled catalogue, dated, and reads only files already on this machine.
+ */
+async function commandSessionGuard(args: Args, t: CliMessages): Promise<void> {
+  const action = args.positional[0] ?? 'status';
+  if (!['status', 'install', 'uninstall', 'check'].includes(action)) throw new Error(t.sessionGuard.unknownAction(action));
+  for (const flag of ['pricing', 'pricing-live', 'config']) {
+    if (args.flags.has(flag)) throw new Error(t.sessionGuard.refusedFlag(`--${flag}`));
+  }
+
+  const parsed = parseGuardThresholds({
+    warn: stringFlag(args, 'warn'),
+    stop: stringFlag(args, 'stop'),
+    policy: stringFlag(args, 'on-cannot-tell'),
+  });
+  const refusal = (given: ReturnType<typeof parseGuardThresholds>): string => {
+    if (given.ok) return '';
+    const r = given.refusal;
+    switch (r.code) {
+      case 'missing':
+        return t.sessionGuard.refusedMissing(r.flags.join(', '));
+      case 'notAmount':
+        return t.sessionGuard.refusedAmount(r.flag, r.given);
+      case 'badPolicy':
+        return t.sessionGuard.refusedPolicy(r.given, r.allowed);
+      case 'warnNotBelowStop':
+        return t.sessionGuard.refusedWarnNotBelowStop();
+    }
+  };
+
+  if (action === 'check') {
+    if (!parsed.ok) throw new Error(refusal(parsed));
+    let stdin = '';
+    if (process.stdin.isTTY !== true) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+      stdin = Buffer.concat(chunks).toString('utf8');
+    }
+    const result = await checkSessionGuard(stdin, parsed.thresholds, {
+      catalogue: BUNDLED_CATALOGUE,
+      env: process.env,
+      now: new Date(),
+      t,
+    });
+    if (result.stdout !== '') process.stdout.write(`${result.stdout}\n`);
+    if (result.stderr !== '') process.stderr.write(`${result.stderr}\n`);
+    process.exitCode = result.code;
+    return;
+  }
+
+  const home = process.env.HOME || process.env.USERPROFILE || homedir();
+  const entry = (() => {
+    try {
+      return realpathSync(process.argv[1] ?? '');
+    } catch {
+      return resolvePath(process.argv[1] ?? '');
+    }
+  })();
+  const ctx: ProactiveCtx = {
+    home,
+    cwd: process.cwd(),
+    platform: process.platform,
+    execPath: process.execPath,
+    entry,
+    trazumBin: process.env.TRAZUM_BIN,
+    // Not used: the guard writes the settings file and the record, never the crontab.
+    crontab: { read: () => ({ kind: 'none' }), write: () => undefined },
+    script: async () => '',
+    catalogue: BUNDLED_CATALOGUE,
+  };
+  const settings = pathsFor(ctx).settings;
+  const file = shownPath(ctx, settings);
+
+  if (action === 'status') {
+    const read = await readJsonObject(ctx, settings, resolvePath(home));
+    if (read.kind === 'refused') {
+      console.log(t.proactive.reason[read.finding.code](read.finding.params));
+      return;
+    }
+    const view = viewGuard(read.kind === 'ok' ? read.value : {});
+    if (view.shape !== null) {
+      console.log(t.sessionGuard.settingsShape(file, view.shape));
+      return;
+    }
+    const state = guardState(view);
+    const first = view.found.UserPromptSubmit ?? view.found.PreToolUse;
+    if (state === 'off' || first === undefined) console.log(t.sessionGuard.statusOff(file));
+    else {
+      const line = t.sessionGuard.statusOn(file, formatUsd(first.warnUsd), formatUsd(first.stopUsd), first.policy);
+      console.log(state === 'partial' ? t.sessionGuard.statusPartial(file) : line);
+    }
+    console.log(c.dim(t.sessionGuard.apiEquivalent()));
+    return;
+  }
+
+  if (action === 'install' && !parsed.ok) throw new Error(refusal(parsed));
+  const plan = await planGuard(ctx, action as 'install' | 'uninstall', parsed.ok ? parsed.thresholds : null, t);
+  if (plan.kind !== 'plan') {
+    console[plan.kind === 'refused' ? 'error' : 'log'](plan.message);
+    if (plan.kind === 'refused') process.exitCode = 1;
+    return;
+  }
+
+  const yes = boolFlag(args, 'yes');
+  const terminal = process.stdin.isTTY === true;
+  const dryRun = boolFlag(args, 'dry-run') || (!yes && !terminal);
+  const header = action === 'install' ? t.sessionGuard.wouldInstall() : t.sessionGuard.wouldUninstall();
+  const show = (): void => {
+    console.log(header);
+    for (const change of plan.changes) {
+      console.log(`    ${shownPath(ctx, change.target)}`);
+      for (const line of change.removed) console.log(`      ${c.red(`- ${line}`)}`);
+      for (const line of change.added) console.log(`      ${c.green(`+ ${line}`)}`);
+    }
+  };
+  if (dryRun) {
+    show();
+    console.log(!boolFlag(args, 'dry-run') ? t.sessionGuard.dryRunNoTerminal() : t.sessionGuard.dryRun());
+    return;
+  }
+  if (!yes) {
+    show();
+    const reader = createInterface({ input: process.stdin, output: process.stderr });
+    const answer = await reader
+      .question(action === 'install' ? t.sessionGuard.askInstall(file) : t.sessionGuard.askUninstall(file))
+      .finally(() => reader.close());
+    if (!/^(y|yes|s|si|sí)$/i.test(answer.trim())) {
+      console.log(t.sessionGuard.declined());
+      return;
+    }
+  }
+  try {
+    await applyGuardPlan(ctx, plan, action as 'install' | 'uninstall');
+  } catch (error) {
+    if (!(error instanceof GuardWriteFailed)) throw error;
+    console.error(t.sessionGuard.failed(t.proactive.reason[error.finding.code](error.finding.params)));
+    process.exitCode = 1;
+    return;
+  }
+  console.log(action === 'install' ? t.sessionGuard.didInstall(file) : t.sessionGuard.didUninstall(file));
+  if (action === 'install') console.log(c.dim(t.sessionGuard.apiEquivalent()));
+}
+
+/**
+ * `trazum waste <transcript.jsonl>`: what a coding-agent session paid for twice,
+ * or for nothing, priced at the bundled catalogue from the session's own counts.
+ *
+ * It recommends and changes nothing: no file is written, edited or opened for
+ * writing. It reads the transcript and its subagents' transcripts, and the
+ * *size* of one CLAUDE.md. Like `session-guard` it never loads the project's
+ * config or a pricing overlay, so every figure is the bundled, dated catalogue's.
+ */
+async function commandWaste(args: Args, t: CliMessages): Promise<void> {
+  for (const flag of ['pricing', 'pricing-live', 'config']) {
+    if (args.flags.has(flag)) throw new Error(t.waste.refusedFlag(`--${flag}`));
+  }
+  const target = args.positional[0];
+  if (target === undefined) throw new Error(t.waste.noPath());
+  const rawMin = stringFlag(args, 'min-reads');
+  const minReads = rawMin === undefined ? 3 : Number(rawMin);
+  if (!Number.isInteger(minReads) || minReads < 2) throw new Error(t.waste.minReadsBad(rawMin ?? ''));
+
+  const session = await readSession(resolvePath(target));
+  if (!session.ok) throw new Error(session.cause === 'not-found' ? t.waste.notFound(target) : t.waste.unreadable(target));
+
+  const explicit = stringFlag(args, 'claude-md');
+  const cwd = sessionCwd(session.texts[0] ?? '');
+  const claudePath = explicit ?? (cwd === undefined ? undefined : join(cwd, 'CLAUDE.md'));
+  const size = claudePath === undefined ? null : await sizeOf(claudePath);
+  const servers = (stringFlag(args, 'mcp-servers') ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => name !== '');
+
+  const report = analyzeSessionWaste(session.texts, {
+    catalogue: BUNDLED_CATALOGUE,
+    on: new Date(),
+    minReads,
+    mcpServers: servers,
+    ...(size === null ? {} : { claudeMd: [size] }),
+  });
+
+  if (boolFlag(args, 'json')) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  if (report.cannotTell !== null) {
+    console.log(t.waste.cannotTell());
+    return;
+  }
+
+  const w = t.waste;
+  console.log(c.bold(w.heading(report.session.calls, report.session.threads)));
+  console.log(c.dim(w.apiEquivalent(report.pricing.lastReviewed)));
+  if (report.unpricedModels.length > 0) console.log(c.dim(w.unpriced(report.unpricedModels.join(', '))));
+
+  console.log(`\n${c.bold(w.readsHeading())}`);
+  if (report.reads.findings.length === 0) console.log(w.readsNone(report.reads.minReads));
+  for (const row of report.reads.findings) {
+    console.log(`  ${row.path}`);
+    console.log(`    ${w.readLine(row.reads, row.repeats, row.measured, row.tokens, row.usd === null ? null : formatUsd(row.usd))}`);
+  }
+  if (report.reads.omitted > 0) console.log(c.dim(w.readsOmitted(report.reads.omitted)));
+  if (report.reads.usd !== null) console.log(w.readsTotal(formatUsd(report.reads.usd), report.reads.measured, report.reads.repeats));
+  else if (report.reads.repeats > 0) console.log(w.readsUnmeasured(report.reads.repeats));
+
+  console.log(`\n${c.bold(w.mcpHeading())}`);
+  if (report.mcp.source === 'none') console.log(w.mcpNoList());
+  else {
+    console.log(report.mcp.unused.length === 0 ? w.mcpAllCalled(report.mcp.loaded) : w.mcpSummary(report.mcp.loaded, report.mcp.called, report.mcp.source));
+    for (const server of report.mcp.unused) console.log(`  ${w.mcpUnused(server.server, server.tools)}`);
+    if (report.mcp.unused.length > 0) console.log(c.dim(w.mcpNotPriced()));
+  }
+
+  console.log(`\n${c.bold(w.claudeHeading())}`);
+  if (report.claudeMd.findings.length === 0) console.log(w.claudeNone(claudePath ?? ''));
+  for (const f of report.claudeMd.findings) {
+    console.log(`  ${f.path}`);
+    console.log(`    ${w.claudeLine(f.bytes, f.tokens, f.calls, formatUsd(f.usd), formatUsd(f.usdLow), formatUsd(f.usdHigh), report.claudeMd.bandPct)}`);
+  }
+
+  console.log(`\n${c.dim(w.nothingChanged())}`);
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  // `task` and the stdin display filter have grammars of their own and no
+  // project config. They still speak the reader's language: `--locale` is
+  // read and taken out before their parsers see it, which refused it (#871).
+  if (argv[0] === 'task' || argv[0] === 'filter') {
+    const messages = getCliMessages(localeFromArgv(argv)).taskFilter;
+    const own = withoutLocale(argv.slice(1));
+    if (argv[0] === 'task') {
+      const { runTask } = await import('./task.js');
+      await runTask(own, messages);
+    } else {
+      const { runFilter } = await import('./filter.js');
+      await runFilter(own, messages);
+    }
+    return;
+  }
+  // Before anything else prints: a usage log's text reaches the terminal as
+  // text, never as a command to it (L-8). `task` and `filter` above are left
+  // alone on purpose: `filter restore` gives back a tool's log byte for byte.
+  guardStream(process.stdout);
+  guardStream(process.stderr);
   let locale = localeFromArgv(argv);
   let t = getCliMessages(locale);
   const args = parseArgs(argv, t);
@@ -13042,23 +15604,34 @@ async function main(): Promise<void> {
   }
 
   if (boolFlag(args, 'help') || boolFlag(args, 'h') || !args.command) {
-    console.log(
-      t.help(
-        {
-          model: DEFAULT_USAGE.model,
-          callsPerMonth: DEFAULT_USAGE.callsPerMonth,
-          avgOutputTokens: DEFAULT_USAGE.avgOutputTokens,
-          cacheHitRate: DEFAULT_USAGE.cacheHitRate,
-          locales: LOCALES,
-          contracts: CONTRACT_NAMES,
-        },
-        c.bold,
-      ),
-    );
+    const defaults = {
+      model: DEFAULT_USAGE.model,
+      callsPerMonth: DEFAULT_USAGE.callsPerMonth,
+      avgOutputTokens: DEFAULT_USAGE.avgOutputTokens,
+      cacheHitRate: DEFAULT_USAGE.cacheHitRate,
+      locales: LOCALES,
+      contracts: CONTRACT_NAMES,
+    };
+    const full = t.help(defaults, c.bold);
+    // `trazum <command> --help` is that command's part of the help (#865); the whole help is `trazum --help`.
+    const own = args.command ? commandHelp(full, t.help(defaults, (s) => s), args.command, t.commandHelpMore) : undefined;
+    console.log(own ?? full);
     return;
   }
 
   rejectUnknownFlags(args, t);
+  rejectExtraPositionals(args, t);
+
+  // Before the config loads, for the reason `commandSessionGuard` gives.
+  if (args.command === 'session-guard') {
+    await commandSessionGuard(args, t);
+    return;
+  }
+  // The same for `waste`: it prices at the bundled catalogue and reads a transcript, not a project's config.
+  if (args.command === 'waste') {
+    await commandWaste(args, t);
+    return;
+  }
 
   // Loaded before dispatch so every command sees the same settings, and after
   // flag validation so a typo is reported before any file is touched. An
@@ -13130,7 +15703,7 @@ async function main(): Promise<void> {
       await commandProfile(args, config, configDir, pricing, t);
       break;
     case 'plan':
-      await commandPlan(args, pricing, t);
+      await commandPlan(args, config, pricing, t);
       break;
     case 'verify':
       await commandVerify(args, pricing, t);
@@ -13169,7 +15742,7 @@ async function main(): Promise<void> {
       await commandReport(args, config, pricing, t);
       break;
     case 'commitment':
-      await commandCommitment(args, config, pricing, t);
+      await commandCommitment(args, pricing, t);
       break;
     case 'owners':
       await commandOwners(args, config, pricing, t);
@@ -13213,6 +15786,12 @@ async function main(): Promise<void> {
     case 'reconcile':
       await commandReconcile(args, t);
       break;
+    case 'from-codex':
+      await commandFromCodex(args, t);
+      break;
+    case 'from-gemini-cli':
+      await commandFromGeminiCli(args, t);
+      break;
     case 'from-otel':
       await commandFromOtel(args, t);
       break;
@@ -13231,8 +15810,14 @@ async function main(): Promise<void> {
     case 'from-openrouter':
       await commandFromOpenrouter(args, t);
       break;
+    case 'from-ccusage':
+      await commandFromCcusage(args, pricing, t);
+      break;
     case 'bill':
       await commandBill(args, pricing, t);
+      break;
+    case 'weekly':
+      await commandWeekly(args, pricing, t);
       break;
     case 'from-helicone':
       await commandFromHelicone(args, t);
@@ -13242,6 +15827,9 @@ async function main(): Promise<void> {
       break;
     case 'ownrate':
       commandOwnrate(args, t);
+      break;
+    case 'model-pricing':
+      await commandModelPricing(args, t);
       break;
     case 'pulse':
       await commandPulse(args, t);
@@ -13254,6 +15842,9 @@ async function main(): Promise<void> {
       break;
     case 'init':
       await commandInit(args, config, pricing, t);
+      break;
+    case 'proactive':
+      await commandProactive(args, pricing, t);
       break;
     case 'where':
       await commandWhere(args, config, pricing, t);
@@ -13314,9 +15905,12 @@ function filesystemRefusal(error: unknown, t: CliMessages): string | null {
 }
 
 main().catch((error: unknown) => {
-  const t = getCliMessages(localeFromArgv(process.argv.slice(2)));
-  const message =
-    filesystemRefusal(error, t) ?? (error instanceof Error ? error.message : String(error));
+  const argv = process.argv.slice(2);
+  const t = getCliMessages(localeFromArgv(argv));
+  const raised = error instanceof Error ? error.message : String(error);
+  // `task`, `filter` and the core's task analysis raise in English (#871).
+  const own = argv[0] === 'task' || argv[0] === 'filter' ? t.taskFilter.say(raised) : raised;
+  const message = filesystemRefusal(error, t) ?? own;
   console.error(`\n${c.red(t.errors.errorLabel())}: ${message}\n`);
   process.exitCode = 1;
 });

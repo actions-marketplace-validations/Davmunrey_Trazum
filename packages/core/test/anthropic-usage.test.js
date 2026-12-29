@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { anthropicUsageRecords, looksLikeAnthropicUsage } from '../dist/anthropic-usage.js';
-import { parseUsageLine } from '../dist/usage.js';
+import { BUNDLED_CATALOGUE, indexModels } from '../dist/pricing.js';
+import { parseUsageLine, profileUsage } from '../dist/usage.js';
 
 /**
  * The provider's own usage report, read as a log.
@@ -43,6 +44,7 @@ const result = (over = {}) => ({
 });
 
 const report = (data, over = {}) => JSON.stringify({ data, has_more: false, next_page: null, ...over });
+const billOf = (lines) => profileUsage(lines, { catalogue: BUNDLED_CATALOGUE }).total.totalUsd;
 
 describe('the usage report becomes records every door already prices', () => {
   it('carries the counts across under the names the parser reads', () => {
@@ -52,11 +54,15 @@ describe('the usage report becomes records every door already prices', () => {
     assert.deepEqual(records[0], {
       model: 'claude-opus-5',
       ts: '2026-09-01T00:00:00Z',
+      // A bucket, and the report never says of how many requests.
+      requests: null,
       usage: {
         input_tokens: 1500,
         output_tokens: 500,
         cache_read_input_tokens: 200,
         cache_creation: { ephemeral_5m_input_tokens: 500, ephemeral_1h_input_tokens: 1000 },
+        // Billed per search, so they ride on the row they ran on.
+        server_tool_use: { web_search_requests: 10 },
       },
     });
   });
@@ -110,18 +116,39 @@ describe('what it refuses to price, and says instead', () => {
     assert.equal(conversion.unnamedModel, 1);
   });
 
-  it('refuses a tier a catalogue rate is not the rate for', () => {
+  it('refuses a tier no published rate here prices', () => {
     /*
-      The one that would be worst to get wrong. Batch is billed at a discount;
-      pricing it from the standard rate overstates the bill by half and looks
-      entirely right doing it, which is this product's own definition of the
-      unforgivable failure.
+      Priority and flex are billed on terms the pricing page does not publish,
+      so pricing them from the standard rate would be a guess in a direction
+      nobody can check. Left out, and counted.
     */
-    for (const tier of ['batch', 'priority', 'flex', 'flex_discount', 'priority_on_demand']) {
+    for (const tier of ['priority', 'flex', 'flex_discount', 'priority_on_demand']) {
       const conversion = anthropicUsageRecords(report([bucket([result({ service_tier: tier })])]));
       assert.equal(conversion.records.length, 0, `${tier} was priced from a standard rate`);
       assert.equal(conversion.nonStandardTier, 1);
     }
+  });
+
+  it('prices a batch row at the row’s batch ratio, half the standard rate', () => {
+    /*
+      The one that would be worst to get wrong. Pricing a batch row from the
+      standard rate overstates it by half; the batch ratio is the one the
+      pricing page publishes as its own table and price-drift checks weekly.
+    */
+    const conversion = anthropicUsageRecords(report([bucket([result({ service_tier: 'batch' }), result()])]));
+    assert.equal(conversion.records.length, 2);
+    assert.equal(conversion.batchRows, 1);
+    assert.equal(conversion.nonStandardTier, 0);
+    assert.equal(conversion.records[0].usage.service_tier, 'batch');
+    assert.equal(parseUsageLine(JSON.stringify(conversion.records[0])).batch, true);
+    const [batch, standard] = conversion.records.map((record) => billOf(JSON.stringify(record)));
+    /* The tokens halve; the row's ten searches stay at $0.10, because the
+       tool page prices a batch search "the same" as any other. */
+    const searches = 10 * (10 / 1_000);
+    assert.ok(
+      Math.abs((batch - searches) - (standard - searches) / 2) < 1e-12,
+      `batch ${batch} is not half of standard ${standard} on its tokens, plus the searches at full price`,
+    );
   });
 
   it('says when the report never named a tier at all', () => {
@@ -135,13 +162,32 @@ describe('what it refuses to price, and says instead', () => {
     assert.equal(named.tierNamed, true);
   });
 
-  it('counts server tool requests, which no token rate reaches', () => {
+  it('carries web searches onto their rows, where the bill prices them per search', () => {
     const conversion = anthropicUsageRecords(
       report([bucket([result(), result({ server_tool_use: { web_search_requests: 5 } })])]),
     );
     assert.equal(conversion.webSearchRequests, 15);
-    /* And they are in no line: a web search is not tokens. */
-    assert.equal(conversion.records.length, 2);
+    assert.equal(conversion.webSearchLeftOut, 0);
+    assert.deepEqual(
+      conversion.records.map((record) => record.usage.server_tool_use),
+      [{ web_search_requests: 10 }, { web_search_requests: 5 }],
+    );
+    /* $10 per 1,000: fifteen searches are $0.15 on top of the same tokens. */
+    const withSearches = billOf(conversion.records.map((record) => JSON.stringify(record)).join('\n'));
+    const without = billOf(
+      anthropicUsageRecords(report([bucket([result({ server_tool_use: undefined }), result({ server_tool_use: undefined })])]))
+        .records.map((record) => JSON.stringify(record)).join('\n'),
+    );
+    assert.ok(Math.abs(withSearches - without - 0.15) < 1e-12, `${withSearches} - ${without} is not $0.15`);
+  });
+
+  it('names the searches on a row it leaves out, which are then in no bill', () => {
+    const conversion = anthropicUsageRecords(
+      report([bucket([result({ service_tier: 'priority' }), result({ server_tool_use: { web_search_requests: 5 } })])]),
+    );
+    assert.equal(conversion.records.length, 1);
+    assert.equal(conversion.webSearchRequests, 5);
+    assert.equal(conversion.webSearchLeftOut, 10);
   });
 
   it('says when the report is one page of several', () => {
@@ -159,6 +205,113 @@ describe('what it refuses to price, and says instead', () => {
       assert.equal(conversion.unparseable, 1, `${JSON.stringify(text)} was read as a report`);
       assert.equal(conversion.records.length, 0);
     }
+  });
+});
+
+describe('fast mode and US-only inference, which the report names', () => {
+  /*
+    Fast mode bills Opus 5 at $10/$50 against $5/$25, and the report says
+    which speed ran once it is grouped by it. A fast row is priced exactly as
+    a logged response carrying usage.speed "fast", and the test says so by
+    pricing both.
+  */
+  const bill = (lines) => profileUsage(lines, { catalogue: BUNDLED_CATALOGUE }).total.totalUsd;
+  const response = (model, speed) =>
+    JSON.stringify({
+      model,
+      timestamp: '2026-09-01T00:00:00Z',
+      usage: {
+        input_tokens: 1500,
+        output_tokens: 500,
+        cache_read_input_tokens: 200,
+        cache_creation: { ephemeral_5m_input_tokens: 500, ephemeral_1h_input_tokens: 1000 },
+        ...(speed === undefined ? {} : { speed }),
+      },
+    });
+
+  it('prices a fast row from the model’s own fast rate', () => {
+    const conversion = anthropicUsageRecords(report([bucket([result({ speed: 'fast' })])]));
+    assert.equal(conversion.records.length, 1);
+    assert.equal(conversion.fastRows, 1);
+    assert.equal(conversion.speedNamed, true);
+    assert.equal(conversion.records[0].usage.speed, 'fast');
+    assert.equal(parseUsageLine(JSON.stringify(conversion.records[0])).speed, 'fast');
+
+    /* The converted row also carries its ten searches, $0.10 at the flat
+       fee fast mode does not touch; the response line below runs none. */
+    const converted = bill(JSON.stringify(conversion.records[0])) - 10 * (10 / 1_000);
+    const asResponse = bill(response('claude-opus-5', 'fast'));
+    const standard = bill(response('claude-opus-5', undefined));
+    assert.ok(Math.abs(converted - asResponse) < 1e-12, `${converted} against ${asResponse}`);
+    assert.ok(converted > standard, `a fast row billed ${converted}, not above standard ${standard}`);
+  });
+
+  it('writes no speed on a standard row', () => {
+    const conversion = anthropicUsageRecords(report([bucket([result({ speed: 'standard' })])]));
+    assert.equal(conversion.records[0].usage.speed, undefined);
+    assert.equal(conversion.fastRows, 0);
+    assert.equal(conversion.speedUnknownFastCapable, 0);
+  });
+
+  it('refuses a fast row on a model with no fast rate, and names the model', () => {
+    const conversion = anthropicUsageRecords(
+      report([bucket([result({ speed: 'fast', model: 'claude-sonnet-4-6' }), result({ speed: 'standard' })])]),
+    );
+    assert.equal(conversion.records.length, 1, 'a fast row was priced at the standard rate');
+    assert.equal(conversion.fastUnpriced, 1);
+    assert.deepEqual(conversion.fastUnpricedModels, ['claude-sonnet-4-6']);
+  });
+
+  it('asks the catalogue it is given, and refuses when that one has no fast rate', () => {
+    const plain = BUNDLED_CATALOGUE.models.map(({ tiers: _tiers, ...row }) => row);
+    const catalogue = { ...BUNDLED_CATALOGUE, models: plain, byId: indexModels(plain) };
+    const conversion = anthropicUsageRecords(report([bucket([result({ speed: 'fast' })])]), { catalogue });
+    assert.equal(conversion.records.length, 0);
+    assert.equal(conversion.fastUnpriced, 1);
+  });
+
+  it('says when a model with a fast mode was never asked its speed', () => {
+    const ungrouped = anthropicUsageRecords(
+      report([bucket([result(), result({ model: 'claude-sonnet-4-6' })])]),
+    );
+    assert.equal(ungrouped.speedNamed, false);
+    assert.equal(ungrouped.speedUnknownFastCapable, 1, 'only Opus 5 has a fast mode here');
+    assert.equal(ungrouped.records.length, 2);
+  });
+
+  it('prices a US-only row at the model’s published multiplier', () => {
+    const conversion = anthropicUsageRecords(
+      report([bucket([result({ inference_geo: 'us' }), result({ inference_geo: 'global' }), result({ inference_geo: 'not_available' })])]),
+    );
+    assert.equal(conversion.records.length, 3);
+    assert.equal(conversion.usOnlyRows, 1);
+    assert.equal(conversion.usOnlyFloor, 0);
+    assert.equal(conversion.geoNamed, true);
+    assert.deepEqual(conversion.records.map((record) => record.usage.inference_geo), ['us', undefined, undefined]);
+    /* 1.1x on the tokens; the row's ten searches stay at $0.10, because the
+       page states the multiplier for token categories and a search is not one. */
+    const searches = 10 * (10 / 1_000);
+    const [us, global] = conversion.records.map((record) => bill(JSON.stringify(record)));
+    assert.ok(
+      Math.abs((us - searches) - 1.1 * (global - searches)) < 1e-12,
+      `US-only ${us} is not 1.1x global ${global} on its tokens, plus the searches at their own fee`,
+    );
+  });
+
+  it('counts a US-only row on a model with no multiplier as a floor, priced at the global rate', () => {
+    const conversion = anthropicUsageRecords(report([bucket([result({ inference_geo: 'us', model: 'claude-haiku-4-5' })])]));
+    assert.equal(conversion.records.length, 1, 'a US-only row was dropped rather than priced as a floor');
+    assert.equal(conversion.usOnlyRows, 0);
+    assert.equal(conversion.usOnlyFloor, 1);
+  });
+
+  it('says when a model with a US-only multiplier was never asked its geography', () => {
+    const { inference_geo: _geo, ...ungrouped } = result();
+    const conversion = anthropicUsageRecords(
+      report([bucket([ungrouped, { ...ungrouped, model: 'claude-haiku-4-5' }])]),
+    );
+    assert.equal(conversion.geoNamed, false);
+    assert.equal(conversion.geoUnknownMultiplied, 1, 'only Opus 5 bills US-only inference at 1.1x here');
   });
 });
 

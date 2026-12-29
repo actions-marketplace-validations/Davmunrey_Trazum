@@ -13,14 +13,20 @@ on:
     types: [opened, closed, synchronize]
 
 permissions:
-  actions: write
-  contents: write
-  pull-requests: write
-  statuses: write
+  contents: read
 
 jobs:
   cla:
     runs-on: ubuntu-latest
+    # Written at the job, not the top of the file, so a job added here later
+    # does not inherit them (#873). The action commits signatures to its own
+    # branch, comments on and sets a status on the pull request, and re-runs
+    # its own workflow on a "recheck" comment.
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+      statuses: write
     steps:
       - name: CLA gate
         if: (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') || github.event_name == 'pull_request_target'
@@ -29,7 +35,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           path-to-signatures: '.github/cla-signatures.json'
-          path-to-document: 'https://github.com/Davmunrey/Trazum/blob/main/docs/cla/CLA.md'
+          path-to-document: 'https://github.com/TrazumAPP/Trazum/blob/main/docs/cla/CLA.md'
           branch: 'cla-signatures'
           # This repository's own agent, listed under both spellings the
           # action can resolve it to. It picks
@@ -42,7 +48,12 @@ jobs:
           # `Claude` stays beside it because it is what the same resolver
           # falls back to if that email is ever unlinked. The CLA exists
           # for external contributors, not for the maintainer's tools.
-          allowlist: 'Davmunrey,claude,Claude,dependabot[bot],github-actions[bot],*[bot]'
+          # The maintainer also authorizes the synthetic identity used by
+          # local Codex commits; it does not resolve to a GitHub account.
+          # The two bots that commit here are named, and no pattern stands
+          # for the rest: `*[bot]` let any GitHub App's account past the
+          # gate (penetration test of 2026-11-22, finding L-5).
+          allowlist: 'Davmunrey,claude,Claude,Trazum automation,dependabot[bot],github-actions[bot]'
           # Chosen, not inherited: the action defaults this to true, which
           # locks the conversation on every merged pull request. A merged
           # PR is still where somebody asks why a change was made.

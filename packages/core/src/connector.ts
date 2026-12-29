@@ -28,7 +28,7 @@
  * recorded is not not-happened, at the level of the type system.
  */
 
-import { effectivePricing, multipliersFor } from './pricing.js';
+import { effectivePricing, multipliersFor, serviceTierOf } from './pricing.js';
 import type { PricingCatalogue } from './pricing.js';
 
 // --------------------------------------------------------------------------
@@ -178,6 +178,12 @@ export interface UsageBucket {
   /** False when the provider reported writes without saying which TTL. */
   writeTtlKnown: boolean;
   outputTokens: number;
+  /**
+   * Web searches the bucket's requests ran, billed per search on top of the
+   * tokens: Anthropic's `server_tool_use.web_search_requests`. Absent is none,
+   * which is also what a pull stored before 2.7.5 reads as.
+   */
+  webSearchRequests?: number;
   /** Whatever the provider grouped by beyond the model — workspace, key, tier. */
   group: Record<string, string>;
 }
@@ -196,7 +202,11 @@ export interface PullGap {
     | 'cursor-expired'
     | 'page-limit'
     | 'unreadable-entry'
-    | 'unreadable-field';
+    | 'unreadable-field'
+    /** Usage at a tier no catalogue rate prices, left out and named. */
+    | 'unpriced-tier'
+    /** Web searches on a model whose row publishes no per-search fee, left out and named. */
+    | 'unpriced-web-search';
   detail: string;
 }
 
@@ -239,6 +249,9 @@ function collect(buckets: UsageBucket[]): UsageBucket[] {
     seen.cacheWrite5mTokens += bucket.cacheWrite5mTokens;
     seen.cacheWrite1hTokens += bucket.cacheWrite1hTokens;
     seen.outputTokens += bucket.outputTokens;
+    if ((bucket.webSearchRequests ?? 0) > 0) {
+      seen.webSearchRequests = (seen.webSearchRequests ?? 0) + bucket.webSearchRequests!;
+    }
     seen.writeTtlKnown = seen.writeTtlKnown && bucket.writeTtlKnown;
     // A count merged with an absent count is still absent: adding a number to
     // "unknown" produces a number that describes only part of the traffic.
@@ -306,6 +319,8 @@ export function normalizeAnthropicUsage(payload: unknown): ConnectorPull {
       const write1h = num(creation.ephemeral_1h_input_tokens) ?? 0;
       const flatWrite = num(r.cache_creation_input_tokens) ?? 0;
       const ttlKnown = !(flatWrite > 0 && write5m === 0 && write1h === 0);
+      /* Billed per search, $10 per 1,000 on Claude: the one count here that is not tokens. */
+      const searches = num((r.server_tool_use as Record<string, unknown> | undefined)?.web_search_requests) ?? 0;
       buckets.push({
         fromMs,
         toMs,
@@ -318,7 +333,8 @@ export function normalizeAnthropicUsage(payload: unknown): ConnectorPull {
         cacheWrite1hTokens: ttlKnown ? write1h : 0,
         writeTtlKnown: ttlKnown,
         outputTokens: num(r.output_tokens) ?? 0,
-        group: groupOf(r, ['workspace_id', 'api_key_id', 'service_tier', 'context_window']),
+        ...(searches > 0 ? { webSearchRequests: searches } : {}),
+        group: groupOf(r, ['workspace_id', 'api_key_id', 'service_tier', 'context_window', 'speed', 'inference_geo']),
       });
     }
   }
@@ -379,23 +395,26 @@ export function normalizeOpenAIUsage(payload: unknown): ConnectorPull {
       }
       const cached = num(r.input_cached_tokens) ?? 0;
       const input = num(r.input_tokens) ?? 0;
+      // The 30-minute write GPT-5.6 and later bill at 1.25x. The 12-hour write
+      // has no published price and stays in the input total, a floor.
+      const written = num(r.input_cache_write_tokens) ?? 0;
       buckets.push({
         fromMs,
         toMs,
         model,
         calls: num(r.num_model_requests),
-        // OpenAI reports cached tokens *inside* the input total, so the
-        // uncached half is the subtraction. Reporting both at face value
-        // would bill the cached tokens twice, at the dearer rate.
-        inputTokens: Math.max(0, input - cached),
+        // OpenAI reports cached tokens and writes *inside* the input total, so
+        // the uncached part is the subtraction. Reporting them at face value
+        // would bill them twice.
+        inputTokens: Math.max(0, input - cached - written),
         cacheReadTokens: cached,
-        cacheWrite5mTokens: 0,
+        cacheWrite5mTokens: written,
         cacheWrite1hTokens: 0,
-        // Nothing was assumed: this API reports no cache writes at all, and an
-        // absent field is not an assumed TTL.
+        // Nothing was assumed: an OpenAI write has one TTL, which the model
+        // states (`cacheTtl`), and an absent field is not an assumed TTL.
         writeTtlKnown: true,
         outputTokens: num(r.output_tokens) ?? 0,
-        group: groupOf(r, ['project_id', 'api_key_id', 'batch']),
+        group: groupOf(r, ['project_id', 'api_key_id', 'batch', 'service_tier']),
       });
     }
   }
@@ -444,6 +463,25 @@ export interface BucketedSlice {
   /** Writes priced at the 1-hour rate, when the source did not state the TTL. */
   cacheWriteUsdIfAssumed1h: number;
   writeTtlKnown: boolean;
+  /**
+   * Buckets billed at the dearer of two rates, and what they cost each way.
+   *
+   * A model priced by prompt length bills each request on its own prompt; a
+   * bucket sums requests and says none of their lengths. Unless the bucket's
+   * whole prompt total is at or under the line, it is billed at the dearer
+   * rate, so `totalUsd` is a ceiling on it: `tierCeilingUsd` is its share of
+   * that total and `tierFloorUsd` the same tokens at the cheaper rate.
+   */
+  tierCeilingBuckets: number;
+  tierCeilingUsd: number;
+  tierFloorUsd: number;
+  /**
+   * Web searches, billed per search at the model's fee, flat: the Batch API,
+   * fast mode and US-only inference move token rates, not this. Part of
+   * `totalUsd`.
+   */
+  webSearchRequests: number;
+  webSearchUsd: number;
 }
 
 export interface BucketedReport {
@@ -459,6 +497,9 @@ export interface BucketedReport {
     cacheReadTokens: number;
     cacheWriteTokens: number;
     outputTokens: number;
+    /** Web searches billed, and what they came to: already inside `totalUsd`. */
+    webSearchRequests: number;
+    webSearchUsd: number;
   };
   byModel: BucketedSlice[];
   /** Spend per UTC day, oldest first — the shape a total hides. */
@@ -480,13 +521,32 @@ export interface BucketedReport {
  */
 export function bucketedProfile(
   pull: ConnectorPull,
+  /**
+   * `on` is accepted and no longer read. Each bucket is billed at its own
+   * start, as `profile` bills each call at its own moment: priced at the
+   * report's date, a pull spanning a published price change came out entirely
+   * at whichever price applied the day it ran.
+   */
   options: { catalogue: PricingCatalogue; on?: Date },
 ): BucketedReport {
-  const { catalogue, on = new Date() } = options;
+  const { catalogue } = options;
 
   const slices = new Map<string, BucketedSlice>();
   const days = new Map<string, { usd: number; calls: number | null }>();
   const unpriced = new Map<string, { inputTokens: number; outputTokens: number }>();
+  /* Usage at a tier no rate here prices, summed per model and tier so the gap names both. */
+  const leftOut = new Map<string, { model: string; tier: string; buckets: number; tokens: number }>();
+  const leave = (bucket: UsageBucket, tier: string): void => {
+    const key = `${bucket.model}\n${tier}`;
+    const seen = leftOut.get(key) ?? { model: bucket.model, tier, buckets: 0, tokens: 0 };
+    seen.buckets += 1;
+    seen.tokens +=
+      bucket.inputTokens + bucket.cacheReadTokens + bucket.cacheWrite5mTokens + bucket.cacheWrite1hTokens
+      + bucket.outputTokens;
+    leftOut.set(key, seen);
+  };
+  /* Searches on a model with no per-search fee, per model, so the gap names it. */
+  const searchesLeftOut = new Map<string, number>();
 
   for (const bucket of pull.buckets) {
     const model = catalogue.byId.get(bucket.model);
@@ -498,9 +558,75 @@ export function bucketedProfile(
       continue;
     }
 
-    const { inputPerMTok, outputPerMTok } = effectivePricing(model, on);
-    const rates = multipliersFor(model);
+    /*
+     * What the row says about how its tokens ran, where that changes the
+     * price. A tier a catalogue rate is the rate for is priced from it; any
+     * other is left out and named, never priced at the standard rate. The
+     * groupings are the ones `trazum connect` asks for; a payload without
+     * them reads as standard, as it always did.
+     */
+    const group = bucket.group;
+    const how: { speed?: string; serviceTier?: string; inferenceGeo?: string; batch?: boolean } = {};
+    /* The Batch API at the row's batch ratio, where the row has one. */
+    const batchRate = multipliersFor(model).batch !== null;
+    if (pull.provider === 'anthropic') {
+      const tier = group.service_tier;
+      if (tier === 'batch' && batchRate) {
+        how.batch = true;
+      } else if (tier !== undefined && tier !== 'standard') {
+        leave(bucket, tier);
+        continue;
+      }
+      if (group.speed === 'fast') {
+        const fastRate = model.tiers?.some((t) => t.when.kind === 'speed' && t.when.speed === 'fast') ?? false;
+        if (!fastRate) {
+          leave(bucket, 'fast mode');
+          continue;
+        }
+        how.speed = 'fast';
+      }
+      if (group.inference_geo !== undefined) how.inferenceGeo = group.inference_geo;
+    } else if (pull.provider === 'openai') {
+      if (group.batch === 'true') {
+        if (!batchRate) {
+          leave(bucket, 'batch');
+          continue;
+        }
+        how.batch = true;
+      }
+      const tier = group.service_tier;
+      if (tier !== undefined && tier !== 'default' && !(how.batch === true && tier === 'batch')) {
+        const named = serviceTierOf(tier);
+        if (named === undefined || model.serviceTiers?.[named] === undefined) {
+          leave(bucket, tier);
+          continue;
+        }
+        how.serviceTier = tier;
+      }
+    }
+
+    const at = new Date(bucket.fromMs);
+    /*
+     * A bucket of exactly one request says that request's prompt; any other
+     * bucket only bounds it. See `PromptSize`.
+     */
+    const prompt =
+      bucket.inputTokens + bucket.cacheReadTokens + bucket.cacheWrite5mTokens + bucket.cacheWrite1hTokens;
+    const priced = effectivePricing(
+      model,
+      at,
+      bucket.calls === 1 ? { inputTokens: prompt, ...how } : { inputTokensAtMost: prompt, ...how },
+    );
+    const { inputPerMTok, outputPerMTok } = priced;
+    const rates = multipliersFor(model, at, priced);
     const per = (count: number, rate: number): number => (count / 1_000_000) * rate;
+    const costAt = (input: number, output: number): number =>
+      per(bucket.inputTokens, input) +
+      per(bucket.cacheReadTokens, input * rates.cacheRead) +
+      per(bucket.cacheWrite5mTokens, input * rates.cacheWrite5m) +
+      per(bucket.cacheWrite1hTokens, input * rates.cacheWrite1h) +
+      per(bucket.outputTokens, output);
+    const floor = priced.tier?.decided === false ? priced.tier.floor : undefined;
 
     const inputUsd = per(bucket.inputTokens, inputPerMTok);
     const cacheReadUsd = per(bucket.cacheReadTokens, inputPerMTok * rates.cacheRead);
@@ -513,6 +639,17 @@ export function bucketedProfile(
     const ifAssumed1h = bucket.writeTtlKnown
       ? cacheWriteUsd
       : per(writeTokens, inputPerMTok * rates.cacheWrite1h);
+    /*
+     * Searches at the row's fee, flat, read off the model and not out of
+     * `effectivePricing`: none of the multipliers `how` carries reaches a
+     * search. A model with no fee leaves them out, named below.
+     */
+    const searches = bucket.webSearchRequests ?? 0;
+    const fee = model.webSearchPerThousandUsd;
+    const searchUsd = searches > 0 && fee !== undefined ? (searches / 1_000) * fee : 0;
+    if (searches > 0 && fee === undefined) {
+      searchesLeftOut.set(bucket.model, (searchesLeftOut.get(bucket.model) ?? 0) + searches);
+    }
 
     const slice = slices.get(bucket.model) ?? {
       model: bucket.model,
@@ -529,6 +666,11 @@ export function bucketedProfile(
       cachedTokensAtInputRateUsd: 0,
       cacheWriteUsdIfAssumed1h: 0,
       writeTtlKnown: true,
+      tierCeilingBuckets: 0,
+      tierCeilingUsd: 0,
+      tierFloorUsd: 0,
+      webSearchRequests: 0,
+      webSearchUsd: 0,
     };
     slice.calls = slice.calls === null || bucket.calls === null ? null : slice.calls + bucket.calls;
     slice.inputTokens += bucket.inputTokens;
@@ -539,15 +681,24 @@ export function bucketedProfile(
     slice.cacheReadUsd += cacheReadUsd;
     slice.cacheWriteUsd += cacheWriteUsd;
     slice.outputUsd += outputUsd;
-    slice.totalUsd += inputUsd + cacheReadUsd + cacheWriteUsd + outputUsd;
+    slice.totalUsd += inputUsd + cacheReadUsd + cacheWriteUsd + outputUsd + searchUsd;
+    if (fee !== undefined) {
+      slice.webSearchRequests += searches;
+      slice.webSearchUsd += searchUsd;
+    }
     slice.cachedTokensAtInputRateUsd += atInputRate;
     slice.cacheWriteUsdIfAssumed1h += ifAssumed1h;
     slice.writeTtlKnown = slice.writeTtlKnown && bucket.writeTtlKnown;
+    if (floor !== undefined) {
+      slice.tierCeilingBuckets += 1;
+      slice.tierCeilingUsd += costAt(inputPerMTok, outputPerMTok);
+      slice.tierFloorUsd += costAt(floor.inputPerMTok, floor.outputPerMTok);
+    }
     slices.set(bucket.model, slice);
 
     const day = new Date(bucket.fromMs).toISOString().slice(0, 10);
     const entry = days.get(day) ?? { usd: 0, calls: bucket.calls === null ? null : 0 };
-    entry.usd += inputUsd + cacheReadUsd + cacheWriteUsd + outputUsd;
+    entry.usd += inputUsd + cacheReadUsd + cacheWriteUsd + outputUsd + searchUsd;
     entry.calls = entry.calls === null || bucket.calls === null ? null : entry.calls + bucket.calls;
     days.set(day, entry);
   }
@@ -567,6 +718,8 @@ export function bucketedProfile(
       cacheReadTokens: byModel.reduce((sum, s) => sum + s.cacheReadTokens, 0),
       cacheWriteTokens: byModel.reduce((sum, s) => sum + s.cacheWriteTokens, 0),
       outputTokens: byModel.reduce((sum, s) => sum + s.outputTokens, 0),
+      webSearchRequests: byModel.reduce((sum, s) => sum + s.webSearchRequests, 0),
+      webSearchUsd: byModel.reduce((sum, s) => sum + s.webSearchUsd, 0),
     },
     byModel,
     byDay: [...days.entries()]
@@ -575,7 +728,25 @@ export function bucketedProfile(
     unpricedModels: [...unpriced.entries()]
       .map(([model, tokens]) => ({ model, ...tokens }))
       .sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens)),
-    gaps: pull.gaps,
+    gaps: [
+      ...pull.gaps,
+      ...[...leftOut.values()].map(
+        (left): PullGap => ({
+          kind: 'unpriced-tier',
+          detail:
+            `${left.buckets} row(s) of ${left.model} ran at ${left.tier}, which no catalogue rate here is the rate for, `
+            + `and ${left.tokens.toLocaleString('en-US')} token(s) were left out rather than priced at the standard rate`,
+        }),
+      ),
+      ...[...searchesLeftOut.entries()].map(
+        ([model, searches]): PullGap => ({
+          kind: 'unpriced-web-search',
+          detail:
+            `${searches.toLocaleString('en-US')} web search(es) on ${model}, whose row publishes no per-search fee, `
+            + 'were left out rather than billed at another provider\'s',
+        }),
+      ),
+    ],
     unavailable: pull.unavailable,
   };
 }

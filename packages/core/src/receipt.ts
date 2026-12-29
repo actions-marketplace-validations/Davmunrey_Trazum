@@ -1,4 +1,5 @@
 import { PROVIDER_REVIEWED, modelFrom } from './pricing.js';
+import type { ModelPricing } from './types.js';
 import type { PricingCatalogue } from './pricing.js';
 import { UNLABELLED } from './usage.js';
 import type { UsageBreakdown, UsageProfileReport } from './usage.js';
@@ -86,7 +87,8 @@ export interface ReceiptPricing {
   outputPerMTok: number;
   /**
    * The date this provider's rates were last read off its own page, `null`
-   * when the catalogue carries no date for that provider.
+   * when the catalogue carries no date for that provider. For a model a pricing
+   * overlay set or added, the overlay's date: its rates came from there.
    *
    * Per provider rather than per catalogue, because that is how the prices are
    * actually reviewed: looking at one page and finding nothing changed is not
@@ -97,12 +99,18 @@ export interface ReceiptPricing {
   reviewedOn: string | null;
 }
 
-/** Where a line's money went. The four add to `ReceiptLine.usd`. */
+/** Where a line's money went. The five add to `ReceiptLine.usd`. */
 export interface ReceiptMoney {
   inputUsd: number;
   cacheReadUsd: number;
   cacheWriteUsd: number;
   outputUsd: number;
+  /**
+   * Web searches, billed per search rather than per token, so no token count
+   * divides it: `ReceiptLine.webSearchRequests` does. Zero on a line that ran
+   * none, which is most of them.
+   */
+  webSearchUsd: number;
 }
 
 /** One slice of a bill: a label's calls to one model. */
@@ -143,9 +151,10 @@ export interface ReceiptLine {
    * recomputed.
    *
    * This is the field that makes a receipt checkable. `usd` alone can only be
-   * believed; these four can be added up, and each can be divided by its own
-   * token count to recover the rate that was really charged -- including the
-   * one for cached reads, which no published rate names.
+   * believed; these five can be added up, and each can be divided by its own
+   * count to recover the rate that was really charged -- including the one for
+   * cached reads, which no published rate names, and the per-search fee,
+   * divided by `webSearchRequests`.
    */
   money: ReceiptMoney;
   /** The catalogue's published rates, as provenance. */
@@ -178,6 +187,12 @@ export interface ReceiptLine {
    * and a reader is entitled to know which slices carry it.
    */
   assumedWriteTtlCalls: number;
+  /**
+   * Web searches these calls ran, each billed at the provider's per-search
+   * fee. The count only: what was searched for never reaches a usage log, and
+   * so never reaches this.
+   */
+  webSearchRequests: number;
 }
 
 /** Everything a receipt refuses to answer, typed rather than left implicit. */
@@ -210,7 +225,37 @@ export type ReceiptGap =
    * and a document that says `counting: 'counted'` while quietly resting on an
    * assumption is claiming a precision it does not have.
    */
-  | { kind: 'assumed-write-ttl'; calls: number };
+  | { kind: 'assumed-write-ttl'; calls: number }
+  /**
+   * Rows billed at the dearer of two rates because which one applied could
+   * not be decided: a model priced by prompt length, and a row that sums
+   * requests without saying any one prompt's length.
+   *
+   * Reported because it changes what kind of figure this is, in the other
+   * direction from `assumed-write-ttl`: the total is a **ceiling** on these
+   * rows. `ceilingUsd` is their share of it, `floorUsd` the same tokens at the
+   * cheaper rate; the true figure for them is between the two.
+   */
+  | { kind: 'tier-ceiling'; calls: number; models: string[]; ceilingUsd: number; floorUsd: number }
+  /**
+   * Web searches counted on models whose row publishes no per-search fee.
+   *
+   * Reported because the total is then a **floor**: the searches ran, the
+   * provider presumably charged for them, and no rate here says what. Left out
+   * and named, the same as a model the catalogue does not know, rather than
+   * billed at another provider's fee.
+   */
+  | { kind: 'unpriced-web-search'; requests: number; models: string[] }
+  /**
+   * Calls a time window had to leave out because they carry no timestamp.
+   *
+   * A bill for a period holds the calls it can place in that period. A call
+   * with no clock might belong to it or might not, so it is neither counted
+   * in nor dropped in silence: a total for "October" that quietly lost calls
+   * of unknown date is the flattering non-answer, and this says how many.
+   * Present only on a receipt built from a windowed report.
+   */
+  | { kind: 'undated-excluded'; calls: number };
 
 export interface ReceiptDocument {
   /** The one thing a consumer must branch on. Set here, by the builder. */
@@ -235,7 +280,13 @@ export interface ReceiptDocument {
    */
   counting: 'counted';
   lines: ReceiptLine[];
-  total: { calls: number; usd: number };
+  /**
+   * The whole receipt. `batchUsd` (calls priced at the Batch API rate, their
+   * tokens) and `webSearchUsd` (searches, per search) are parts of `usd`, said
+   * apart since 2.7.5 so `reconcile` can set each against the provider's own
+   * batch and non-token charges instead of taking those out whole.
+   */
+  total: { calls: number; usd: number; batchUsd: number; webSearchUsd: number };
   /**
    * What this receipt cannot say, and why.
    *
@@ -280,6 +331,7 @@ const RECEIPT_LINE_FIELD_MAP = {
   pricing: true,
   maxCallInputTokens: true,
   assumedWriteTtlCalls: true,
+  webSearchRequests: true,
 } satisfies Record<keyof ReceiptLine, true>;
 
 /**
@@ -292,6 +344,18 @@ const RECEIPT_LINE_FIELD_MAP = {
 export const RECEIPT_LINE_FIELDS: readonly string[] = Object.freeze(
   Object.keys(RECEIPT_LINE_FIELD_MAP),
 );
+
+/**
+ * The date behind a line's rates. A row an overlay set or added was read on the
+ * overlay's date, not on the day the bundled table read the provider's page:
+ * contracted rates from `trazum model-pricing` (#856) carried the catalogue's
+ * date until then, which said the provider's page was read when the contract
+ * was. `reviewedForModels` already answered this way for a whole report.
+ */
+const reviewedOnOf = (model: ModelPricing, catalogue: PricingCatalogue): string | null =>
+  catalogue.overriddenModels.includes(model.id) || catalogue.addedModels.includes(model.id)
+    ? catalogue.lastReviewed
+    : (PROVIDER_REVIEWED[model.provider ?? ''] ?? null);
 
 const lineFrom = (
   label: string,
@@ -327,18 +391,22 @@ const lineFrom = (
       cacheReadUsd: breakdown.cacheReadUsd,
       cacheWriteUsd: breakdown.cacheWriteUsd,
       outputUsd: breakdown.outputUsd,
+      webSearchUsd: breakdown.webSearchUsd,
     },
     pricing: {
       provider: priced.provider ?? 'unknown',
       inputPerMTok: priced.inputPerMTok,
       outputPerMTok: priced.outputPerMTok,
-      reviewedOn: PROVIDER_REVIEWED[priced.provider ?? ''] ?? null,
+      reviewedOn: reviewedOnOf(priced, catalogue),
     },
     /* Copied, never derived. Neither can be recovered from the aggregates
        above: a maximum is not a mean, and how many calls were silent about
        their TTL is not visible in a token total. */
     maxCallInputTokens: breakdown.maxCallInputTokens,
     assumedWriteTtlCalls: breakdown.assumedWriteTtlCalls,
+    /* A count of uses, the divisor of `money.webSearchUsd`. It says how many
+       searches ran and nothing about what was searched for. */
+    webSearchRequests: breakdown.webSearchRequests,
   };
 };
 
@@ -378,6 +446,9 @@ export function receiptFrom(
     gaps.push({ kind: 'unread-lines', count: report.skippedLines.length });
   }
   if (report.span === null) gaps.push({ kind: 'no-clock' });
+  if (report.timeWindow !== null && report.timeWindow.undatedExcluded > 0) {
+    gaps.push({ kind: 'undated-excluded', calls: report.timeWindow.undatedExcluded });
+  }
 
   /*
    * Summed across the lines rather than read off a total, because the profile
@@ -388,6 +459,26 @@ export function receiptFrom(
     0,
   );
   if (assumed > 0) gaps.push({ kind: 'assumed-write-ttl', calls: assumed });
+
+  const ceilinged = report.byModel.filter((row) => row.breakdown.tierCeilingCalls > 0);
+  if (ceilinged.length > 0) {
+    gaps.push({
+      kind: 'tier-ceiling',
+      calls: report.total.tierCeilingCalls,
+      models: ceilinged.map((row) => row.model),
+      ceilingUsd: report.total.tierCeilingUsd,
+      floorUsd: report.total.tierFloorUsd,
+    });
+  }
+
+  const unpricedSearches = report.byModel.filter((row) => row.breakdown.webSearchUnpricedRequests > 0);
+  if (unpricedSearches.length > 0) {
+    gaps.push({
+      kind: 'unpriced-web-search',
+      requests: report.total.webSearchUnpricedRequests,
+      models: unpricedSearches.map((row) => row.model),
+    });
+  }
 
   return {
     schemaVersion: 1,
@@ -402,7 +493,12 @@ export function receiptFrom(
      * separation rather than re-deriving it, and `gaps` carries the size of
      * what is missing.
      */
-    total: { calls: report.total.calls, usd: report.total.totalUsd },
+    total: {
+      calls: report.total.calls,
+      usd: report.total.totalUsd,
+      batchUsd: report.total.batchUsd,
+      webSearchUsd: report.total.webSearchUsd,
+    },
     gaps,
   };
 }

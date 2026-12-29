@@ -1,4 +1,5 @@
 import { effectivePricing, multipliersFor } from './pricing.js';
+import { billedAt, promptSizeOf, webSearchUsdOf } from './billing.js';
 import { UNLABELLED } from './usage.js';
 import type { PricingCatalogue } from './pricing.js';
 import type { UsageRecord } from './usage.js';
@@ -119,8 +120,11 @@ export function createRepeatsTracker(options: RepeatsOptions): RepeatsTracker {
     if (gap < 0 || gap >= withinMs) return;
     if (before.tokens !== tokens) return;
 
-    const { inputPerMTok, outputPerMTok } = effectivePricing(model, on);
-    const rates = multipliersFor(model);
+    const at = billedAt(record, on);
+    const how = promptSizeOf(record);
+    const { inputPerMTok, outputPerMTok } = effectivePricing(model, at, how);
+    // The same call, so a batch call's cache read is the Batch table's.
+    const rates = multipliersFor(model, at, how);
     const per = (count: number, rate: number): number => (count / 1_000_000) * rate;
     slice.repeats += 1;
     slice.usd +=
@@ -128,7 +132,8 @@ export function createRepeatsTracker(options: RepeatsOptions): RepeatsTracker {
       per(record.cacheReadTokens, inputPerMTok * rates.cacheRead) +
       per(record.cacheWrite5mTokens, inputPerMTok * rates.cacheWrite5m) +
       per(record.cacheWrite1hTokens, inputPerMTok * rates.cacheWrite1h) +
-      per(record.outputTokens, outputPerMTok);
+      per(record.outputTokens, outputPerMTok) +
+      webSearchUsdOf(record, model);
   };
 
   const finish = (): RepeatedTurns[] => {

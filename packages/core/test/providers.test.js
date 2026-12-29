@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import {
   BUNDLED_CATALOGUE,
-  cheapestOfTierIn,
+  cheapestOfCapabilityIn,
   getModel,
   listModels,
   multipliersFor,
@@ -82,8 +82,19 @@ describe('a provider with no prompt caching is not offered caching', () => {
   });
 
   it('still offers it where it exists', () => {
-    for (const model of ['claude-opus-5', 'gpt-5', 'kimi-k2', 'gemini-2.5-pro']) {
+    for (const model of ['claude-opus-5', 'gpt-5', 'gpt-6.1-sol', 'gemini-2.5-pro']) {
       assert.ok(advisoryIds(model).includes('prompt-caching'), `${model}: no caching advisory`);
+    }
+  });
+
+  it('and promises nothing where the provider publishes no minimum to promise it against', () => {
+    // Moonshot and xAI cache automatically and state no minimum prefix. The
+    // advice needs one to say whether a prefix caches at all, so it declines,
+    // in both directions: no saving offered and no "too short" either.
+    for (const model of ['kimi-k3', 'kimi-k2', 'grok-4.3', 'grok-4']) {
+      const ids = advisoryIds(model);
+      assert.ok(!ids.includes('prompt-caching'), `${model}: a saving offered against a minimum nobody published`);
+      assert.ok(!ids.includes('below-cache-minimum'), `${model}: a minimum quoted that nobody published`);
     }
   });
 
@@ -105,8 +116,10 @@ describe('a provider with no prompt caching is not offered caching', () => {
 
 describe('the caching saving follows the provider, not one constant', () => {
   it('is smaller where a cache read costs more', () => {
-    // Gemini reads at 25% of input, Anthropic at 10%. The same prompt cannot be
+    // xAI reads at 25% of input, Anthropic at 10%. The same prompt cannot be
     // worth the same fraction on both, and using one constant was how it was.
+    // (Gemini 2.5 Pro was the dearer reader here until Google's page said 10%
+    // on 2026-10-10.)
     const cacheSaving = (model) => {
       const found = optimize(LONG_PROMPT, { level: 'safe', usage: usageFor(model) }).advisories.find(
         (a) => a.id === 'prompt-caching',
@@ -120,7 +133,7 @@ describe('the caching saving follows the provider, not one constant', () => {
     };
 
     assert.ok(
-      perDollar('gemini-2.5-pro') < perDollar('claude-opus-5'),
+      perDollar('grok-4') < perDollar('claude-opus-5'),
       'a dearer cache read did not produce a smaller saving per dollar of input',
     );
   });
@@ -151,8 +164,8 @@ describe('a cheaper model means a cheaper model, not a different supplier', () =
   });
 
   it('will search the whole catalogue if a caller asks it to', () => {
-    const anywhere = cheapestOfTierIn(BUNDLED_CATALOGUE, 'sonnet', new Date('2026-07-01'));
-    const scoped = cheapestOfTierIn(BUNDLED_CATALOGUE, 'sonnet', new Date('2026-07-01'), 'anthropic');
+    const anywhere = cheapestOfCapabilityIn(BUNDLED_CATALOGUE, 'mid', new Date('2026-07-01'));
+    const scoped = cheapestOfCapabilityIn(BUNDLED_CATALOGUE, 'mid', new Date('2026-07-01'), 'anthropic');
     assert.equal(scoped.provider, 'anthropic');
     assert.ok(anywhere.inputPerMTok <= scoped.inputPerMTok);
   });
@@ -166,24 +179,17 @@ describe('the catalogue is internally consistent', () => {
     }
   });
 
-  it('capability and the deprecated tier never disagree', () => {
-    // `tier` is kept in step for the whole of 1.x. If they drift, half the code
-    // ranks one way and half the other, and the difference is invisible until a
-    // recommendation is wrong.
-    const equivalent = { small: 'haiku', mid: 'sonnet', large: 'opus', frontier: 'frontier' };
-    for (const model of listModels()) {
-      assert.equal(
-        model.tier,
-        equivalent[model.capability],
-        `${model.id}: capability ${model.capability} against tier ${model.tier}`,
-      );
-    }
-  });
-
   it('a model with no caching has no cache minimum, and vice versa', () => {
     for (const model of listModels()) {
       if (model.caching === 'none') {
         assert.equal(model.cacheMinTokens, 0, `${model.id} quotes a minimum for a cache it lacks`);
+      } else if (model.caching === 'unknown') {
+        // A provider that discounts cached input and publishes no minimum.
+        assert.equal(model.cacheMinTokens, null, `${model.id} quotes a minimum nobody published`);
+      } else if (model.cacheMinTokens === null) {
+        // A cache that is documented but whose minimum is not: said, not guessed.
+        assert.match(model.notes ?? '', /no minimum prefix length is published/,
+          `${model.id} caches, declares no minimum, and does not say why`);
       } else {
         assert.ok(model.cacheMinTokens > 0, `${model.id} caches but declares no minimum`);
       }

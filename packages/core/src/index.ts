@@ -1,5 +1,9 @@
 export * from './types.js';
 export { MAX_INPUT_CHARS } from './limits.js';
+export { analyzeTask, parseTaskReport, compareTasks, taskPolicy, TASK_POLICY_INSTRUCTIONS } from './task.js';
+export type { TaskCategory, TaskComparison, TaskFinding, TaskFormat, TaskInput, TaskOutcome, TaskPolicy, TaskPolicyId, TaskReport } from './task.js';
+export { evaluateTasks, parseTaskEvaluationPlan, MAX_EVALUATION_PAIRS, TASK_EVALUATION_LIMITATIONS } from './task-evaluation.js';
+export type { TaskEvaluation, TaskEvaluationArm, TaskEvaluationPair, TaskEvaluationPlan } from './task-evaluation.js';
 export {
   ESTIMATE_ERROR_BAND_PCT,
   BAND_CALIBRATED_PROVIDER,
@@ -14,10 +18,17 @@ export {
   parseUsageLine,
   profileUsage,
   sharesOf,
+  spendByMonth,
+  spendByPeriod,
 } from './usage.js';
 export type {
   CacheEconomics,
   CacheVerdict,
+  MonthSpend,
+  SpendByMonth,
+  BillPeriodUnit,
+  PeriodSpend,
+  SpendByPeriod,
   UsageProfileOptions,
   UsageBreakdown,
   FieldCoverage,
@@ -45,6 +56,10 @@ export {
   profileToCsv,
 } from './csv.js';
 export type { ProfileCsvOptions, ProfileCsvShape } from './csv.js';
+// A PDF writer over the standard fonts, with no dependency and no embedded
+// font, so a bill can be handed to the person who signs it off. See pdf.ts.
+export { PDF_PAGE, PdfDocument, pdfEncode, pdfFit, pdfTextWidth, pdfWrap } from './pdf.js';
+export type { PdfColor, PdfFont, PdfMetadata, PdfShapeOptions, PdfTextOptions } from './pdf.js';
 export { driversBetween } from './against.js';
 export type { AgainstDriver } from './against.js';
 export { coverageDrift, COVERAGE_FIELDS, COVERAGE_DRIFT_MIN } from './coverage-drift.js';
@@ -62,10 +77,14 @@ export type {
 } from './receipt.js';
 export { heartbeats } from './heartbeat.js';
 export { ruleYield } from './rule-yield.js';
-export { buildPlan, planLabelName, parsePlanDocument, PLAN_ACTION_KINDS } from './plan.js';
+export { buildPlan, planLabelName, parsePlanDocument, planEditProblem, PLAN_ACTION_KINDS, PLAN_EDIT_STEPS } from './plan.js';
 export type { PlanParseFailure, PlanParseResult } from './plan.js';
-export type { PlanAction, PlanActionKind, PlanAssumption, PlanDocument } from './plan.js';
+export type { PlanAction, PlanActionKind, PlanAssumption, PlanDocument, PlanEdit, PlanEditStep } from './plan.js';
+export { applyPlanEdit, isEditableFile, planEdits, planFileEdit, runPlanEditSteps } from './plan-edit.js';
+export type { PlanDigest, PlanEditApplication, PlanEditRefusal, PlanFileEditInput } from './plan-edit.js';
 export { verifyPlan } from './verify.js';
+export { buildWeeklySummary, billFigures, strayFigures, weekWindows, weeklyMarker, WEEK_MS, WEEKLY_CHANGES, WEEKLY_MODELS, WEEKLY_MOVERS } from './weekly.js';
+export type { BillFigures, WeekWindow, WeeklyChange, WeeklyModelRow, WeeklyMover, WeeklySummary } from './weekly.js';
 export { buildHistory, storedReportFrom, MIN_RUN } from './history.js';
 export { outcomeReport, judgeOutcome, OUTCOME_UNLOCKS } from './outcome.js';
 export {
@@ -220,6 +239,8 @@ export type {
 export { indexUsage, positionAt } from './position.js';
 export type { MeasuredIndex } from './position.js';
 export { claudeCodeRecords, looksLikeClaudeCodeTranscript } from './claude-code.js';
+export { AGENT_SHAPES, SHAPE_COMMAND, firstLineOf, notAUsageLog, usageShapesOf } from './usage-shapes.js';
+export type { NotAUsageLog, UsageShape } from './usage-shapes.js';
 export { otelRecords, looksLikeOtel } from './otel.js';
 export type { OtelConversion, OtelRecord } from './otel.js';
 export { litellmRecords, looksLikeLiteLlm } from './litellm.js';
@@ -229,6 +250,8 @@ export type { AnthropicCostReading, BilledReading, Reconciliation } from './anth
 export { openaiCostReport, looksLikeOpenaiCost } from './openai-cost.js';
 export type { OpenaiCostReading } from './openai-cost.js';
 export { openaiUsageRecords, looksLikeOpenaiUsage } from './openai-usage.js';
+export { batchResultRecords, looksLikeBatchResults } from './batch-results.js';
+export type { BatchResultConversion, BatchResultRecord } from './batch-results.js';
 export { openrouterActivityRecords, looksLikeOpenrouterActivity } from './openrouter-activity.js';
 export type {
   OpenrouterActivityConversion,
@@ -236,6 +259,17 @@ export type {
   OpenrouterWorkspaceLabel,
 } from './openrouter-activity.js';
 export type { OpenaiUsageConversion, OpenaiUsageRecord, ProjectLabel } from './openai-usage.js';
+export { ccusageCoverage, ccusageRecords, ccusageRowsCut, compareCcusage, looksLikeCcusage } from './ccusage.js';
+export type {
+  CcusageComparison,
+  CcusageConversion,
+  CcusageCut,
+  CcusageModelFigure,
+  CcusageProjectLabel,
+  CcusageRecord,
+  CcusageReportKind,
+  CcusageRowSpan,
+} from './ccusage.js';
 export { anthropicUsageRecords, looksLikeAnthropicUsage } from './anthropic-usage.js';
 export type {
   AnthropicUsageConversion,
@@ -377,6 +411,17 @@ export type {
   RepricedSlice,
 } from './reprice.js';
 export { createSessionLedgerTracker, singleTurnCacheWrites } from './session-ledger.js';
+// Waste in a coding-agent session, priced from its own counts. See session-waste.ts.
+export { analyzeSessionWaste, mcpServerOf, sessionCwd, MAX_LISTED_READS, WASTE_LIMITATIONS } from './session-waste.js';
+export type {
+  ClaudeMdFinding,
+  McpSource,
+  RepeatedRead,
+  SessionWasteOptions,
+  SessionWasteReport,
+  UnusedMcpServer,
+} from './session-waste.js';
+
 // What one conversation costs — median and p95, exact. See session-cost.ts.
 export { createSessionCostTracker, sessionCostShapes } from './session-cost.js';
 export type { SessionCostOptions, SessionCostShape, SessionCostTracker } from './session-cost.js';
@@ -400,8 +445,28 @@ export {
 } from './maintainers.js';
 export type { DictionaryRecord, DictionaryStanding } from './maintainers.js';
 export { toPromptfoo } from './promptfoo.js';
-export { toOtlpMetrics } from './otlp.js';
-export type { OtlpAttribute, OtlpDataPoint, OtlpInput, OtlpMetric, OtlpPayload } from './otlp.js';
+export {
+  OTLP_COST_BASIS,
+  OTLP_COST_BASIS_KEY,
+  OTLP_TOKEN_TYPES,
+  billOtlpInput,
+  dayIsClosed,
+  toBillOtlpMetrics,
+  toOtlpMetrics,
+} from './otlp.js';
+export type {
+  BillOtlpExcluded,
+  BillOtlpInput,
+  BillOtlpOptions,
+  BillOtlpRow,
+  OtlpAttribute,
+  OtlpDataPoint,
+  OtlpInput,
+  OtlpMetric,
+  OtlpPayload,
+  OtlpTokenType,
+} from './otlp.js';
+export { prometheusLabelValue, prometheusName, toPrometheusText } from './prometheus.js';
 export type { PromptfooExport, PromptfooOptions, PromptfooWarning } from './promptfoo.js';
 export type { ProfileOptions, PromptProfile } from './profile.js';
 export { SUGGEST_SYSTEM_PROMPT, applyRewrites, rejectionText, suggestRewrites } from './suggest.js';
@@ -425,13 +490,15 @@ export {
   getModel,
   listModels,
   effectivePricing,
-  cheapestOfTier,
+  cheapestOfCapability,
   modelFrom,
-  cheapestOfTierIn,
+  cheapestOfCapabilityIn,
   multipliersFor,
   isOffered,
+  serviceTierOf,
+  inferenceGeoOf,
 } from './pricing.js';
-export type { PricingCatalogue } from './pricing.js';
+export type { PricingCatalogue, PromptSize } from './pricing.js';
 export type { CachingMode, Capability, CostMultipliers } from './types.js';
 
 // Local price corrections, so a price change needs no library upgrade.
@@ -445,6 +512,15 @@ export {
   parsePricingOverlay,
 } from './pricing-overlay.js';
 export type { PricingOverlay } from './pricing-overlay.js';
+// A Claude model as Bedrock or Vertex names it, read but never priced (#858).
+export { partnerModelId } from './partner-model-id.js';
+export type { PartnerModelId, PartnerPlatform } from './partner-model-id.js';
+// Claude Code's modelPricing managed setting, read as a pricing overlay (#856).
+export {
+  ClaudeModelPricingError,
+  overlayFromClaudeModelPricing,
+} from './claude-model-pricing.js';
+export type { ClaudeModelPricingResult, SkippedRow } from './claude-model-pricing.js';
 export { openrouterOverlay } from './openrouter.js';
 
 // SigV4 and the Google service-account flow, both hand-rolled on WebCrypto to
@@ -524,6 +600,9 @@ export {
   customProvider,
   providerFromEnv,
   REFINER_SYSTEM_PROMPT,
+  ProviderError,
+  MAX_PROVIDER_ERROR_CHARS,
+  PROVIDER_TIMEOUT_MS,
 } from './llm.js';
 export type {
   RefineOptions,
@@ -656,3 +735,18 @@ export type {
   Section,
   Slot,
 } from './write.js';
+
+export { codexRecords, looksLikeCodexTranscript } from './codex.js';
+export type { CodexRecord, CodexConversion } from './codex.js';
+// Gemini CLI session files, read against the recorder's own source. See gemini-cli.ts.
+export { geminiCliRecords, looksLikeGeminiCliSession } from './gemini-cli.js';
+export type { GeminiCliRecord, GeminiCliConversion } from './gemini-cli.js';
+
+// Usage-log lines with their content set aside, for files too large to hold whole. See slim-line.ts.
+export { SLIM_STRING_CHARS, slimUsageLine } from './slim-line.js';
+
+export { HARNESS_CAPABILITIES, getHarnessCapability } from './harnesses.js';
+export type { HarnessCapability, HarnessCapabilities } from './harnesses.js';
+
+export { compactToolOutput, EFFICIENT_OUTPUT_INSTRUCTIONS } from './tool-output.js';
+export type { ToolOutputView } from './tool-output.js';

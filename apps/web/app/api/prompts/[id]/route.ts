@@ -1,14 +1,8 @@
-import {
-  isUuid,
-  parseName,
-  parseNote,
-  parseText,
-  privateJson,
-  promptJson,
-  requireCaller,
-  versionJson,
-} from '../../../../lib/prompts/api';
+import { PROMPT_RENAME, PROMPT_VERSION, readBody } from '../../../../lib/body-schemas';
+import { isUuid, privateJson, promptJson, requireCaller, versionJson } from '../../../../lib/prompts/api';
 import { MAX_VERSIONS_PER_PROMPT } from '../../../../lib/store/prompts';
+import { saysJson } from '../../../../lib/request-body';
+import { logsRefusedInput, routeOf, securityEvent, unreadableBody } from '../../../../lib/security-log';
 
 export const runtime = 'nodejs';
 
@@ -32,7 +26,7 @@ const NOT_FOUND = { error: 'no such prompt' };
 
 type Params = { params: Promise<{ id: string }> };
 
-export async function GET(request: Request, { params }: Params): Promise<Response> {
+async function handleGet(request: Request, { params }: Params): Promise<Response> {
   const caller = await requireCaller(request, { write: false });
   if (caller instanceof Response) return caller;
 
@@ -40,37 +34,42 @@ export async function GET(request: Request, { params }: Params): Promise<Respons
   if (!isUuid(id)) return privateJson(NOT_FOUND, 404);
 
   const prompt = await caller.store.prompts.getPrompt(id, caller.user.id);
-  if (!prompt) return privateJson(NOT_FOUND, 404);
+  if (!prompt) {
+    // Somebody else's prompt and no prompt at all are the same answer and the
+    // same line; a run of them from one account is somebody guessing ids.
+    securityEvent('library.read', 'failure', { userId: caller.user.id, reason: 'not_found', route: routeOf(request) });
+    return privateJson(NOT_FOUND, 404);
+  }
 
+  securityEvent('library.read', 'success', { userId: caller.user.id, route: routeOf(request) });
   return privateJson({ prompt: promptJson(prompt) });
 }
 
-export async function POST(request: Request, { params }: Params): Promise<Response> {
+async function handlePost(request: Request, { params }: Params): Promise<Response> {
   const caller = await requireCaller(request, { write: true });
   if (caller instanceof Response) return caller;
 
   const { id } = await params;
   if (!isUuid(id)) return privateJson(NOT_FOUND, 404);
 
-  let body: { text?: unknown; note?: unknown };
+  if (!saysJson(request)) return privateJson({ error: 'send the body as JSON, with content-type: application/json' }, 415);
+
+  let raw: unknown;
   try {
-    body = (await request.json()) as typeof body;
+    raw = await request.json();
   } catch {
-    return privateJson({ error: 'invalid JSON' }, 400);
+    return unreadableBody(privateJson({ error: 'invalid JSON' }, 400));
   }
 
-  const text = parseText(body.text);
-  if ('error' in text) return privateJson({ error: text.error }, 400);
-
-  const note = parseNote(body.note);
-  if ('error' in note) return privateJson({ error: note.error }, 400);
+  const read = readBody(PROMPT_VERSION, raw);
+  if (!read.ok) return privateJson({ error: read.message }, 400);
 
   const result = await caller.store.prompts.addVersion({
     promptId: id,
     ownerId: caller.user.id,
     authorId: caller.user.id,
-    text: text.value,
-    note: note.value,
+    text: read.value.text,
+    note: read.value.note || null,
     now: new Date(),
   });
 
@@ -103,27 +102,30 @@ export async function POST(request: Request, { params }: Params): Promise<Respon
   }
 }
 
-export async function PATCH(request: Request, { params }: Params): Promise<Response> {
+async function handlePatch(request: Request, { params }: Params): Promise<Response> {
   const caller = await requireCaller(request, { write: true });
   if (caller instanceof Response) return caller;
 
   const { id } = await params;
   if (!isUuid(id)) return privateJson(NOT_FOUND, 404);
 
-  let body: { name?: unknown };
+  if (!saysJson(request)) return privateJson({ error: 'send the body as JSON, with content-type: application/json' }, 415);
+
+  let raw: unknown;
   try {
-    body = (await request.json()) as typeof body;
+    raw = await request.json();
   } catch {
-    return privateJson({ error: 'invalid JSON' }, 400);
+    return unreadableBody(privateJson({ error: 'invalid JSON' }, 400));
   }
 
-  const name = parseName(body.name);
-  if ('error' in name) return privateJson({ error: name.error }, 400);
+  const read = readBody(PROMPT_RENAME, raw);
+  if (!read.ok) return privateJson({ error: read.message }, 400);
+  const { name } = read.value;
 
   const renamed = await caller.store.prompts.renamePrompt(
     id,
     caller.user.id,
-    name.value,
+    name,
     new Date(),
   );
 
@@ -134,14 +136,16 @@ export async function PATCH(request: Request, { params }: Params): Promise<Respo
     // this route refuses to confirm on principle.
     const still = await caller.store.prompts.getPrompt(id, caller.user.id);
     if (!still) return privateJson(NOT_FOUND, 404);
-    return privateJson({ error: `you already have a prompt called “${name.value}”` }, 409);
+    return privateJson({ error: `you already have a prompt called “${name}”` }, 409);
   }
 
   const prompt = await caller.store.prompts.getPrompt(id, caller.user.id);
+  // A rename answers with the prompt's whole history, so it is a read of it.
+  securityEvent('library.read', 'success', { userId: caller.user.id, route: routeOf(request) });
   return privateJson({ prompt: prompt && promptJson(prompt) });
 }
 
-export async function DELETE(request: Request, { params }: Params): Promise<Response> {
+async function handleDelete(request: Request, { params }: Params): Promise<Response> {
   const caller = await requireCaller(request, { write: true });
   if (caller instanceof Response) return caller;
 
@@ -153,3 +157,8 @@ export async function DELETE(request: Request, { params }: Params): Promise<Resp
 
   return new Response(null, { status: 204, headers: { 'cache-control': 'private, no-store' } });
 }
+
+export const GET = logsRefusedInput(handleGet);
+export const POST = logsRefusedInput(handlePost);
+export const PATCH = logsRefusedInput(handlePatch);
+export const DELETE = logsRefusedInput(handleDelete);

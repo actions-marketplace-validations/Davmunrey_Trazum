@@ -469,24 +469,37 @@ describe('the gateway, which stands between somebody and their provider', () => 
       door" — until the gateway declared it here. The guard did its job on the
       person adding the feature the guard was written for.
     */
+    /*
+      Moonshot joined on different evidence, and the difference is the point.
+      Its host was in this repository already, in the availability script, and
+      that was not taken as enough: a maintenance script that asks whether a
+      model exists is not a page saying where customer traffic goes. The host,
+      the path and the bearer header were read from Moonshot's own API
+      reference on 2026-11-22, and the comment above the entry names the pages.
+      xAI's reference was read the same day and is not here: it does not say
+      whether its output count includes the reasoning it bills.
+    */
     assert.deepEqual(origins, [
       'https://api.anthropic.com',
       'https://api.deepseek.com',
       'https://api.mistral.ai',
+      'https://api.moonshot.ai',
       'https://api.openai.com',
       'https://generativelanguage.googleapis.com',
     ]);
 
     const paths = [...text.matchAll(/path: '([^']*)'/g)].map((m) => m[1]).sort();
     /*
-      `/v1/chat/completions` appears twice, and the duplicate is the assertion
-      rather than an oversight. OpenAI and Mistral both serve that path, and a
-      list deduplicated for tidiness would pass on a source where one upstream's
-      path had been deleted — which is exactly the edit that would send a key to
-      the wrong place. One entry per compiled upstream, counted.
+      `/v1/chat/completions` appears once per upstream that serves it, and the
+      repetition is the assertion rather than an oversight. OpenAI, Mistral and
+      Moonshot all serve that path, and a list deduplicated for tidiness would
+      pass on a source where one upstream's path had been deleted — which is
+      exactly the edit that would send a key to the wrong place. One entry per
+      compiled upstream, counted.
     */
     assert.deepEqual(paths, [
       '/chat/completions',
+      '/v1/chat/completions',
       '/v1/chat/completions',
       '/v1/chat/completions',
       '/v1/messages',
@@ -684,6 +697,51 @@ describe('the gateway, which stands between somebody and their provider', () => 
   });
 });
 
+describe('the gateway\'s scrape port, which shows what the gateway counted', () => {
+  /**
+   * `--metrics-port` opens a second loopback port beside the proxy. It is safe
+   * only while it stays a reader of counts: no upstream, no fetch, no file, the
+   * same host guard as every other loopback port here, and nothing about a
+   * call but numbers and the few names the gateway already prints.
+   */
+  const source = () =>
+    readFileSync(join(repoRoot, 'packages/cli/src/gateway-metrics.ts'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+
+  it('forwards nothing and writes nothing down', () => {
+    const text = source();
+    assert.doesNotMatch(text, /\bfetch\(|doFetch|UPSTREAMS|https?:\/\//);
+    assert.doesNotMatch(text, /writeFile|appendFile|createWriteStream/);
+    assert.doesNotMatch(text, /authorization|x-api-key|process\.env/i);
+  });
+
+  it('guards the host before it reads the path', () => {
+    const text = source();
+    const guard = text.indexOf('refuseHost(server, request)');
+    const path = text.indexOf('request.url');
+    assert.ok(guard > 0, 'the scrape port has no host guard, so a rebound page could read it');
+    assert.ok(guard < path, 'the scrape port reads the path before it checks the host');
+  });
+
+  it('records counts and names, and never a session', () => {
+    // `trazum_session` is used to judge and never recorded; a scrape is a record.
+    assert.doesNotMatch(source(), /session/i);
+    const shape = /export interface MeasuredCall \{([^}]*)\}/.exec(source());
+    assert.ok(shape, 'MeasuredCall is gone, so this guard watches nothing');
+    const fields = [...shape[1].matchAll(/(\w+):/g)].map((m) => m[1]).sort();
+    assert.deepEqual(fields, [
+      'cacheReadTokens', 'cacheWriteTokens', 'inputTokens', 'label', 'model', 'outputTokens', 'substituted',
+    ]);
+  });
+
+  it('listens on loopback, through the one function that binds the gateway', () => {
+    const cli = readFileSync(join(repoRoot, 'packages/cli/src/index.ts'), 'utf8');
+    assert.match(cli, /listenGateway\(buildMetricsServer\(metrics\), \{ port: metricsPort \}\)/);
+    assert.doesNotMatch(source(), /\.listen\(/);
+  });
+});
+
 describe('there is no telemetry, and the feedback command is not an exception', () => {
   /**
    * `trazum feedback` prints where to write and a prefilled link. That is
@@ -746,7 +804,7 @@ describe('there is no telemetry, and the feedback command is not an exception', 
     // rewritten a config on disk point somebody's report, and its prefilled
     // body, at a machine they did not choose.
     const source = cli();
-    assert.match(source, /const FEEDBACK_REPO = 'https:\/\/github\.com\/Davmunrey\/Trazum';/);
+    assert.match(source, /const FEEDBACK_REPO = 'https:\/\/github\.com\/TrazumAPP\/Trazum';/);
     assert.doesNotMatch(feedback(), /stringFlag|config\?\./);
   });
 
@@ -1268,16 +1326,22 @@ describe('the masker alone, on a much tighter budget', () => {
    * only over inputs where the masker **should find almost nothing**, and that
    * restriction is the guard rather than a detail of it.
    *
-   * The list below is deliberately not the one under `ReDoS resistance`. That
-   * one includes `mixed adversarial`, fifteen thousand genuine placeholder,
-   * tag and code-span matches, and the masker takes **341ms** on it here doing
-   * exactly the work it is supposed to do. Folding that into one budget would
-   * force the ceiling past two seconds and blunt the thing to uselessness.
-   * Every input below is a long run that matches **nothing**, so any time spent
-   * is time wasted: the worst is **9ms**, the budget is 300, and the fault it
-   * was written for took 897ms — thirty-three times the worst observed, and
-   * three times under what it catches. It fails on this machine, and on one
-   * three times faster.
+   * Every input below but the last is a long run that matches **nothing**, so
+   * any time spent is time wasted: the worst is **9ms**, the budget is 300,
+   * and the fault it was written for took 897ms — thirty-three times the
+   * worst observed, and three times under what it catches. It fails on this
+   * machine, and on one three times faster.
+   *
+   * **The last one was left out for a reason that turned out to be the
+   * fault.** `mixed adversarial` is fifteen thousand genuine placeholder, tag
+   * and code-span matches, and this comment used to say the masker "takes
+   * 341ms on it here doing exactly the work it is supposed to do", so that
+   * folding it in would force the ceiling past two seconds. It was not doing
+   * the work it was supposed to do. Each match was compared with every range
+   * already reserved, and most of the 341ms was that. Measured on 2026-11-18:
+   * 100ms and more with the comparison one by one, **6 to 15ms** with it done
+   * by halving (#716). So it is in the list now, under the same 300, and the
+   * exclusion that hid a square for as long as it stood is gone.
    *
    * The last two inputs are the shape the earlier fixtures were missing for a
    * mask that keys on a delimiter: a long run of the characters *before* the
@@ -1293,8 +1357,8 @@ describe('the masker alone, on a much tighter budget', () => {
     ['unclosed placeholders', '{{'.repeat(30_000)],
     ['unclosed xml', '<'.repeat(30_000)],
     ['unclosed fence', '```\n' + 'x'.repeat(100_000)],
-    // Not `mixed adversarial`: see above. It is fifteen thousand real matches,
-    // and a budget that accommodates real work cannot detect a cliff.
+    // Fifteen thousand real matches, and still nothing like the budget: see above.
+    ['mixed adversarial', `${'{{a}} '.repeat(5_000)}${'<b> '.repeat(5_000)}${'`c` '.repeat(5_000)}`],
     ['label prefix, whitespace run', `example${' '.repeat(200_000)}`],
     ['at-sign storm', '@'.repeat(40_000)],
     ['dotted run that never reaches a delimiter', 'a.'.repeat(20_000)],
@@ -1355,6 +1419,16 @@ describe('ReDoS resistance', () => {
     ['field prefix, unterminated whitespace run', `Output${' '.repeat(200_000)}`],
     ['many unterminated label lines', `${`input${' '.repeat(2_000)}\n`.repeat(100)}`],
     ['fence prefix, unterminated', `${' '.repeat(100_000)}\`\`\``],
+
+    // A fence that never ends its own line. The opening run `{3,} took every
+    // backtick, the next token failed, and the engine gave the run back one
+    // backtick at a time, rescanning the line each time: 11.6s at 100,000
+    // backticks, and one anonymous 400 KB request held the web app's event
+    // loop for 187s. The unclosed fence above has a newline after its three
+    // backticks, which is why it never caught this. The opening run is now
+    // atomic (a lookahead and a backreference), so it is never given back.
+    ['backtick run, no newline', '`'.repeat(200_000)],
+    ['tilde run, no newline', '~'.repeat(200_000)],
   ];
 
   for (const [name, input] of pathological) {
@@ -1624,6 +1698,57 @@ describe('the packaged Action', () => {
     assert.deepEqual(missing, [], `a pinned action has no version comment:\n  ${missing.join('\n  ')}`);
   });
 
+  it('every workflow declares its token permissions at the top level', () => {
+    // SECURITY.md says every workflow runs with `permissions: contents: read`
+    // by default. A workflow with no `permissions:` block gets whatever the
+    // repository's setting says, which is an admin checkbox this repository
+    // cannot test, and when it is not set the token can write.
+    // One of 17 was once without one, and nothing noticed because each other
+    // test reads the workflows it is about.
+    //
+    // Anchored to column zero: a job-level block six spaces in is not the
+    // default for the file, and a loose match accepted it.
+    const without = [];
+    let inspected = 0;
+
+    for (const name of readdirSync(join(repoRoot, '.github/workflows'))) {
+      if (!/\.ya?ml$/.test(name)) continue;
+      inspected++;
+      const source = readFileSync(join(repoRoot, '.github/workflows', name), 'utf8');
+      if (!/^permissions:/m.test(source)) without.push(name);
+    }
+
+    assert.ok(inspected > 0, 'no workflow was inspected, so nothing was checked');
+    assert.deepEqual(
+      without,
+      [],
+      `a workflow declares no top-level permissions, so its token takes the repository default:\n  ${without.join('\n  ')}`,
+    );
+  });
+
+  it('no workflow grants a write permission at the top level', () => {
+    // The top-level block is what every job in the file gets unless it says
+    // otherwise, including a job added later by somebody who never read it.
+    // OpenSSF Scorecard's first run on main found two files granting write
+    // there, `cla.yml` and `backfill-releases.yml`, each for one job (#873).
+    // Writes belong on the job that needs them.
+    const granting = [];
+    let inspected = 0;
+
+    for (const name of readdirSync(join(repoRoot, '.github/workflows'))) {
+      if (!/\.ya?ml$/.test(name)) continue;
+      const source = readFileSync(join(repoRoot, '.github/workflows', name), 'utf8');
+      const block = /^permissions:(.*)\n((?: {2}.*\n|\s*#.*\n)*)/m.exec(source);
+      if (!block) continue;
+      inspected++;
+      const grants = `${block[1]}\n${block[2]}`;
+      if (/write/.test(grants.replace(/#.*$/gm, ''))) granting.push(name);
+    }
+
+    assert.ok(inspected > 10, `only ${inspected} top-level permissions blocks were read`);
+    assert.deepEqual(granting, [], `a workflow grants write at the top level, so every job in it gets it:\n  ${granting.join('\n  ')}`);
+  });
+
   it('sub-actions of the same action agree on their commit', () => {
     // `github/codeql-action/init` and `github/codeql-action/analyze` are two
     // entry points of one action, and analyze refuses a configuration file init
@@ -1676,13 +1801,13 @@ describe('the packaged Action', () => {
     );
   });
 
-  it('the docs recommend a SHA pin too, not a tag', (t) => {
+  it('the docs recommend a SHA pin too, not a tag', () => {
     // The rule above governs what this repository runs. This one governs what it
     // *tells other people to run*, which had drifted: the README recommended
-    // `Davmunrey/Trazum@v1.0.0` for a whole release — a tag that did not exist,
+    // `TrazumAPP/Trazum@v1.0.0` for a whole release — a tag that did not exist,
     // so the copy-pasteable example 404'd, and a tag at all, which is the exact
     // movable ref SECURITY.md warns against. Nothing was checking.
-    const SHA_PIN = /^Davmunrey\/Trazum@[0-9a-f]{40}$/;
+    const SHA_PIN = /^TrazumAPP\/Trazum@[0-9a-f]{40}$/;
     const bad = [];
 
     /**
@@ -1727,7 +1852,9 @@ describe('the packaged Action', () => {
     const unchecked = [];
     let pins = 0;
 
-    for (const name of ['README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'docs/authoring-rules.md']) {
+    // Installation recipes live in setup; keep checking the original entry
+    // points as well so a new front-page example cannot bypass this guard.
+    for (const name of ['README.md', 'docs/setup.md', 'SECURITY.md', 'CONTRIBUTING.md', 'docs/authoring-rules.md']) {
       let source;
       try {
         source = readFileSync(join(repoRoot, name), 'utf8');
@@ -1737,7 +1864,7 @@ describe('the packaged Action', () => {
       for (const line of source.split('\n')) {
         // Only `uses:` lines are instructions to run something. Prose naming a
         // version, and the changelog's record of what past releases did, are not.
-        const ref = /^\s*(?:- )?uses:\s*(Davmunrey\/Trazum\S*)/.exec(line);
+        const ref = /^\s*(?:- )?uses:\s*(TrazumAPP\/Trazum\S*)/.exec(line);
         if (!ref) continue;
         pins += 1;
         if (!SHA_PIN.test(ref[1])) {
@@ -1945,6 +2072,56 @@ describe('the packaged Action', () => {
     );
   });
 
+  it('the publish credential reaches npm publish and the preflight script, and no other step', () => {
+    /**
+     * The test above says which file may name the secret and in what shape.
+     * This one says which steps of that file receive it, because the shape is
+     * satisfied by any step that copies the line.
+     *
+     * Four steps upload. Two more hold the token since 2.7.10 failed on one
+     * npm no longer accepted: the check that asks npm about it before the long
+     * checks, and the failure note that asks again. Both run one script of
+     * this repository, which imports nothing outside Node and sends the token
+     * to npm's registry or nowhere (publish.test.js holds it to that). A step
+     * that runs anything else with the token in its environment (an install,
+     * a build, somebody's action) is the leak this is here to stop.
+     */
+    const release = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8');
+    const holders = release
+      .split(/^      - /m)
+      .map((step) => step.replace(/^\s*#.*$/gm, ''))
+      .filter((step) => /NODE_AUTH_TOKEN/.test(step));
+
+    const allowed = [
+      // An upload, from the package's own directory, on the channel decide chose (npm-channel.test.js).
+      /^\s*run: npm publish --provenance --access public --tag "\$NPM_DIST_TAG"\s*$/m,
+      // The preflight, and nothing chained to it.
+      /^\s*run: node scripts\/npm-publish-preflight\.mjs token\s*$/m,
+    ];
+    const failureNote = (step) => {
+      const body = step.slice(step.indexOf('run: |') + 'run: |'.length).split('\n').map((line) => line.trim()).filter(Boolean);
+      return step.includes('if: failure()')
+        && body.length > 1
+        && body.at(-1) === 'node scripts/npm-publish-preflight.mjs claims'
+        && body.slice(0, -1).every((line) => /^echo "::error::[^"$`\\]*"$/.test(line));
+    };
+
+    const strangers = holders
+      .filter((step) => !allowed.some((shape) => shape.test(step)) && !failureNote(step))
+      .map((step) => step.split('\n')[0]);
+    assert.deepEqual(strangers, [], `a step holds the npm token and does something else with it: ${strangers.join('; ')}`);
+    assert.equal(holders.length, 6, 'the steps holding the npm token changed: four uploads, the check and the failure note');
+    // No step that holds it calls an action: `uses:` would hand the token to code this repository did not write.
+    for (const step of holders) assert.doesNotMatch(step, /^\s*uses:/m, `a step holding the token runs an action: ${step.split('\n')[0]}`);
+
+    // And the script the two new holders run stays free of anything it did not ship with.
+    const script = readFileSync(join(repoRoot, 'scripts/npm-publish-preflight.mjs'), 'utf8');
+    const imported = [...script.matchAll(/^import .* from '([^']+)';$/gm)].map((match) => match[1]);
+    assert.ok(imported.length > 0, 'no import was parsed from the preflight');
+    assert.deepEqual(imported.filter((name) => !name.startsWith('node:')), [], 'the preflight imports something that is not Node');
+    assert.doesNotMatch(script, /\bimport\(/, 'the preflight loads a module at run time');
+  });
+
   it('the release workflow cannot publish a version the tag does not name', () => {
     // A tag reading v1.2.0 against manifests reading 1.1.0 publishes 1.1.0 under
     // a release note for 1.2.0. npm allows unpublishing for 72 hours and then
@@ -2046,7 +2223,9 @@ describe('the packaged Action', () => {
 
     // Runs after the packages exist, and after the wait that makes the
     // registry's own verification possible.
-    assert.match(listing, /needs:\s*\[decide, release\]/, 'the listing does not wait for the release job');
+    // Also the job that attaches the bundle the listing advertises (#780):
+    // the entry names a file and its digest, and both exist only after it.
+    assert.match(listing, /needs:\s*\[decide, release, assets\]/, 'the listing does not wait for the release job and the files it lists');
 
     // Presence before order. `indexOf` answers -1 for a string that is not
     // there, and -1 is less than every real index, so an ordering assertion on
@@ -2109,6 +2288,12 @@ describe('the packaged Action', () => {
     assert.ok(
       !/\.find\(\s*\(?entry\)?\s*=>\s*entry\.server\?\.name/.test(readback),
       'the read-back takes the first listing by name, which is whichever version the search returns first',
+    );
+    // 3.0.1 published and the read-back failed anyway: the search answers 30
+    // entries a page, 3.0.1 was the thirty-first, and the step read one page.
+    assert.ok(
+      readback.includes('nextCursor'),
+      'the read-back reads only the first page of the search, so a server with more than 30 versions is never found',
     );
     assert.ok(
       /for attempt in \$\(seq/.test(readback) && readback.includes('sleep'),
@@ -2392,7 +2577,10 @@ describe('the packaged Action', () => {
     const allowlist = /allowlist:\s*'([^']*)'/.exec(cla);
     assert.ok(allowlist, 'cla.yml declares no allowlist — every PR would demand a signature');
     const listed = allowlist[1].split(',').map((entry) => entry.trim());
-    for (const identity of ['Davmunrey', 'claude', 'Claude']) {
+    // A pattern lets in every account it matches, and nobody chose them (L-5).
+    const patterns = listed.filter((entry) => entry.includes('*'));
+    assert.deepEqual(patterns, [], 'the CLA allowlist carries a pattern, not an identity');
+    for (const identity of ['Davmunrey', 'claude', 'Claude', 'Trazum automation']) {
       assert.ok(
         listed.includes(identity),
         `"${identity}" commits in this repository and is not allowlisted — the gate would block every pull request it authors`,
@@ -2447,6 +2635,8 @@ describe('the packaged Action', () => {
     const evidence = {
       check: /token budget/,
       profile: /spend budget/,
+      weekly: /weekly summary/,
+      plan: /plan pr/,
     };
     const unnamed = modes.filter((mode) => {
       const pattern = evidence[mode];

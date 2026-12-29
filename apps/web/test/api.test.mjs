@@ -32,13 +32,25 @@ let server;
 let endpoint;
 /** Every request the fake model received, so a test can assert none arrived. */
 let calls = 0;
+/** The `model` of each request the fake model received. */
+const models = [];
 let POST;
+let GET;
+/** When set, the fake model answers with this error instead. */
+let failWith = null;
 
 before(async () => {
   server = createServer((req, res) => {
     calls++;
-    req.resume();
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
+      try { models.push(JSON.parse(Buffer.concat(chunks).toString('utf8')).model); } catch { models.push(null); }
+      if (failWith !== null) {
+        res.writeHead(failWith.status, { 'content-type': 'text/plain' });
+        res.end(failWith.body);
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(
         JSON.stringify({ choices: [{ message: { content: JSON.stringify(SUGGESTIONS) } }] }),
@@ -72,8 +84,9 @@ before(async () => {
    */
   process.env.TRAZUM_LLM_API_KEY = 'test-key';
   delete process.env.TRAZUM_ALLOWED_LLM_ENDPOINTS;
+  delete process.env.TRAZUM_ALLOWED_LLM_MODELS;
 
-  ({ POST } = await import('../app/api/optimize/route.ts'));
+  ({ POST, GET } = await import('../app/api/optimize/route.ts'));
 });
 
 after(() => server?.close());
@@ -82,8 +95,9 @@ after(() => server?.close());
  * The caller's own key, which the model-assisted path now requires.
  *
  * The endpoint and the model still come from the operator's environment, which
- * is the documented Ollama-on-localhost case and costs them nothing when a
- * stranger uses it. The credential is the part that is never lent.
+ * is the documented Ollama-on-localhost case. The credential is the part that
+ * is never lent, and the model is the part a stranger does not choose: see the
+ * test that names a model on the operator's endpoint.
  */
 const CALLER_KEY = { apiKey: 'the-callers-own-key' };
 
@@ -131,15 +145,15 @@ describe('a request field that cannot be honoured is refused, not ignored', () =
     assert.match(body.error, /no tiene nada que aplicar/);
   });
 
-  it('says nothing about a value that was never going to be honoured', async () => {
-    // `applySuggestions: "false"` asks for nothing and gets nothing, which is
-    // what it says. Only a literal `true` — the only value that would have been
-    // acted on — is a request the route cannot satisfy.
-    const { status, body } = await post({ prompt: PROMPT, applySuggestions: 'false' });
-
-    assert.equal(status, 200);
-    assert.equal(body.error, undefined);
-    assert.equal(body.suggestions, undefined, 'suggestions arrived without being asked for');
+  it('refuses a string where true or false goes, rather than reading it either way', async () => {
+    // `"false"` used to be read as asking for nothing, and `"true"` as not
+    // asking either. Both were guesses about a caller with a bug; the body's
+    // schema now says which field is wrong instead.
+    for (const value of ['false', 'true', 1, 'yes']) {
+      const { status, body } = await post({ prompt: PROMPT, applySuggestions: value });
+      assert.equal(status, 400, String(value));
+      assert.match(body.error, /"applySuggestions" must be true or false/);
+    }
   });
 });
 
@@ -174,17 +188,20 @@ describe('suggestions over HTTP', () => {
     assert.equal(body.tokensSaved, body.tokensBefore - body.tokensAfter);
   });
 
-  it('does not apply them for a string that merely looks like a boolean', async () => {
-    // The rewrite comes from a model. Being non-empty is not consent.
-    const { body } = await post({
+  it('does not apply them for a string that merely looks like a boolean, nor call the model', async () => {
+    // The rewrite comes from a model. Being non-empty is not consent, and a
+    // refusal that arrives after the model was paid for is a refusal too late.
+    const before = calls;
+    const { status, body } = await post({
       prompt: PROMPT,
       suggest: true,
       applySuggestions: 'true',
       llm: CALLER_KEY,
     });
 
-    assert.equal(body.suggestions.applied, false);
-    assert.equal(body.optimized, PROMPT);
+    assert.equal(status, 400);
+    assert.match(body.error, /applySuggestions/);
+    assert.equal(calls, before, 'the model was called for a body that was refused');
   });
 
   it('never spends the operator\u2019s key on a caller who brought none', async () => {
@@ -217,6 +234,40 @@ describe('suggestions over HTTP', () => {
     assert.equal(calls, before, 'the model was called before the refusal');
   });
 
+  it('does not let a caller pick the model on the operator\u2019s own endpoint', async () => {
+    /**
+     * The hole: `TRAZUM_LLM_BASE_URL` pointed at a server that checks no key
+     * (Ollama), `apiKey: "x"` to get past the route's key check, and
+     * `llm.model` to run any model the operator had pulled. Planted as the
+     * configuration that had it: the fake endpoint here checks no key either.
+     *
+     * The model that reaches the endpoint is asserted, not the status, because
+     * the request still succeeds. It is served with the operator's model.
+     */
+    delete process.env.TRAZUM_ALLOWED_LLM_MODELS;
+    const before = models.length;
+    const { status } = await post({
+      prompt: PROMPT,
+      suggest: true,
+      llm: { apiKey: 'x', model: 'any-model-the-operator-pulled' },
+    });
+
+    assert.equal(status, 200);
+    assert.deepEqual(models.slice(before), ['fake'], 'the caller chose the model on the operator\u2019s endpoint');
+  });
+
+  it('lets a caller pick only a model the operator listed on that endpoint', async () => {
+    process.env.TRAZUM_ALLOWED_LLM_MODELS = 'small-one, listed-two';
+    try {
+      const before = models.length;
+      await post({ prompt: PROMPT, suggest: true, llm: { ...CALLER_KEY, model: 'listed-two' } });
+      await post({ prompt: PROMPT, suggest: true, llm: { ...CALLER_KEY, model: 'unlisted' } });
+      assert.deepEqual(models.slice(before), ['listed-two', 'fake']);
+    } finally {
+      delete process.env.TRAZUM_ALLOWED_LLM_MODELS;
+    }
+  });
+
   it('will not fetch an endpoint the caller names', async () => {
     // The default posture, and the one the SSRF fix turned on: with no allowlist
     // configured there is nothing to select, so a body that names a host is
@@ -233,5 +284,54 @@ describe('suggestions over HTTP', () => {
     assert.equal(status, 400);
     assert.match(body.error, /does not call endpoints chosen by the caller/);
     assert.equal(calls, before, 'a caller-named endpoint reached the network');
+  });
+});
+
+describe('the models the page is offered', () => {
+  it('carry `capability` and not the `tier` 3.0.0 removed', async () => {
+    // `GET /api/optimize` hands the catalogue to the page as JSON, a document
+    // that carries every model whole. `tier` left a model in 3.0.0 (#764), and
+    // this is where it would come back into a document somebody reads.
+    const response = await GET(new Request('http://localhost/api/optimize'));
+    assert.equal(response.status, 200);
+    const { models } = await response.json();
+    assert.ok(models.length > 0, 'no models, so nothing was checked');
+    for (const model of models) {
+      assert.equal('tier' in model, false, `${model.id} carries \`tier\` in GET /api/optimize`);
+      assert.ok(model.capability, `${model.id} has no capability`);
+    }
+  });
+});
+
+describe('the capability a recommendation names', () => {
+  it('is `small`, `mid` or `large` in the advisory POST /api/optimize returns', async () => {
+    // `recommendTier` answered `haiku`, `sonnet` or `opus` until 3.0.0, and the
+    // answer reaches the page as the `detail` of the `model-downgrade` advisory.
+    // The page and any caller read it from this response.
+    const usage = { model: 'claude-opus-5', callsPerMonth: 50_000, avgOutputTokens: 300, batchEligible: false };
+    for (const locale of ['en', 'es']) {
+      const { status, body } = await post({ prompt: 'Translate this sentence into English.', usage, locale });
+      assert.equal(status, 200);
+      const downgrade = body.advisories.find((advisory) => advisory.id === 'model-downgrade');
+      assert.ok(downgrade, `${locale}: no model-downgrade advisory, so nothing was checked`);
+      assert.ok(downgrade.detail.includes('"small"'), `${locale}: the advisory does not quote "small": ${downgrade.detail}`);
+      assert.doesNotMatch(JSON.stringify(body), /\\?["“](haiku|sonnet|opus)\\?["”]/i, `${locale}: an old name is still in the response`);
+    }
+  });
+});
+
+// Penetration test of 2026-11-22, finding L-2: a provider's error text reached
+// the caller whole, once a 200 MB body.
+describe('a provider that answers with an error', () => {
+  it('is reported by its status, and its text stays on the server', async () => {
+    failWith = { status: 500, body: `internal: upstream db password=hunter2 ${'x'.repeat(100_000)}` };
+    try {
+      const { status, body } = await post({ prompt: PROMPT, suggest: true, llm: CALLER_KEY });
+      assert.equal(status, 502);
+      assert.match(body.error, /HTTP 500/);
+      assert.doesNotMatch(body.error, /hunter2|upstream|xxxx/, 'the provider\'s text reached the caller');
+    } finally {
+      failWith = null;
+    }
   });
 });

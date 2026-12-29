@@ -43,6 +43,27 @@ const STUB = (() => {
   return path;
 })();
 
+/*
+  One clock for both runs of a command. `models` prints how many days ago the
+  prices were read, and a pair that straddled midnight UTC answered "16 days"
+  online and "17 days" offline: the comparison below failed on the clock, not
+  on the network, and stopped the 3.0.4 release before it published (#916).
+  The instant is the moment this file loaded, so every run still sees today.
+*/
+const frozenClock = (at) => {
+  const dir = mkdtempSync(join(tmpdir(), 'trazum-clock-'));
+  const path = join(dir, 'frozen-clock.mjs');
+  writeFileSync(
+    path,
+    `const at = ${at};\n`
+      + 'const Real = Date;\n'
+      + 'class Frozen extends Real { constructor(...args) { if (args.length === 0) super(at); else super(...args); } static now() { return at; } }\n'
+      + 'globalThis.Date = Frozen;\n',
+  );
+  return path;
+};
+const CLOCK = frozenClock(Date.now());
+
 const run = (args, { offline }) =>
   spawnSync(
     process.execPath,
@@ -132,6 +153,10 @@ const OUT_OF_SCOPE = {
   serve: 'starts a server and does not exit',
   write: 'waits on the reader and does not exit',
   bench: 'runs a measurement rather than reading a path',
+  /* It reads the person's home directory and crontab, which a test must not: `proactive.test.js` runs it on a made-up home. It has no network code at all. */
+  proactive: 'reads the home directory and the crontab; held on a made-up home by proactive.test.js',
+  /* It reads Claude Code's settings file in the home directory and a session transcript, which a test must not do unasked: `session-guard.test.js` runs it on a made-up home. It has no network code at all, and refuses --pricing-live. */
+  'session-guard': 'reads the home directory and a session transcript; held on a made-up home by session-guard.test.js',
 };
 
 /** A workspace with something real for every command to read. */
@@ -145,6 +170,18 @@ function workspace() {
   const prompt = readFileSync(join(repoRoot, 'examples/sample-prompt.en.txt'), 'utf8');
   write('prompt.txt', prompt);
   writeFileSync(at('prompts/support.txt'), prompt);
+
+  const codexUsage = { input_tokens: 100, cached_input_tokens: 40, output_tokens: 20, reasoning_output_tokens: 5, total_tokens: 120 };
+  write('codex-rollout.jsonl', [
+    { type: 'session_meta', payload: { id: 'synthetic-offline-session' } },
+    { type: 'turn_context', payload: { model: 'gpt-5-mini' } },
+    { timestamp: '2026-10-12T09:00:00Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: codexUsage, last_token_usage: codexUsage } } },
+  ].map((row) => JSON.stringify(row)).join('\n'));
+  write('gemini-session.jsonl', [
+    { sessionId: 'synthetic-offline-gemini', projectHash: 'offline' },
+    { id: 'g1', type: 'gemini', timestamp: '2026-10-12T09:00:00Z', model: 'gemini-2.5-flash',
+      tokens: { input: 1000, output: 100, cached: 0, thoughts: 50, tool: 0, total: 1150 } },
+  ].map((row) => JSON.stringify(row)).join('\n'));
 
   const day = (month, n) => new Date(Date.UTC(2026, month - 1, n, 9, 0, 0)).toISOString();
   const month = (m) => {
@@ -303,6 +340,8 @@ function workspace() {
       ],
     }),
   );
+  /* ccusage's own daily report, as ccusage 20.0.51 wrote it (packages/core/test/fixtures/ccusage). */
+  write('ccusage.json', readFileSync(join(repoRoot, 'packages/core/test/fixtures/ccusage/claude-daily.json'), 'utf8'));
   write(
     'anthropic-usage.json',
     JSON.stringify({
@@ -326,6 +365,10 @@ function workspace() {
       has_more: false,
       next_page: null,
     }),
+  );
+  write(
+    'managed-settings.json',
+    JSON.stringify({ modelPricing: { multiplier: 0.9 } }),
   );
   write(
     'helicone.json',
@@ -408,6 +451,7 @@ function workspace() {
 
 /** What each command needs to do its work, against that workspace. */
 const INVOCATION = {
+  task: ['analyze', '--id', 'synthetic-offline-task', '--type', 'test', '--criterion', 'Synthetic checks pass', '--codex', 'codex-rollout.jsonl'],
   init: ['.', '--dry-run'],
   optimize: ['prompt.txt'],
   check: ['prompts', '--max-tokens', '5000'],
@@ -431,18 +475,24 @@ const INVOCATION = {
   rollup: ['report.json'],
   position: ['usage.jsonl'],
   receipt: ['usage.jsonl'],
+  'from-codex': ['codex-rollout.jsonl', '--label', 'offline-test', '-o', 'codex-usage.jsonl'],
+  'from-gemini-cli': ['gemini-session.jsonl', '--label', 'offline-test', '-o', 'gemini-usage.jsonl'],
   'from-claude-code': ['transcript.jsonl', '-o', 'c1.jsonl'],
+  waste: ['transcript.jsonl'],
   'from-otel': ['spans.json', '-o', 'c2.jsonl'],
   'from-litellm': ['litellm.json', '-o', 'c3.jsonl'],
   'from-anthropic': ['anthropic-usage.json', '--label', 'billing', '-o', 'c6.jsonl'],
   'from-openai': ['openai-usage.json', '--label', 'billing', '-o', 'c7.jsonl'],
   'from-openrouter': ['openrouter-activity.json', '--label', 'billing', '-o', 'c8.jsonl'],
+  'from-ccusage': ['ccusage.json', '--label', 'billing', '-o', 'c9.jsonl'],
   bill: ['openrouter-activity.json', '-o', 'b1.json'],
+  weekly: ['usage.jsonl', '-o', 'w1.md'],
   reconcile: ['a-receipt.json', '--against', 'anthropic-cost.json', '-o', 'r1.json'],
   'from-helicone': ['helicone.json', '-o', 'c4.jsonl'],
   'from-langsmith': ['langsmith.json', '-o', 'c5.jsonl'],
   switch: ['usage.jsonl', '--to', 'claude-haiku-4-5'],
   ownrate: ['--gpu-usd-hour', '3', '--tokens-per-second', '900'],
+  'model-pricing': ['managed-settings.json', '--reviewed', '2026-11-20', '-o', 'mp.json'],
   pulse: [],
   models: [],
   rules: [],
@@ -454,6 +504,7 @@ const INVOCATION = {
   owners: ['usage.jsonl'],
   ladder: ['usage.jsonl'],
   feedback: [],
+  filter: ['instructions'],
 };
 
 /** The dispatch table, so the list cannot be a list somebody maintains. */
@@ -513,8 +564,8 @@ describe('every command works with the network removed', () => {
         execFile(
           process.execPath,
           offline
-            ? ['--import', STUB, CLI, command, ...INVOCATION[command]]
-            : [CLI, command, ...INVOCATION[command]],
+            ? ['--import', CLOCK, '--import', STUB, CLI, command, ...INVOCATION[command]]
+            : ['--import', CLOCK, CLI, command, ...INVOCATION[command]],
           { cwd: dir, encoding: 'utf8', env: SPAWN_ENV, timeout: 60000 },
           (_error, stdout, stderr) => resolve({ stdout, both: `${stdout}${stderr}` }),
         );

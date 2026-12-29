@@ -106,6 +106,16 @@ export interface CostMultipliers {
    * "nobody has said", and only the first should stop the advisory firing.
    */
   batch?: number | null;
+  /**
+   * A batch call's cache read, as a fraction of the **batch** input price,
+   * where the provider's Batch table prints a cache price that is not the
+   * standard ratio of it. Google's Batch tab for Gemini 3.1 Pro Preview reads
+   * "Context caching price: Same as Standard", $0.20 against a batch input of
+   * $1.00, so 0.2 where a standard call reads at 0.1. Absent means a batch
+   * call reads the cache at `cacheRead`, the same share of a halved input,
+   * which is what every other Batch table this catalogue was read from prints.
+   */
+  batchCacheRead?: number;
 }
 
 /**
@@ -170,6 +180,12 @@ export type TierCondition =
    */
   | { kind: 'input-tokens-above'; tokens: number }
   /**
+   * The prompt is `tokens` input tokens or more: xAI's wording, "requests
+   * whose prompt reaches 200k tokens". The same as above at one token less,
+   * kept apart so the sentence a reader sees is the provider's own.
+   */
+  | { kind: 'input-tokens-at-least'; tokens: number }
+  /**
    * The call falls inside one of `hours` in UTC, optionally on weekdays only.
    *
    * Decidable everywhere, because every caller already passes the date it is
@@ -177,7 +193,20 @@ export type TierCondition =
    * is `[1, 2, 3]` and not `[1, 4]`: an endpoint convention is the kind of
    * thing two readers disagree about silently.
    */
-  | { kind: 'utc-hours'; hours: number[]; weekdaysOnly: boolean };
+  | { kind: 'utc-hours'; hours: number[]; weekdaysOnly: boolean }
+  /**
+   * The call ran at `speed`, as the response's own `usage.speed` records it.
+   *
+   * Anthropic's fast mode is an opt-in (`speed: "fast"` on the request) billed
+   * at a multiple of the standard rates, and the response says which speed ran,
+   * `"fast"` or `"standard"`. **Absent means standard and is decided**, unlike a
+   * size tier with no token count: fast mode is never on by default, a request
+   * for it that cannot run is refused rather than run slowly, and every response
+   * names its speed, so a log without the field is one that never asked. Pricing
+   * an unrecorded speed at the dearer rate would double every call of a model
+   * for the many logs that predate the field.
+   */
+  | { kind: 'speed'; speed: 'fast' };
 
 /**
  * A rate that applies when its condition holds.
@@ -203,6 +232,37 @@ export interface PricingTier {
   outputPerMTok: number;
 }
 
+/**
+ * A provider's service tier other than its standard one, as a response names it
+ * after normalising: OpenAI's `service_tier` of `"flex"`, `"fast"` or
+ * `"priority"` (the same tier, under its name before 2026-07-30), and
+ * `"ultrafast"`. See `ModelPricing.serviceTiers`.
+ */
+export type ServiceTier = 'flex' | 'fast' | 'ultrafast';
+
+/** A geography a provider prices inference in differently. Anthropic's `inference_geo: "us"`. */
+export type InferenceGeo = 'us';
+
+/** The rates one service tier charges, with its own conditional bands. */
+export interface ServiceTierRates {
+  inputPerMTok: number;
+  outputPerMTok: number;
+  /** The tier's own long-prompt band, when its table publishes one. */
+  tiers?: PricingTier[];
+}
+
+/** One published price this model carried until an instant. See `ModelPricing.history`. */
+export interface PricePeriod {
+  /** ISO 8601 instant, exclusive: a call at exactly this instant is priced by what came after. */
+  until: string;
+  inputPerMTok: number;
+  outputPerMTok: number;
+  /** The conditional rates in force during the period; none means none applied. */
+  tiers?: PricingTier[];
+  /** The cache and batch ratios during the period; absent means the row's own. */
+  multipliers?: CostMultipliers;
+}
+
 export interface ModelPricing {
   id: string;
   displayName: string;
@@ -226,6 +286,18 @@ export interface ModelPricing {
   caching?: CachingMode;
   /** Provider-specific cache and batch pricing. Defaults to Anthropic's. */
   multipliers?: CostMultipliers;
+  /**
+   * How long a cache entry lives, for a provider that bills writes.
+   *
+   * `writeMs` is the life of the entry a `cacheWrite5m` write buys, and
+   * `longerMs` the longer entry the provider also sells, or `null` when it
+   * sells none. Absent means Anthropic's: five minutes, and an hour at 2x.
+   * OpenAI's GPT-5.6 and later write one kind of entry, which lives at least
+   * 30 minutes after its last write or read, and the TTL verdict judged it
+   * against five minutes until this field existed: a conversation pausing for
+   * ten minutes was told its cache expired before it was read.
+   */
+  cacheTtl?: { writeMs: number; longerMs: number | null };
   /**
    * Whether to offer this model as a cheaper alternative.
    *
@@ -260,20 +332,32 @@ export interface ModelPricing {
     /** What the provider answered, in the provider's words. */
     because: string;
   };
-  /** Capability, on a vendor-neutral scale. */
-  capability: Capability;
   /**
-   * @deprecated Use `capability`. Anthropic's ladder used as a generic axis
-   * stopped making sense once other providers were priced. Kept in step with
-   * `capability` for the whole of 1.x and removed in 2.0 — see VERSIONING.md.
+   * Capability, on a vendor-neutral scale.
+   *
+   * The only one a model carries since 3.0.0, which removed `tier`, deprecated
+   * since 1.8.0. A pricing overlay that still writes `tier` is refused, naming
+   * the key, rather than read or ignored.
    */
-  tier: 'haiku' | 'sonnet' | 'opus' | 'frontier' | 'unknown';
+  capability: Capability;
   /** Promotional pricing, when one is running. */
   promo?: {
     inputPerMTok: number;
     outputPerMTok: number;
     /** ISO date (inclusive) the promotional price applies until. */
     until: string;
+    /**
+     * ISO date the provider's page was last read still stating this end date
+     * and the price after it.
+     *
+     * A promotion is the one price change this table can see coming, and the
+     * one a provider can cancel: Anthropic did, with Sonnet 5. So inside the
+     * last `STALE_PRICING_DAYS` of a promotion somebody has to read the page
+     * again, and this is where they write down that they did.
+     * `pricing-review.test.js` fails a promotion that close to its end without
+     * a confirmation that recent. It changes no price.
+     */
+    confirmedOn?: string;
   };
   /**
    * Rates that apply only under a stated condition.
@@ -298,6 +382,73 @@ export interface ModelPricing {
    * and keeps this field optional in effect as well as in the type.
    */
   tiers?: PricingTier[];
+  /**
+   * What this id cost before its current price, earliest period first.
+   *
+   * A usage log is history, and a provider that cuts a price at 04:00 UTC on
+   * a Thursday has billed the same id two ways in one month. One price for
+   * all time priced the older calls at the newer rate, or the newer at the
+   * older, and nothing on screen said which. A call at `on` is priced by the
+   * first period whose `until` is after it; a call at or after the last
+   * `until` takes the fields above. Each period carries its own tiers and
+   * cache ratio, because a provider that reprices usually reprices both.
+   *
+   * Only periods a provider published, with the instant it published. A
+   * period before the first one this table can source is not guessed at: the
+   * earliest period stands for it, and the row's note says so.
+   */
+  history?: PricePeriod[];
+  /**
+   * What the same tokens cost at another of the provider's service tiers.
+   *
+   * OpenAI sells three besides its standard one, chosen per request with
+   * `service_tier` and named again in the response: Flex at about half the
+   * price, Fast (called Priority until 2026-07-30) at up to twice, and
+   * Ultrafast on two models at six times. Each is a separate table on the
+   * pricing page, with its own long-prompt band, and the rates are not one
+   * multiple of the standard ones (GPT-4o's Fast is 1.7x, GPT-5.2's 2x), so
+   * each is written out per model as the page prints it.
+   *
+   * Kept apart from `tiers` on purpose. A tier is a condition on the call that
+   * may be undecided, so it is never below the base, and Flex is. A service
+   * tier is decided by the response that names it, and replaces the base and
+   * its tiers whole: Flex on a long prompt is Flex's own long band, never a
+   * composite of two tables. The cache and batch ratios stay the row's, which
+   * is what the page's own figures show (Flex's cached input is a tenth of
+   * Flex's input wherever the standard one is a tenth).
+   *
+   * A response naming a tier this row has no sheet for is priced at the
+   * standard rate: the page publishes nothing else for it.
+   */
+  serviceTiers?: Partial<Record<ServiceTier, ServiceTierRates>>;
+  /**
+   * What running the call in one geography multiplies every rate by.
+   *
+   * Anthropic bills US-only inference (`inference_geo: "us"`) at 1.1x "on
+   * all token pricing categories, including input tokens, output tokens,
+   * cache writes, and cache reads" for Claude 4.6 and later, and says the
+   * multiplier stacks with fast mode, the Batch API discount and caching.
+   * Global routing, the default, is the row's own price, and earlier models
+   * reject the parameter. The response names the geography that ran in
+   * `usage.inference_geo`, so a call is decided by its own log line.
+   *
+   * A published multiplier, applied as the page states it, never one derived
+   * here: a row without the field prices every geography at its own rate.
+   */
+  inferenceGeoMultipliers?: Partial<Record<InferenceGeo, number>>;
+  /**
+   * What one thousand web searches cost, in US dollars, billed per search on
+   * top of the tokens.
+   *
+   * Anthropic charges $10 per 1,000 searches on every model and counts them in
+   * `usage.server_tool_use.web_search_requests`. The fee is flat: the Batch
+   * API prices searches "the same as those in regular Messages API requests",
+   * and US-only inference and fast mode multiply token rates, which a search
+   * is not. Absent on a row whose provider publishes no such fee, and then a
+   * search the log counts is named as unpriced rather than billed at a rate
+   * borrowed from somewhere else.
+   */
+  webSearchPerThousandUsd?: number;
   /**
    * Other ids that bill at exactly this rate.
    *
@@ -368,7 +519,8 @@ export type ProtectionKind =
   | 'url'
   | 'email'
   | 'placeholder'
-  | 'xml-tag';
+  | 'xml-tag'
+  | 'quoted';
 
 /** Optimisation options. */
 export interface OptimizeOptions {

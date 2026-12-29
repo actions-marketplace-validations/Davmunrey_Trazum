@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { limitsInMemory } from './limits';
 import { promptTablesInMemory } from './prompts-memory';
 import { sharesInMemory } from './shares-memory';
 import type { NewUser, SessionRecord, Store, UserRecord } from './types';
@@ -36,6 +37,7 @@ export function memoryStore(): Store {
     prompts: tables.prompts,
     shares: shareTable.shares,
     admin: tables.adminFor((ownerId) => users.get(ownerId)?.login ?? ownerId),
+    limits: limitsInMemory(),
 
     async upsertUser(input: NewUser, now: Date): Promise<UserRecord> {
       const existingId = byProvider.get(key(input.provider, input.providerId));
@@ -56,6 +58,14 @@ export function memoryStore(): Store {
       users.set(record.id, record);
       byProvider.set(key(record.provider, record.providerId), record.id);
       return record;
+    },
+
+    async findUserByLogin(provider: string, login: string): Promise<UserRecord | null> {
+      const wanted = login.toLowerCase();
+      for (const user of users.values()) {
+        if (user.provider === provider && user.login.toLowerCase() === wanted) return user;
+      }
+      return null;
     },
 
     async createSession(session: SessionRecord): Promise<void> {
@@ -84,6 +94,14 @@ export function memoryStore(): Store {
       return { session: { ...session }, user: { ...user } };
     },
 
+    async touchSession(tokenHash: string, expiresAt: Date, now: Date): Promise<boolean> {
+      const session = sessions.get(tokenHash);
+      // `<=`, matching `findSession`: a session ending exactly now has ended.
+      if (!session || session.expiresAt.getTime() <= now.getTime()) return false;
+      session.expiresAt = new Date(expiresAt.getTime());
+      return true;
+    },
+
     async deleteSession(tokenHash: string): Promise<void> {
       sessions.delete(tokenHash);
     },
@@ -92,6 +110,13 @@ export function memoryStore(): Store {
       for (const [hash, session] of sessions) {
         if (session.userId === userId) sessions.delete(hash);
       }
+    },
+
+    async listSessionsForUser(userId: string, now: Date): Promise<SessionRecord[]> {
+      return [...sessions.values()]
+        .filter((session) => session.userId === userId && session.expiresAt.getTime() > now.getTime())
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.tokenHash < b.tokenHash ? -1 : 1))
+        .map((session) => ({ ...session, createdAt: new Date(session.createdAt), expiresAt: new Date(session.expiresAt) }));
     },
 
     async deleteExpiredSessions(now: Date): Promise<number> {

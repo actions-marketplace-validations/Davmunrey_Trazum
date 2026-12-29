@@ -1,6 +1,7 @@
-import { UNLABELLED, formatUsd, sharesOf } from '@trazum/core';
+import { UNLABELLED, formatUsd, sharesOf, spendByMonth } from '@trazum/core';
 import type { PositionDocument, RollupDocument, UsageBreakdown } from '@trazum/core';
 import type { CliMessages } from './i18n/index.js';
+import { tierCeilingCaveat } from './markdown.js';
 import type { ProfileMarkdownInput } from './markdown.js';
 import { dayOf, spanDays } from './time.js';
 
@@ -72,14 +73,22 @@ const STYLE = `
 interface Row {
   name: string;
   breakdown: UsageBreakdown;
+  /**
+   * The catalogue could not price this row. Its money cell is a dash, never
+   * `$0`: zero is a claim that the calls were free, the same claim the CSV
+   * door refuses with an empty cell, and the caveat block above already says
+   * which models these are and why.
+   */
+  unpriced?: boolean;
 }
 
 function breakdownTable(rows: Row[], totalUsd: number, t: ProfileMarkdownInput['t'], nameHeading: string): string {
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
   const body = rows
-    .map(({ name, breakdown: b }) => {
-      const share = totalUsd > 0 ? `${((b.totalUsd / totalUsd) * 100).toFixed(1)}%` : '—';
-      return `<tr><td>${esc(name)}</td><td class="n">${n(b.calls)}</td><td class="n">${n(b.inputTokens)}</td><td class="n">${n(b.cacheReadTokens)}</td><td class="n">${n(b.cacheWriteTokens)}</td><td class="n">${n(b.outputTokens)}</td><td class="n">${esc(formatUsd(b.totalUsd))}</td><td class="n">${share}</td></tr>`;
+    .map(({ name, breakdown: b, unpriced }) => {
+      const share = totalUsd > 0 && !unpriced ? `${((b.totalUsd / totalUsd) * 100).toFixed(1)}%` : '—';
+      const usd = unpriced ? '—' : formatUsd(b.totalUsd);
+      return `<tr><td>${esc(name)}</td><td class="n">${n(b.calls)}</td><td class="n">${n(b.inputTokens)}</td><td class="n">${n(b.cacheReadTokens)}</td><td class="n">${n(b.cacheWriteTokens)}</td><td class="n">${n(b.outputTokens)}</td><td class="n">${esc(usd)}</td><td class="n">${share}</td></tr>`;
     })
     .join('\n');
   return `<table><thead><tr><th>${esc(nameHeading)}</th><th class="n">${esc(t.html.colCalls())}</th><th class="n">${esc(t.html.colInput())}</th><th class="n">${esc(t.html.colCacheRead())}</th><th class="n">${esc(t.html.colCacheWrite())}</th><th class="n">${esc(t.html.colOutput())}</th><th class="n">USD</th><th class="n">%</th></tr></thead><tbody>\n${body}\n</tbody></table>`;
@@ -87,7 +96,7 @@ function breakdownTable(rows: Row[], totalUsd: number, t: ProfileMarkdownInput['
 
 /** The profile as one self-contained page. Same input as the Markdown door. */
 export function renderProfileHtml(input: ProfileMarkdownInput): string {
-  const { report, levers, cache, t, gates, window, stalePricing } = input;
+  const { report, levers, cache, t, gates, window, stalePricing, apiEquivalent } = input;
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
   const pct = (share: number): string => `${(share * 100).toFixed(1)}%`;
   const showLabel = (label: string): string => (label === UNLABELLED ? t.profile.unlabelled() : label);
@@ -139,9 +148,13 @@ export function renderProfileHtml(input: ProfileMarkdownInput): string {
       ),
     );
   }
+  if (report.total.tierCeilingCalls > 0) {
+    caveats.push(esc(tierCeilingCaveat(report, t)));
+  }
   if (stalePricing !== undefined) {
     caveats.push(esc(t.profile.pricesStale(stalePricing.date, stalePricing.days)));
   }
+  if (apiEquivalent === true) caveats.push(esc(t.bill.apiEquivalent()));
   if (caveats.length > 0) {
     parts.push(
       `<div class="caveats"><h2>${esc(t.html.caveatsHeading())}</h2><ul>${caveats
@@ -163,12 +176,40 @@ export function renderProfileHtml(input: ProfileMarkdownInput): string {
   parts.push(`<h2>${esc(t.html.byModelHeading())}</h2>`);
   parts.push(
     breakdownTable(
-      report.byModel.map((row) => ({ name: row.model, breakdown: row.breakdown })),
+      report.byModel.map((row) => ({
+        name: row.model,
+        breakdown: row.breakdown,
+        unpriced: report.unpricedModels.includes(row.model),
+      })),
       report.total.totalUsd,
       t,
       t.html.colModel(),
     ),
   );
+
+  /*
+   * By month, once the report spans two: a document handed to whoever pays
+   * for a year of use answers which month cost what. Every month, oldest
+   * first, since a page has room the terminal's twelve rows do not; and the
+   * part with no clock said under it, so the rows do not add up short of the
+   * total in silence.
+   */
+  const { months, undated } = spendByMonth(report);
+  if (months.length >= 2) {
+    parts.push(`<h2>${esc(t.html.byMonthHeading())}</h2>`);
+    const body = months
+      .map(({ month, calls, usd }) => {
+        const share = report.total.totalUsd > 0 ? pct(usd / report.total.totalUsd) : '—';
+        return `<tr><td>${esc(month)}</td><td class="n">${n(calls)}</td><td class="n">${esc(formatUsd(usd))}</td><td class="n">${share}</td></tr>`;
+      })
+      .join('\n');
+    parts.push(
+      `<table><thead><tr><th>${esc(t.bill.colMonth())}</th><th class="n">${esc(t.html.colCalls())}</th><th class="n">USD</th><th class="n">%</th></tr></thead><tbody>\n${body}\n</tbody></table>`,
+    );
+    if (undated.calls > 0) {
+      parts.push(`<p class="muted">${esc(t.bill.monthsUndated(undated.calls, formatUsd(undated.usd)))}</p>`);
+    }
+  }
 
   // The findings, as the sentences the terminal already says — the copy is
   // the product's, not this file's, so the two surfaces cannot drift apart.

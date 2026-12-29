@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Trazum social preview</title>
+<!--
+  The source of docs/assets/social-preview.png, the image GitHub shows when the
+  repository's link is shared (Settings, General, Social preview: only the
+  owner can upload it). 1280 by 640 pixels.
+
+  Every figure in the bill panel is what `trazum bill examples/claude-projects`
+  prints, and packages/cli/test/bill-image.test.js fails when one stops being
+  that. To redraw after `npm ci`, open this file in Chromium at 1280 by 640 and
+  save a screenshot over the PNG; the font is read from node_modules.
+
+  The name at the top is the wordmark the brand page offers, as outlines, and
+  the lines between the two markers are written by scripts/draw-icon.mjs:
+  brand.test.js fails when they are not what it writes, and when the card
+  carries a colour scripts/brand.mjs does not name.
+-->
+<style>
+@font-face { font-family: "Space Grotesk"; src: url("../../node_modules/@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2") format("woff2"); font-weight: 300 700; }
+* { box-sizing: border-box; margin: 0; }
+html, body { width: 1280px; height: 640px; }
+body { background: #f6f4ec; color: #20231e; font-family: "Space Grotesk", sans-serif; padding: 52px 64px 50px; display: flex; flex-direction: column; justify-content: space-between; }
+.top { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #20231e; padding-bottom: 22px; }
+.brand { display: flex; align-items: center; }
+.brand svg { display: block; height: 36px; width: auto; }
+.facts { font-size: 19px; font-weight: 500; }
+.mid { display: flex; gap: 48px; align-items: center; }
+.say { flex: 1; display: flex; flex-direction: column; gap: 22px; }
+h1 { font-size: 66px; line-height: 1.0; letter-spacing: -0.04em; font-weight: 700; }
+p { font-size: 24px; line-height: 1.4; max-width: 540px; }
+.bill { width: 504px; background: #20231e; color: #f0f1e5; padding: 24px 26px 22px; font-family: ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 16px; font-variant-numeric: tabular-nums; }
+.total { font-family: "Space Grotesk", sans-serif; font-size: 50px; font-weight: 700; letter-spacing: -0.04em; color: #dce94d; line-height: 1; }
+.sub { color: #c0c6af; margin: 8px 0 18px; font-size: 15px; }
+.row { display: grid; grid-template-columns: 200px 70px 1fr 52px; align-items: center; gap: 10px; padding: 5px 0; white-space: nowrap; }
+.row.h { color: #bac2a8; font-size: 13px; padding-top: 0; }
+.usd, .pct { text-align: right; }
+.bar { height: 11px; border: 1.5px solid #aab39a; }
+.bar i { display: block; height: 100%; background: #dce94d; }
+.gap { height: 12px; }
+.foot { display: flex; align-items: stretch; gap: 18px; }
+.cmd { border: 2px solid #20231e; background: #dce94d; padding: 15px 22px; font-family: ui-monospace, "DejaVu Sans Mono", Menlo, monospace; font-size: 23px; font-weight: 700; }
+.note { display: flex; align-items: center; font-size: 19px; font-weight: 500; }
+</style></head>
+<body>
+<div class="top">
+  <div class="brand">
+    <!-- wordmark:start -->
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3180 714" role="img" aria-label="Trazum"><path fill="#20231e" d="M204 700L204 120L0 120L0 0L540 0L540 120L336 120L336 700ZM526 700L526 204L650 204L650 260L668 260Q679 230 704.5 216Q730 202 764 202L824 202L824 314L762 314Q714 314 683 339.5Q652 365 652 418L652 700ZM1024 714Q971 714 929 695.5Q887 677 862.5 641.5Q838 606 838 555Q838 504 862.5 469.5Q887 435 930.5 417.5Q974 400 1030 400L1166 400L1166 372Q1166 337 1144 314.5Q1122 292 1074 292Q1027 292 1004 313.5Q981 335 974 369L858 330Q870 292 896.5 260.5Q923 229 967.5 209.5Q1012 190 1076 190Q1174 190 1231 239Q1288 288 1288 381L1288 566Q1288 596 1316 596L1356 596L1356 700L1272 700Q1235 700 1211 682Q1187 664 1187 634L1187 633L1168 633Q1164 645 1150 664.5Q1136 684 1106 699Q1076 714 1024 714ZM1046 612Q1099 612 1132.5 582.5Q1166 553 1166 504L1166 494L1039 494Q1004 494 984 509Q964 524 964 551Q964 578 985 595Q1006 612 1046 612ZM1390 700L1390 550L1662 324L1662 308L1400 308L1400 204L1800 204L1800 354L1528 580L1528 596L1808 596L1808 700ZM2075 708Q2017 708 1973.5 681.5Q1930 655 1906 608Q1882 561 1882 500L1882 204L2008 204L2008 490Q2008 546 2035.5 574Q2063 602 2114 602Q2172 602 2204 563.5Q2236 525 2236 456L2236 204L2362 204L2362 700L2238 700L2238 635L2220 635Q2208 660 2175 684Q2142 708 2075 708ZM2462 700L2462 204L2586 204L2586 258L2604 258Q2617 233 2647 214.5Q2677 196 2726 196Q2779 196 2811 216.5Q2843 237 2860 270L2878 270Q2895 238 2926 217Q2957 196 3014 196Q3060 196 3097.5 215.5Q3135 235 3157.5 274.5Q3180 314 3180 374L3180 700L3054 700L3054 383Q3054 342 3033 321.5Q3012 301 2974 301Q2931 301 2907.5 328.5Q2884 356 2884 407L2884 700L2758 700L2758 383Q2758 342 2737 321.5Q2716 301 2678 301Q2635 301 2611.5 328.5Q2588 356 2588 407L2588 700Z"/></svg>
+    <!-- wordmark:end -->
+  </div>
+  <div class="facts">Claude Code · Codex · Gemini CLI</div>
+</div>
+<div class="mid">
+  <div class="say">
+    <h1>Know what your AI agents cost, per project.</h1>
+    <p>One command reads the sessions already on your disk. Published rates, checked every week. Nothing uploaded.</p>
+  </div>
+  <div class="bill">
+    <div class="total">$12.70</div>
+    <div class="sub">across 126 priced calls · sample data</div>
+    <div class="row h"><span>project</span><span class="usd">USD</span><span></span><span class="pct">share</span></div>
+    <div class="row"><span>home-me-etl-pipeline</span><span class="usd">$9.05</span><span class="bar"><i style="width:71.2%"></i></span><span class="pct">71.2%</span></div>
+    <div class="row"><span>home-me-webapp</span><span class="usd">$3.66</span><span class="bar"><i style="width:28.8%"></i></span><span class="pct">28.8%</span></div>
+    <div class="gap"></div>
+    <div class="row h"><span>model</span><span class="usd">USD</span><span></span><span class="pct">share</span></div>
+    <div class="row"><span>claude-fable-5-1</span><span class="usd">$9.00</span><span class="bar"><i style="width:70.9%"></i></span><span class="pct">70.9%</span></div>
+    <div class="row"><span>claude-opus-5-5</span><span class="usd">$2.95</span><span class="bar"><i style="width:23.2%"></i></span><span class="pct">23.2%</span></div>
+    <div class="row"><span>claude-sonnet-5-5</span><span class="usd">$0.7077</span><span class="bar"><i style="width:5.6%"></i></span><span class="pct">5.6%</span></div>
+  </div>
+</div>
+<div class="foot">
+  <div class="cmd">npx @trazum/cli bill</div>
+  <div class="note">Open source · MIT · runs on your machine</div>
+</div>
+</body></html>

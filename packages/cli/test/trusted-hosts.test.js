@@ -49,7 +49,7 @@ const KINDS = new Set([
   'credential exchange',
   /** Public data, fetched with no credential at all. */
   'public data, no credential',
-  /** Reaches GitHub or npm. Never a model call, never a prompt. */
+  /** Reaches GitHub, npm or the web app's host. Never a model call, never a prompt. */
   'tooling, not a model call',
   /** Printed for a human to open. Nothing is sent here. */
   'documentation link',
@@ -75,16 +75,26 @@ const HOSTS = {
   'https://api.openai.com': 'gateway upstream',
   'https://api.deepseek.com': 'gateway upstream',
   'https://api.mistral.ai': 'gateway upstream',
+  /*
+    Was an availability check, like xAI below, until Moonshot's own API
+    reference was read on 2026-11-22 and named this host, its
+    `/v1/chat/completions` and a bearer header (#643). The availability script
+    still asks it too; the decision is the stronger of the two uses, because
+    the gateway forwards a customer's key here.
+  */
+  'https://api.moonshot.ai': 'gateway upstream',
 
   /*
     Reached only by `scripts/check-model-availability.mjs`, which asks each
-    provider whether the ids this repository prices still exist. Neither is a
-    gateway upstream: the gateway fronts calls a customer makes, and nothing
-    here routes customer traffic to either. They are named as their own kind so
-    that stays true by inspection rather than by everyone remembering it.
+    provider whether the ids this repository prices still exist. Not a gateway
+    upstream: the gateway fronts calls a customer makes, and nothing here routes
+    customer traffic to it. Its reference was read on 2026-11-22 and left it
+    out: it does not say whether `completion_tokens` includes the reasoning it
+    bills, and its `max_completion_tokens` does not bound that reasoning (#959).
+    Named as its own kind so that stays true by inspection rather than by
+    everyone remembering it.
   */
   'https://api.x.ai': 'availability check, not a customer path',
-  'https://api.moonshot.ai': 'availability check, not a customer path',
   'https://generativelanguage.googleapis.com': 'gateway upstream',
 
   'https://aiplatform.googleapis.com': 'model call, cannot be fronted',
@@ -97,11 +107,25 @@ const HOSTS = {
 
   'https://api.github.com': 'tooling, not a model call',
   'https://registry.npmjs.org': 'tooling, not a model call',
+  // Asked by `scripts/promote-web.mjs`, from `promote-web.yml` behind the
+  // `production` environment's approval, to read a deployment of the web app
+  // and put it on the production domains. The Vercel token goes here and
+  // nowhere else. A deployment platform, never a prompt.
+  'https://api.vercel.com': 'tooling, not a model call',
+  // Asked by `scripts/codacy.mjs` for the findings Codacy lists on this
+  // repository and its tool settings, and told with an account token what to
+  // switch off and dismiss. A code-review service, never a prompt.
+  'https://app.codacy.com': 'tooling, not a model call',
   // Asked once, by `scripts/adoption.mjs`, for the line docs/releasing.md
   // writes under a version: download counts and the registry's latest
   // version. Public counters, no credential, never a prompt.
   'https://api.npmjs.org': 'public data, no credential',
   'https://registry.modelcontextprotocol.io': 'public data, no credential',
+  // Read weekly by `scripts/price-drift.mjs`: Anthropic's and OpenAI's pricing
+  // pages in their Markdown form, compared with the catalogue. Public pages,
+  // fetched with no credential, never a prompt.
+  'https://platform.claude.com': 'public data, no credential',
+  'https://developers.openai.com': 'public data, no credential',
 
   // The JSON Schema dialect identifier inside every schema `trazum schema`
   // prints. An identifier by the spec, never fetched: nothing in this
@@ -113,11 +137,31 @@ const HOSTS = {
   'https://platform.openai.com': 'documentation link',
   'https://www.promptfoo.dev': 'documentation link',
   'https://github.com': 'documentation link',
-  // Where an image in a wiki page has to point. `scripts/build-wiki.mjs`
-  // rewrites relative `<img src>` to this host because a wiki is served from
-  // `/wiki/<Page>` and a repository-relative path is broken there. It is a
-  // destination this repository writes into text, never a request it makes.
-  'https://raw.githubusercontent.com': 'documentation link',
+  // The Prometheus text exposition format, named in `packages/core/src/prometheus.ts` for whoever reads the writer.
+  'https://prometheus.io': 'documentation link',
+  // Two uses. `scripts/build-wiki.mjs` rewrites relative `<img src>` to this
+  // host because a wiki is served from `/wiki/<Page>` and a repository-relative
+  // path is broken there: a destination written into text. And, weekly,
+  // `scripts/price-crosscheck.mjs` reads LiteLLM's public
+  // `model_prices_and_context_window.json` from it (#820), a signal to re-read
+  // a provider's page, never copied into the catalogue. A public file, fetched
+  // with no credential, never a prompt. The second use makes it a fetch, so it
+  // is decided as one.
+  'https://raw.githubusercontent.com': 'public data, no credential',
+  // The pages each provider's prices were read from, in `PROVIDER_SOURCES`
+  // (packages/core/src/pricing.ts) and on every row of the pricing dataset
+  // (#784). Written for a reader to open; nothing in this repository fetches
+  // them: the dataset is built from the catalogue with no network.
+  'https://aistudio.google.com': 'documentation link',
+  'https://platform.kimi.ai': 'documentation link',
+  'https://api-docs.deepseek.com': 'documentation link',
+  'https://docs.x.ai': 'documentation link',
+  'https://mistral.ai': 'documentation link',
+  // Named by `scripts/llms-txt.mjs`: the format its comment cites, and the
+  // origin it writes into `llms.txt` as the address of each document's page.
+  // Text written for a reader, never a request this repository makes.
+  'https://llmstxt.org': 'documentation link',
+  'https://trazum.vercel.app': 'documentation link',
 
   'https://api.example': 'example',
   'https://api.github.test': 'example',
@@ -249,11 +293,12 @@ describe('and a provider endpoint the gateway could front sets off the alarm', (
   /**
    * The point of the whole file.
    *
-   * `mistral`, `xai` and `moonshot` are priced and unfronted because their
-   * hosts are nowhere here. The day one arrives — in a script, a provider, a
-   * test fixture — it fails the decision check above by name, and the only
+   * `mistral`, `xai` and `moonshot` were priced and unfronted because their
+   * hosts were nowhere here. The day one arrived — in a script, a provider, a
+   * test fixture — it failed the decision check above by name, and the only
    * honest label for a plain-credential model endpoint is the one that fails
-   * here with the chapter to write.
+   * here with the chapter to write. Mistral and Moonshot have since been
+   * fronted; xAI's host is here only as an availability check.
    */
   const alarm = (hosts) =>
     Object.entries(hosts)

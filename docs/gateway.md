@@ -28,6 +28,7 @@ spends tokens:
 | `deepseek` | `https://api.deepseek.com` | `/chat/completions` |
 | `mistral` | `https://api.mistral.ai` | `/v1/chat/completions` |
 | `google` | `https://generativelanguage.googleapis.com` | `/v1beta/models/{model}:generateContent` |
+| `moonshot` | `https://api.moonshot.ai` | `/v1/chat/completions` |
 
 ### And two that spend nothing
 
@@ -66,6 +67,26 @@ made of, and the URL sent upstream is then **rebuilt** from what matched rather
 than forwarded as received. `:streamGenerateContent` and `:countTokens` are
 different operations and are not forwarded.
 
+**Moonshot's row was read from Moonshot's own API reference**, on 2026-11-22:
+[the API overview](https://platform.kimi.ai/docs/api/overview.md) gives the
+service address, the path and an `Authorization: Bearer` header, and
+[the Chat Completions page](https://platform.kimi.ai/docs/api/chat.md) gives the
+usage shape, which is OpenAI's. Cache reads and writes are inside
+`prompt_tokens`, reasoning is inside `completion_tokens`, and a stream that asks
+with `stream_options: {include_usage: true}` ends with the totals. That is the
+international platform's host. Moonshot's China platform serves the same API
+from `https://api.moonshot.cn`, which is not fronted.
+
+**A Kimi cache write is priced at the lifetime your request asked for.** Kimi K3
+bills an hour's entry at twice a five-minute one, and the response does not say
+which was written; Moonshot's page says so and tells the caller to keep track of
+the value sent. The gateway reads `prompt_cache_options.ttl` from the request:
+`"5m"`, or no value, is the five-minute entry the page names as the default, and
+`"1h"` is the hour. Any other value leaves the lifetime unknown, and a call with
+an unknown lifetime is not priced at the cheaper one. It is counted and left
+unpriced, the live balance becomes unknown, and `--on-cannot-tell` decides what
+happens to the next call.
+
 Everything else in Trazum either answers a question you can ignore or reports on
 a bill after it arrived. This is the one thing that can say **no**.
 
@@ -88,6 +109,24 @@ compiled origins exactly, for that reason.
 Both are still **priced** and both are still **profiled** from a log you export.
 What the gateway offers and they cannot have is a refusal before the money is
 spent.
+
+**xAI, not yet, and for a different reason.** Its host is not the problem.
+xAI's documentation, read on 2026-11-22, names `https://api.x.ai` as
+[its global endpoint](https://docs.x.ai/developers/advanced-api-usage/regions.md),
+and [its API reference](https://docs.x.ai/developers/rest-api-reference/inference/chat-completions.md)
+gives `POST /v1/chat/completions` with a bearer scheme. What it does not settle
+is what the counts mean. Its schema says
+`total_tokens` is "the sum of prompt token and completion token amount", and its
+own example reports 32 prompt tokens, 9 completion tokens, 94 reasoning tokens
+and a total of 135, which is 32 + 9 + 94. If the example is right, reasoning is
+outside `completion_tokens`, and reading the response the way OpenAI's is read
+would miss every reasoning token xAI bills. And its `max_completion_tokens`
+"only applies to visible output tokens (i.e. does not apply to tokens used for
+reasoning or function calls)", so no field in the request bounds what a
+reasoning call can cost before it is sent, which is what a refusal before the
+money is spent rests on. The same reference calls Chat Completions the
+predecessor of its Responses API. xAI stays priced and profiled from a log, and
+`trazum gateway xai` says so (#959).
 
 ## Why in the path at all
 
@@ -147,8 +186,9 @@ it would arrive as garbage inside somebody's response. So it does not arrive at
 all: a stream that started, finishes.
 
 That is a real limit and it is stated rather than discovered. **A call that
-begins inside the budget can end outside it**, by exactly the cost of one
-answer. The alternative — cutting a reply off partway to save the difference —
+begins inside the budget can end outside it**. Admission reserves an estimated
+cost, not a provider billing guarantee; concurrent answers can each exceed
+their estimate. The alternative — cutting a reply off partway to save the difference —
 corrupts the thing the caller is reading to protect a figure that is already
 spent. `trazum gateway` will not do that.
 
@@ -158,6 +198,32 @@ flight* and proves the answer still arrives whole. Inverting the order fails the
 first by name; consulting the budget per chunk fails the second.
 
 ## Failure is a decision you make in advance
+
+### Live spend and concurrent calls
+
+The CLI starts with the imported spending snapshot, then adds priced usage
+from calls completed through this gateway process. Monthly, daily, label and
+session decisions include those additions. In-flight estimates are reserved
+before forwarding; they remain separate from measured spend. When concurrent
+calls would consume the same remainder, the next call receives HTTP 402 with
+`reason: "budget-reserved"` and `reservedUsd`.
+
+A call without a valid output-token bound is refused before forwarding under
+`fail-closed` (`cause: "output-unbounded"`). Under `fail-open` it may proceed,
+but its reservation remains unknown until complete usage arrives. A later
+fail-closed reservation cannot pass an unknown in-flight cost.
+Successful responses without usage, interrupted streams, transport failures,
+and server errors without usage make the live balance unknown; the configured
+failure policy then applies. Only explicit pre-generation request, authentication
+or rate-limit rejections release an unmeasured reservation as non-billable.
+
+**This accounting is process-local and held in memory.** It does not refresh
+the imported snapshot, persist a ledger, or coordinate other gateway processes
+or calls made directly to providers. Before restarting, import an up-to-date
+baseline. At a UTC month boundary, restart with the new month's baseline;
+the previous month's balance becomes unknown. Configured model substitution
+still explicitly permits spending beyond the monthly cap. This gateway is
+not an account-wide hard spending limit.
 
 `--on-cannot-tell` is **required and has no default**.
 
@@ -187,7 +253,8 @@ What the gateway needs to judge:
 
 - **The policy**: the `limits` block. Without one, every decision carries a
   judgement that says `no-policy` — absent is an answer, not a missing field.
-- **The measurement**: `--log <usage.jsonl>`, read once at start. Per-label
+- **The measurement**: `--log <usage.jsonl>`, read once at start as a baseline,
+  with measured usage from this process added after each call. Per-label
   and per-session spend live in a usage log, not in the store's provider
   buckets, so without `--log` every ceiling answers `cannot-tell` — and what
   happens then is your `--on-cannot-tell` decision, like every other
@@ -252,6 +319,14 @@ one path **per provider** — the one that spends tokens, listed in the table
 above. A gateway that forwarded any path would be a general proxy for your API
 key.
 
+A request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]` on the gateway's
+own port is refused with `403` before anything is routed, and a POST without
+`content-type: application/json` with `415`. The 402 body carries your standing
+and the estimate, and a web page that points its own hostname at `127.0.0.1`
+(DNS rebinding) could otherwise read it. Provider SDKs send JSON and address
+`localhost` or `127.0.0.1`, so nothing legitimate changes. A path the gateway
+does not forward is still a `404`.
+
 ## Nothing about the payload is written down
 
 The store has held aggregates since 1.42 and standing in the path changes
@@ -293,7 +368,7 @@ Two causes, and the second is not a failure at all:
 | Cause | What happened | How common |
 | --- | --- | --- |
 | `stream-broke` | The connection died before the event carrying the counts | rare, and a real error |
-| `no-usage-event` | The stream ended cleanly and carried no counts | **every OpenAI streaming call** without `stream_options: {include_usage: true}` |
+| `no-usage-event` | The stream ended cleanly and carried no counts | **every OpenAI streaming call** without `stream_options: {include_usage: true}`, and Moonshot's reference asks for the same field |
 
 The second is the one to act on. On OpenAI a streamed call reports nothing
 unless the caller asks, so a gateway that stayed silent would under-report most
@@ -310,6 +385,76 @@ The count is kept separate from the measured one and never folded in. That is
 the same rule as everywhere else here: **not-recorded is not not-happened**, and
 a figure that swallowed the difference would be wrong in the flattering
 direction.
+
+## Counts for Prometheus: `--metrics-port`
+
+```bash
+trazum gateway anthropic --on-cannot-tell fail-closed --metrics-port 9318
+```
+
+Adds one line to what the gateway prints at start:
+
+```
+  Counts for Prometheus at http://127.0.0.1:9318/metrics, since this
+    process started: calls, tokens, list-rate cost, refusals and what could
+    not be measured. Nothing is pushed, and no prompt is in it.
+```
+
+Point a Prometheus scrape job at that address. A measured call on
+`claude-opus-5`, 12,000 input tokens, 800 output and 40,000 cache reads, labelled
+`nightly-review`, reads:
+
+```
+trazum_gateway_calls_measured_total{trazum_provider="anthropic",trazum_model="claude-opus-5",trazum_label="nightly-review",substituted="false"} 1
+trazum_gateway_tokens_total{trazum_provider="anthropic",trazum_model="claude-opus-5",trazum_label="nightly-review",kind="input"} 12000
+trazum_gateway_tokens_total{trazum_provider="anthropic",trazum_model="claude-opus-5",trazum_label="nightly-review",kind="output"} 800
+trazum_gateway_tokens_total{trazum_provider="anthropic",trazum_model="claude-opus-5",trazum_label="nightly-review",kind="cache_read"} 40000
+trazum_gateway_tokens_total{trazum_provider="anthropic",trazum_model="claude-opus-5",trazum_label="nightly-review",kind="cache_write"} 0
+trazum_gateway_cost_usd_total{trazum_provider="anthropic",trazum_model="claude-opus-5",trazum_label="nightly-review",trazum_cost_basis="api-equivalent"} 0.1
+```
+
+$0.06 of input, $0.02 of output and $0.02 of cache reads, at the catalogue's
+rates for Claude Opus 5.
+
+| Metric | What it counts |
+| --- | --- |
+| `trazum_gateway_calls_measured_total` | Calls whose usage the provider reported, by model, label and whether the model was substituted |
+| `trazum_gateway_tokens_total` | The provider's own counts, by `kind`: `input`, `output`, `cache_read`, `cache_write` |
+| `trazum_gateway_cost_usd_total` | Those calls at the catalogue's list rates, the same figure the live budget charges, with `trazum_cost_basis="api-equivalent"` |
+| `trazum_gateway_calls_unpriced_total` | Measured calls with no list price: in no cost sample |
+| `trazum_gateway_calls_unmeasured_total` | Calls forwarded whose cost could not be measured, by `cause`: `stream-broke`, `no-usage-event`, `no-usage-in-body` |
+| `trazum_gateway_calls_refused_total` | Calls answered 402, by the `reason` the refusal body gave |
+| `trazum_gateway_calls_substituted_total` | Calls forwarded with the model `spend.substitute` names, `from_model` and `to_model` |
+| `trazum_gateway_calls_free_total` | Calls to a path that spends nothing, by `path` |
+| `trazum_gateway_upstream_unreachable_total` | Calls the provider could not be reached for, answered 502 |
+| `trazum_gateway_calls_dropped_total` | Calls left out of every figure above, past the label limit below |
+| `trazum_gateway_start_time_seconds` | When this process started |
+
+`docs/grafana/trazum-gateway.json` is a Grafana dashboard over these: the cost
+by model and by label, refusals by reason, unmeasured calls by cause and tokens
+by kind. Every panel with money says it is API-equivalent.
+
+**A second port, not a path on the first.** The proxy's port answers the paths
+in the table at the top of this page and nothing else, and one function decides
+what it forwards. A `/metrics` beside `/v1/messages` would be a second opinion
+about that. The scrape port forwards nothing: it has no upstream and no
+credential in reach. It binds to `127.0.0.1` like the proxy, and refuses a page
+that rebound its own hostname to it, like the proxy and `serve`.
+
+**Counts, never text.** The labels are the provider, the model, your own
+`metadata.trazum_label`, a refusal's reason and an unmeasured call's cause.
+`trazum_session` judges a call and is not recorded, here or anywhere.
+
+**The counters are this process's.** They start at zero when the gateway
+starts, as the live budget does, and Prometheus reads the fall at a restart as a
+reset. For the month, use the bill: `trazum bill --prom-out` covers it.
+
+**The label set is bounded.** A model name and a label are your callers' text,
+so a caller that sent a new one on every call would grow the series without
+limit, here and in Prometheus. Past 1,000 distinct model and label pairs, a call
+naming a new one is left out of every figure and counted in
+`trazum_gateway_calls_dropped_total`, so the totals say they are short instead
+of looking complete.
 
 ## The refusal body
 

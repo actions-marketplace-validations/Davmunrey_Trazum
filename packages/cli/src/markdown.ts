@@ -1,5 +1,6 @@
 import type { CliMessages } from './i18n/index.js';
 import type { Revision } from './git.js';
+import type { BaseCostPrice, BaseCostReport, BaseCostRow, PricedSide } from './base-cost.js';
 import type {
   BaselineBreach,
   BaselineComparison,
@@ -8,7 +9,7 @@ import type {
   PromptProfile,
   RuleLevel,
 } from '@trazum/core';
-import { TTL_1H_MS, UNLABELLED, formatSignedUsd, formatUsd, getMessages, getModel, sharesOf } from '@trazum/core';
+import { UNLABELLED, formatSignedUsd, formatUsd, getMessages, getModel, sharesOf, spendByMonth } from '@trazum/core';
 import { dayOf, formatGap, median, spanDays } from './time.js';
 import type { AgainstDriver, BillLevers, CacheEconomics, ContextPressure, RepriceReport, UsageProfileReport } from '@trazum/core';
 
@@ -181,7 +182,122 @@ export interface CheckMarkdownInput {
   truncated: boolean;
   /** Absent when no baseline governed the run. */
   baseline?: BaselineMarkdown;
+  /** Absent unless the run was given `--base`. */
+  againstBase?: BaseCostReport;
   t: CliMessages;
+}
+
+/** A price per million tokens as the catalogue holds it, never rounded. */
+export function perMTokText(value: number): string {
+  return Number(value.toFixed(2)) === value ? `$${value.toFixed(2)}` : `$${value}`;
+}
+
+/**
+ * The price a row was computed at, with its source and the day it was read.
+ *
+ * In every row rather than once under the table, because a row is what gets
+ * quoted: a figure lifted out of a comment carries its price and its date
+ * with it, or it carries a number nobody can check.
+ */
+export function basePriceText(row: BaseCostRow, price: BaseCostPrice, t: CliMessages): string {
+  const rates = [row.base?.inputPerMTok, row.head?.inputPerMTok].filter((r): r is number => r !== undefined);
+  const shown =
+    rates.length === 2 && rates[0] !== rates[1]
+      ? `${perMTokText(rates[0]!)} → ${perMTokText(rates[1]!)}`
+      : perMTokText(rates[0] ?? 0);
+  const text = price.overlaid
+    ? t.againstBase.priceOverlay(shown, price.displayName, price.readOn)
+    : t.againstBase.price(shown, price.displayName, price.provider ?? price.model, price.readOn);
+  return price.promoUntil === null ? text : `${text}; ${t.againstBase.promo(price.promoUntil)}`;
+}
+
+/** One side's cost, a month when the volume was stated and a call when it was not. */
+export function baseSideText(side: PricedSide | null, t: CliMessages): string {
+  if (side === null) return '–';
+  return side.monthlyUsd === null
+    ? t.againstBase.perCall(formatUsd(side.perCallUsd))
+    : t.againstBase.perMonth(formatUsd(side.monthlyUsd));
+}
+
+export function baseChangeText(row: BaseCostRow, t: CliMessages): string {
+  return row.monthlyChangeUsd === null
+    ? t.againstBase.perCall(formatSignedUsd(row.perCallChangeUsd))
+    : t.againstBase.perMonth(formatSignedUsd(row.monthlyChangeUsd));
+}
+
+/**
+ * The base comparison (#785): what this change does to each prompt's cost
+ * against the base branch. It leads the check report, above the budgets,
+ * for the reason the baseline block does: it is what the pull request is
+ * proposing.
+ */
+export function baseCostBlock(report: BaseCostReport, t: CliMessages): string[] {
+  const n = (value: number): string => value.toLocaleString(t.numberLocale);
+  const ab = t.againstBase;
+  const lines: string[] = [];
+
+  if (report.status === 'unavailable') {
+    lines.push('> [!WARNING]');
+    lines.push(`> ${ab.unavailable(report.why, mdCell(report.ref))}`);
+    lines.push('');
+    if (report.gate !== null) {
+      lines.push('> [!CAUTION]');
+      lines.push(`> **${ab.gateUnavailable(formatUsd(report.gate.maxIncreaseUsd))}**`);
+      lines.push('');
+    }
+    return lines;
+  }
+
+  lines.push(`#### ${ab.heading(mdCell(report.ref), mdCell(report.sha.slice(0, 7)))}`);
+  lines.push('');
+
+  if (report.gate !== null) {
+    const change = formatSignedUsd(report.totals?.changeUsd ?? 0);
+    const limit = formatUsd(report.gate.maxIncreaseUsd);
+    if (report.gate.breached) {
+      lines.push('> [!CAUTION]');
+      lines.push(`> **${ab.gateBreached(change, limit)}**`);
+    } else {
+      lines.push(`**${ab.gateWithin(change, limit)}**`);
+    }
+    lines.push('');
+  }
+
+  if (report.rows.length === 0) {
+    lines.push(ab.nothingChanged());
+    lines.push('');
+  } else {
+    lines.push(
+      `| | ${t.markdown.columnFile()} | ${ab.columnTokens()} | ${ab.columnCalls()} | ${ab.columnBase()} | ${ab.columnHead()} | ${t.markdown.columnChange()} | ${ab.columnPrice()} |`,
+    );
+    lines.push('|:--:|---|--:|--:|--:|--:|--:|---|');
+    for (const row of report.rows) {
+      const mark =
+        row.base === null ? '🆕' : row.head === null ? '🗑️' : row.perCallChangeUsd > 0 ? '📈' : row.perCallChangeUsd < 0 ? '📉' : '·';
+      const tokens = `${row.base === null ? '–' : n(row.base.tokens)} → ${row.head === null ? '–' : n(row.head.tokens)}`;
+      const calls = row.callsPerMonth === null ? ab.notStated() : n(row.callsPerMonth);
+      lines.push(
+        `| ${mark} | ${mdCell(row.id)} | ${tokens} | ${calls} | ${baseSideText(row.base, t)} | ${baseSideText(row.head, t)} | ${baseChangeText(row, t)} | ${mdTextCell(basePriceText(row, report.price, t))} |`,
+      );
+    }
+    lines.push('');
+  }
+
+  if (report.totals !== null) {
+    lines.push(
+      `**${ab.totals(formatUsd(report.totals.baseUsd), formatUsd(report.totals.headUsd), formatSignedUsd(report.totals.changeUsd))}**`,
+    );
+    lines.push('');
+  }
+  const notes: string[] = [];
+  if (report.gate !== null && report.perCallOnly > 0) notes.push(ab.gateNotJudged(report.perCallOnly));
+  if (report.perCallOnly > 0) notes.push(ab.perCallNote(report.perCallOnly));
+  if (report.unchanged > 0) notes.push(ab.unchanged(report.unchanged));
+  if (report.modelFrom === 'default') notes.push(ab.modelDefault(mdText(report.price.displayName)));
+  notes.push(ab.inputOnly());
+  for (const note of notes) lines.push(`- ${note}`);
+  lines.push('');
+  return lines;
 }
 
 const overBudget = (v: MarkdownFileVerdict): boolean =>
@@ -302,6 +418,7 @@ export function renderCheckMarkdown(input: CheckMarkdownInput): string {
    * "did this branch make the repository more expensive" is what the pull request
    * is actually proposing, so it goes above the table rather than under it.
    */
+  if (input.againstBase) lines.push(...baseCostBlock(input.againstBase, t));
   if (input.baseline) lines.push(...baselineBlock(input.baseline, t));
 
   lines.push(
@@ -772,6 +889,13 @@ export interface ProfileMarkdownInput {
    */
   stalePricing?: { date: string; days: number };
   /**
+   * Set when any of the calls came from Claude Code transcripts. Those are
+   * priced at the API's list rates, and somebody on a Pro or Max plan paid
+   * the plan instead: a document headed "bill" that does not say so would
+   * hand them a figure they never owed. Said among the caveats, every time.
+   */
+  apiEquivalent?: boolean;
+  /**
    * The comparison, when `--against` was given — the section the terminal
    * has had since 1.11 and the markdown did not, so a CI summary reporting
    * on two logs showed only one of them. The drivers arrive computed (core's
@@ -817,7 +941,7 @@ export interface ProfileMarkdownInput {
  * reading CI instead of machines.
  */
 export function renderProfileMarkdown(input: ProfileMarkdownInput): string {
-  const { report, levers, cache, t, window, stalePricing, against, whatIf, pressure = [], gates, summary = false } = input;
+  const { report, levers, cache, t, window, stalePricing, apiEquivalent, against, whatIf, pressure = [], gates, summary = false } = input;
   const n = (value: number): string => value.toLocaleString(t.numberLocale);
   const pct = (share: number): string => `${(share * 100).toFixed(1)}%`;
   const shares = sharesOf(report.total);
@@ -961,6 +1085,12 @@ export function renderProfileMarkdown(input: ProfileMarkdownInput): string {
     // Catalogue text, not user data: no escaping into a code cell needed.
     lines.push(`| ${name} | ${formatUsd(usd)} | ${pct(share)} | ${n(tokens)} |`);
   }
+  // Billed per search, not per token, so its count is not in the tokens column.
+  if (report.total.webSearchRequests > 0) {
+    lines.push(
+      `| ${t.profile.partWebSearch()} (${n(report.total.webSearchRequests)}) | ${formatUsd(report.total.webSearchUsd)} | ${pct(shares.webSearch)} | — |`,
+    );
+  }
   lines.push('');
 
   /**
@@ -972,6 +1102,25 @@ export function renderProfileMarkdown(input: ProfileMarkdownInput): string {
       `> ⚠️ ${mdText(t.profile.duplicateLines(report.duplicateLines.count, formatUsd(report.duplicateLines.usd)))}`,
     );
     lines.push('');
+  }
+
+  // By month, once the report spans two, every month and the undated part
+  // said under it — the same rows as the HTML and PDF doors.
+  const { months, undated } = spendByMonth(report);
+  if (months.length >= 2) {
+    lines.push(`#### ${t.html.byMonthHeading()}`);
+    lines.push('');
+    lines.push(`| ${t.bill.colMonth()} | ${t.html.colCalls()} | USD | % |`);
+    lines.push('|---|---:|---:|---:|');
+    for (const { month, calls, usd } of months) {
+      const share = report.total.totalUsd > 0 ? pct(usd / report.total.totalUsd) : '—';
+      lines.push(`| ${month} | ${n(calls)} | ${formatUsd(usd)} | ${share} |`);
+    }
+    lines.push('');
+    if (undated.calls > 0) {
+      lines.push(`_${mdText(t.bill.monthsUndated(undated.calls, formatUsd(undated.usd)))}_`);
+      lines.push('');
+    }
   }
 
   // The most expensive day against the median day, loud past twice it — the
@@ -1161,6 +1310,10 @@ export function renderProfileMarkdown(input: ProfileMarkdownInput): string {
       );
       lines.push('');
       // The decision's other half, on the target's rates, never summed.
+      if (whatIf.tierCeiling !== null) {
+        lines.push(`> ⚠️ ${mdText(t.profile.whatIfTierCeiling(whatIf.tierCeiling.slices, whatIf.target.displayName, formatUsd(whatIf.tierCeiling.targetFloorUsd)))}`);
+        lines.push('');
+      }
       if (whatIf.batchOnTarget !== null) {
         lines.push(`_${mdText(t.profile.whatIfBatchOnTarget(formatUsd(whatIf.batchOnTarget.targetUsd), formatUsd(whatIf.targetUsd)))}_`);
         lines.push('');
@@ -1212,9 +1365,11 @@ export function renderProfileMarkdown(input: ProfileMarkdownInput): string {
     const gap = formatGap(fit.medianGapMs);
     const sentence =
       fit.verdict === 'expires-before-reuse'
-        ? fit.medianGapMs > TTL_1H_MS
-          ? t.profile.ttlFitExpiresBoth(who, fit.modelName, gap)
-          : t.profile.ttlFitExpires(who, fit.modelName, gap)
+        ? fit.longerTtlMs === null
+          ? t.profile.ttlFitExpiresOnly(who, fit.modelName, gap, formatGap(fit.entryTtlMs))
+          : fit.medianGapMs > fit.longerTtlMs
+            ? t.profile.ttlFitExpiresBoth(who, fit.modelName, gap)
+            : t.profile.ttlFitExpires(who, fit.modelName, gap)
         : fit.verdict === 'overlong-ttl'
           ? t.profile.ttlFitOverlong(who, fit.modelName, gap, formatUsd(fit.overpayUsd))
           : fit.verdict === 'unsettled'
@@ -1243,7 +1398,7 @@ export function renderProfileMarkdown(input: ProfileMarkdownInput): string {
 
   for (const growth of report.conversations.slice(0, 3)) {
     lines.push(
-      `- ${mdText(t.profile.historyGrowth(showLabel(growth.label), growth.modelName, n(Math.round(growth.minTurnTokens)), n(Math.round(growth.maxTurnTokens)), n(growth.longestSession)))} ${mdText(t.profile.historyCeiling(formatUsd(growth.growthUsd), pct(growth.shareOfBill), formatUsd(growth.flatUsd), formatUsd(growth.inputUsd)))}`,
+      `- ${mdText(t.profile.historyGrowth(showLabel(growth.label), growth.modelName, n(Math.round(growth.minTurnTokens)), n(Math.round(growth.maxTurnTokens)), n(growth.longestSession), growth.sessions))} ${mdText(t.profile.historyCeiling(formatUsd(growth.growthUsd), pct(growth.shareOfBill), formatUsd(growth.flatUsd), formatUsd(growth.inputUsd)))}`,
     );
   }
   if (report.conversations.length > 0) lines.push('');
@@ -1326,8 +1481,16 @@ export function renderProfileMarkdown(input: ProfileMarkdownInput): string {
     lines.push(`> ⚠️ ${mdText(t.profile.pricesStale(stalePricing.date, stalePricing.days))}`);
     lines.push('');
   }
+  if (apiEquivalent === true) {
+    lines.push(`> ⚠️ ${mdText(t.bill.apiEquivalent())}`);
+    lines.push('');
+  }
   if (report.unpricedModels.length > 0) {
     lines.push(`> ⚠️ ${mdText(t.profile.unpriced(report.unpricedModels.join(', '), report.unpriced.calls))}`);
+    lines.push('');
+  }
+  if (report.total.tierCeilingCalls > 0) {
+    lines.push(`> ⚠️ ${mdText(tierCeilingCaveat(report, t))}`);
     lines.push('');
   }
   if (report.skippedLines.length > 0) {
@@ -1337,4 +1500,20 @@ export function renderProfileMarkdown(input: ProfileMarkdownInput): string {
   }
 
   return `${lines.join('\n').trimEnd()}\n`;
+}
+
+/**
+ * The ceiling caveat in words: rows billed at the dearer of two rates because
+ * they sum requests on a model priced by prompt length. One sentence for every
+ * surface that prints a report, so the terminal, the receipt summary and the
+ * exported documents cannot word the range differently.
+ */
+export function tierCeilingCaveat(report: UsageProfileReport, t: CliMessages): string {
+  const models = report.byModel.filter((row) => row.breakdown.tierCeilingCalls > 0).map((row) => row.model);
+  return t.profile.tierCeiling(
+    report.total.tierCeilingCalls,
+    models.join(', '),
+    formatUsd(report.total.tierCeilingUsd),
+    formatUsd(report.total.tierFloorUsd),
+  );
 }

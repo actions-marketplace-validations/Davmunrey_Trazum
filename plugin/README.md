@@ -9,10 +9,16 @@ Installing this plugin gives Claude Code two things:
   every caveat the reports themselves carry. The skill is the same document
   this repository's own agents work from, with the invocation swapped to the
   published CLI (`npx -y @trazum/cli`).
-- **The Trazum MCP server** (`npx -y @trazum/mcp`) — seven tools, including
+- **The Trazum MCP server** (`npx -y @trazum/mcp`) — 12 tools in this checkout, including
   `spend_guard`, which judges a call against the USD ceilings in your
   `trazum.config.json` *before* the call is made, and `position`, which
   states where the month stands against those ceilings from a usage log.
+  `plan_savings` creates an explicit proposal and `verify_savings` checks it
+  against later usage. See the [agent workflow](skills/trazum/references/agent-workflows.md).
+
+Task analysis and comparison require npm 2.6.0 or later. Discover the tools
+your installed server exposes before invoking them; the source checkout includes
+`analyze_task` and `compare_tasks`.
 
 Nothing here needs an API key or makes a network call: the optimiser is
 deterministic, and the profiler reads a log you already have. The one
@@ -22,7 +28,7 @@ they spend anything.
 ## Install
 
 ```bash
-claude plugin marketplace add Davmunrey/Trazum
+claude plugin marketplace add TrazumAPP/Trazum
 claude plugin install trazum@trazum
 ```
 
@@ -35,13 +41,40 @@ of Claude Code:
 Sonnet  $0.7761 · 10 calls · cache 88% · saved $2.91
 ```
 
+On a Pro, Max or Ultra plan, or behind a gateway that sets a spend limit, it
+also says how much of the plan's window is used and when it resets, as Claude
+Code reports it:
+
+```
+Opus  $4.1210 · 38 calls · cache 91% · saved $9.02  |  5h 23%, resets 14:20 · 7d 41%, resets Sat 09:00
+```
+
+Those figures are Claude Code's own, from the `rate_limits` it hands the status
+line ([its documentation](https://code.claude.com/docs/en/statusline), read on
+2026-11-20): each window's percentage used and its reset time, and a spend
+limit's percentage, amount and period where a gateway sets one. A window it did
+not send, or whose reset has passed, is not shown, and the percentage is rounded
+down, so a window at 99.6% is not shown as used up. On an API key, and before a
+session's first response, Claude Code sends none, and the line shows no plan
+figure: Trazum keeps no table of plan limits and works out no counter from
+tokens.
+
+The figure is the whole session's, its subagents included (since 2.7.6).
+Claude Code writes each subagent's transcript into a folder named after the
+session, which is not the transcript it hands the status line, and the line
+had left them out: a quarter of the cost on this repository's own sessions.
+
 **Nothing there is tokens.** Claude Code draws the status line's stdout in the
 terminal, and writes a `Stop` hook's stdout to the debug log. Neither is
 context, so neither is billed. The one hook whose stdout *is* handed to the
 model is `SessionStart`, which is why the refresh is not wired to it and why a
 test refuses it by name.
 
-Two lines in `~/.claude/settings.json`:
+`trazum proactive on` does the next step for you: it copies the script into `~/.trazum/statusline/`, adds both
+entries to `~/.claude/settings.json` after showing you every line and asking, and `trazum proactive off` takes
+exactly those lines out again. It leaves a status line you already have alone. See
+[speaking first](../docs/commands.md#speaking-first-trazum-proactive). By hand, it is two blocks in
+`~/.claude/settings.json`:
 
 ```json
 {
@@ -79,6 +112,6 @@ move the cache off `$TMPDIR`.
 
 ## The rest of the product
 
-The CLI (51 commands), the HTTP gateway, the GitHub Action and the web app
-are documented in the [repository](https://github.com/Davmunrey/Trazum).
+The CLI (61 commands), the HTTP gateway, the GitHub Action and the web app
+are documented in the [repository](https://github.com/TrazumAPP/Trazum).
 Everything installable is on npm under `@trazum/*`.

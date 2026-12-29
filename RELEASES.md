@@ -7,12 +7,22 @@ is what you read when somebody says "what's new" and you have forty seconds.
 Same facts, different job. Nothing here is softened: if a release fixed
 something embarrassing, it says what it was.
 
-**All four packages are on npm at 2.4.1**: `@trazum/core`, `@trazum/cli`,
+**All four packages are on npm at 3.0.6**: `@trazum/core`, `@trazum/cli`,
 `@trazum/mcp` and `@trazum/tokenizer-openai` — published by the workflow itself,
 from the merge of the release PR, carrying an OIDC-signed provenance
-attestation. `trazum-vscode` is the fifth workspace and is not among them: an
-editor extension is distributed by a marketplace rather than by npm, and this
-file will say when that listing exists rather than implying it from the code.
+attestation. `trazum-vscode` is the fifth workspace and is not among them: it is not
+published to npm. It is a file on each release instead (see *What a release
+carries*, below), and no marketplace lists it: #640 stays open, and this file
+will say when a listing exists rather than implying it from the code.
+
+**A `next` prerelease is not a release, and is not listed here.** A version
+like `3.1.0-next.1` goes to npm's `next` tag, for whoever wants to try what is
+coming (`npm install @trazum/cli@next`), and never to `latest`, which is what
+the line above names and what `npm install @trazum/cli` gives you. A next gets
+no section in this file, no GitHub release and no MCP registry listing; the
+release it leads up to gets all three. On 2026-11-19 npm's dist-tags for
+`@trazum/cli` and `@trazum/core` named `latest` only: no next has been
+published. How one is cut is in `docs/releasing.md`, "A next prerelease".
 
 **Which credential authenticates those uploads is not stated here, because it
 is not established.** Provenance is signed with the job's OIDC identity however
@@ -50,7 +60,1360 @@ not the eighth release.
 cannot be tagged without its notes being written first. That is the point of the
 file being here rather than pasted into a GitHub form at release time.
 
+**What a release carries.** Besides its notes and its bill of materials
+(`trazum-v<version>.cdx.json`), each GitHub release carries, from the first one
+made after this was written (3.0.0 and the releases before it carry none of
+these):
+
+- `trazum-vscode-<version>.vsix`, the editor extension, installed with *Install
+  from VSIX* in VS Code and in editors built on it;
+- `trazum-mcp-<version>.mcpb`, the MCP server as a bundle Claude Desktop opens;
+- `trazum-pricing-<version>.json`, the price catalogue as an open dataset, the
+  same file the site serves at `/datasets/pricing/<version>.json`
+  ([docs/pricing-dataset.md](docs/pricing-dataset.md)), from the first release
+  made after 3.0.1;
+- `SHA256SUMS`, the SHA-256 of those files and of the bill of materials;
+- `trazum-v<version>.sigstore.json`, a Sigstore bundle holding one build-provenance
+  attestation over all of the above, from the first release made after #875;
+- `trazum-v<version>.intoto.jsonl`, the same bundle written on one line, the
+  name slsa-verifier and OpenSSF Scorecard look for a SLSA provenance file
+  under, from the first release made after #908.
+
+The `assets` job of `release.yml` attaches them, after the job that publishes has
+npm serving every package and the release page exists: the order of the
+publishes is the one it always was. Nothing is uploaded to any marketplace, and
+no token for one exists. The extension is built by `@vscode/vsce@4.1.1` and the
+bundle by `@anthropic-ai/mcpb@2.1.2`, both fetched by `npx` at those versions
+(pinned in `scripts/release-assets.mjs`), and each holds `@trazum/core`'s built
+files and nothing else the lockfile does not name. The dataset is not built
+there: it is the file the release pull request committed, checked byte for byte
+against what the catalogue at the published commit builds. The `attest` job then
+reads every file back from the release, checks it against `SHA256SUMS`, and signs
+one build-provenance attestation over all of them with the run's own OIDC
+identity, in a job that runs no packager. `SHA256SUMS` says that a file is the
+one the release lists; the attestation says which workflow, run and commit made
+it. The site's [download page](https://trazum.vercel.app/download) links
+each by the name its version gives it, and draws its commands from the same
+source as `docs/agents.md`.
+
+**Checking them.** Put the files and `SHA256SUMS` in one folder and run
+`sha256sum --check --ignore-missing SHA256SUMS` (Linux). On macOS, print a
+file's digest with `shasum -a 256 <file>` and compare it with its line. A
+manual run of the `Release` workflow builds the files and prints their sums
+without attaching anything.
+
+To check who made a file, with the GitHub CLI, ask GitHub's attestations API:
+
+```bash
+gh attestation verify trazum-mcp-<version>.mcpb --repo TrazumAPP/Trazum
+```
+
+or check it against the bundle attached to the release:
+
+```bash
+gh attestation verify trazum-mcp-<version>.mcpb --repo TrazumAPP/Trazum \
+  --bundle trazum-v<version>.sigstore.json
+```
+
+`--bundle trazum-v<version>.intoto.jsonl` checks the same signature: the file
+is that bundle with its whitespace taken out.
+
+Either one passes only for a file whose digest the attestation names, signed by
+a workflow of this repository. Add
+`--signer-workflow TrazumAPP/Trazum/.github/workflows/release.yml` to hold it to
+the release workflow alone; the job runs that same check on every file before it
+attaches the bundle. Releases up to 3.0.1 carry no attestation.
+
+The repository moved from `Davmunrey/Trazum` to the `TrazumAPP` organisation
+on 2026-11-22. Releases 3.0.2 to 3.0.4 were signed before the move, and their
+signatures name the workflow at its old path: check them with
+`--repo Davmunrey/Trazum` and
+`--signer-workflow Davmunrey/Trazum/.github/workflows/release.yml`.
+
+**The MCP registry listing** names the bundle and its digest, and only for a
+version whose bundle exists: the `mcp-registry` job waits for the `assets` job,
+downloads the bundle and `SHA256SUMS` from the release, and
+`scripts/mcpb-registry-entry.mjs` adds the entry to the copy of `server.json` it
+publishes, refusing when the file and the sums disagree. The committed
+`packages/mcp/server.json` lists the npm package alone, because the digest of a
+file built after the release pull request merged cannot be in it.
+
+**The Homebrew formula is a manual step, by decision.** `packaging/homebrew/trazum.rb`
+names one version of `@trazum/cli`, the registry's address for its tarball and
+that tarball's SHA-256. It is written, never edited, by
+`node scripts/homebrew-formula.mjs --version <version>`, which fetches the
+tarball, compares its sha512 with the one the registry publishes, and hashes it;
+`test/homebrew-formula.test.mjs` holds the file to what the script writes. The
+release workflow does not push it to the tap: that needs a token, and
+`docs/compliance/secret-rotation.md` covers none for it (#781 forbids asking for
+one). After a release, once npm serves the version **and every package it
+installs is a day old**:
+
+1. `node scripts/homebrew-formula.mjs --version <version>` in this repository,
+   the digest of the tarball it fetched, from `sha256sum`, added to `SERVED` in
+   `test/homebrew-formula.test.mjs`, and a pull request with both;
+2. copy `packaging/homebrew/trazum.rb` to `Formula/trazum.rb` of
+   `Davmunrey/homebrew-trazum` and push;
+
+   The script refuses before the day is up and names the moment it may run:
+   Homebrew installs with `npm --min-release-age=1`, and a formula that names a
+   version npm published hours ago fails on every Mac with `ETARGET` until the
+   day has passed, as 3.0.1 did on 2026-11-19.
+3. on a Mac and on Linux, `brew install Davmunrey/trazum/trazum` and
+   `trazum --version`.
+
+The formula in this repository can be behind the manifests, because a release
+pull request bumps them before npm has a tarball to hash, and never ahead.
+
 ---
+
+## 3.0.6 — The rest of the penetration test
+
+**Adoption, read 2026-11-22:** 4305 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 3.0.5.
+
+3.0.5 closed the three findings worth an advisory. The same penetration test of
+3.0.4 found smaller things, and 3.0.6 closes the ones that were code. Each was
+reproduced before it was fixed, and each fix was proven by planting the fault
+it catches.
+
+- **What the CLI prints from a usage log can no longer drive your terminal**
+  (#941). A label, model name or session id in a log another tool wrote could
+  carry escape sequences that clear the screen or retitle the window, and
+  `bill`, `profile` and `plan` printed them as they came. They are dropped now,
+  except the CLI's own colours. `trazum filter` is unchanged.
+- **`trazum gateway` refuses a body that names a key twice** (#938), which
+  could be priced as one model and run as another.
+- **A provider's error is read up to 2,000 characters, and every model call
+  gives up after two minutes** (#946). The web app answers with the provider's
+  status and a message of its own, never the provider's text.
+- **The self-hosted web app**: a GitHub login that changed hands no longer
+  signs in on the old holder's place in `TRAZUM_ALLOWED_USERS` or
+  `TRAZUM_ADMINS` (#950); its image upgrades Alpine's system packages to the
+  fixed `openssl` and `zlib` (#945); its link previews are kept for an hour
+  and none is drawn for a page that does not exist (#954). If you list
+  logins, list numeric ids where you can.
+- **A prompt of 200,000 quote characters, or an export of 200,000 rows, no
+  longer overflows the stack** (#937), and the Docker image builds again (#932).
+- **A `"store"` of the wrong shape in `trazum.config.json` is a config error**
+  (#911), found by property tests that now generate valid configs and plans.
+
+Upgrade with `npm install -g @trazum/cli@3.0.6`.
+
+## 3.0.5 — Three findings of a penetration test, closed
+
+**Adoption, read 2026-11-22:** 4305 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest unavailable (the answer had no such field).
+
+An internal penetration test of 3.0.4 found three things worth an advisory.
+Each one was reproduced before it was fixed, and each fix was proven by
+planting the fault it catches.
+
+- **`trazum gateway` no longer follows a redirect from the provider**
+  (GHSA-xpgw-jj8q-grjp). A 307 or 308 from the provider's endpoint, or from
+  anything able to answer in its place, made the gateway repeat the request to
+  the new host with your API key in it. It now answers 502. If you run
+  `trazum gateway`, upgrade.
+- **The status line keeps its cache in `~/.cache/trazum/statusline`, not in a
+  shared `/tmp`** (GHSA-qrgc-pfrm-49qv). On a machine with other users, one of
+  them could create the shared directory first, plant a link that made your next
+  refresh overwrite one of your files, or write the text your status line showed.
+  The directory is used only when you own it, and it is kept at mode 700. If you
+  turned on `trazum proactive` on a shared machine, upgrade; the old
+  `$TMPDIR/trazum-statusline` can be deleted.
+- **A self-hosted web app can no longer be taken down by one client without an
+  account** (GHSA-xx4w-86jg-r8xr). The rate limiter keys only on an address and
+  holds at most 50,000, and Next buffers at most 4 MB of a body.
+  `packaging/nginx/trazum-web.conf` is the proxy a container needs in front of
+  it, and `docs/setup.md` says why. The deployment on Vercel was not affected in
+  the same way: Vercel caps bodies and sets the client address itself.
+- **The repository moved to `TrazumAPP/Trazum`** (#925), so that a second
+  maintainer can be an admin, and **every change to main now needs the other
+  maintainer's approval** (#920). The MCP server is listed as
+  `io.github.TrazumAPP/trazum` from this version on.
+- **The N0 deployment is retired** (#931). The `Dockerfile` stays.
+
+Upgrade with `npm install -g @trazum/cli@3.0.5`.
+
+## 3.0.4 — A gateway estimate that counts what it was missing
+
+**Adoption, read 2026-11-21:** 3943 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 3.0.3.
+
+- **The gateway's estimate counts the tools, a system prompt sent as blocks,
+  and Responses' `instructions`.** Each is billed as input on every call, and
+  none was counted. A call with a large tool set or a cached system prompt was
+  judged against the budget as smaller than it was, and could be let past the
+  limit (#899). If you run `trazum gateway` with a budget, upgrade.
+- **`trazum task evaluate --plan <plan.json>` weighs several matched task
+  pairs against a bar written down before the runs** (#903). The plan sets the
+  number of pairs, the smallest fall in tokens per accepted task worth keeping
+  and the largest fall in acceptance rate to accept for it. The verdict is
+  `clears-bar`, `below-bar`, `quality-bar-failed` or `inconclusive`, and none
+  of them says the policy caused the change.
+- **Signing in to the web app shows GitHub's account picker** (#900), so a
+  person signed in to more than one GitHub account chooses which one.
+- **The release carries its SLSA provenance** as `trazum-v3.0.4.intoto.jsonl`,
+  the same signed bundle as `trazum-v3.0.4.sigstore.json` on one line, under
+  the name slsa-verifier and OpenSSF Scorecard look for (#908).
+- **How the project is kept:** property-based tests feed every parser of
+  untrusted text random input (#906); the security workflow excepts no
+  advisory, after the one it excepted was fixed in a CI-only tool (#905); and
+  the README shows the OpenSSF Best Practices badges, Passing and Baseline
+  Level 1, which SECURITY.md says are the project's own answers (#912).
+
+Upgrade with `npm install -g @trazum/cli@3.0.4`.
+
+## 3.0.3 — The first release whose files are attested
+
+**Adoption, read 2026-11-21:** 3943 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 3.0.2.
+
+**Nothing you call changes.** This release exists so that a release carries
+the attestation 3.0.2 was meant to.
+
+- **The files on this release are attested.** The `.vsix`, the `.mcpb`, the
+  pricing dataset, the bill of materials and `SHA256SUMS` carry one
+  build-provenance attestation, attached as `trazum-v3.0.3.sigstore.json`.
+  How to check a file is under *What a release carries*, above. The job that
+  signs them failed on 3.0.2 before it signed anything, because it read the
+  release from outside the checkout without naming the repository (#895).
+- **Dependencies at their latest releases:** Biome 2.6.8, lucide-react 1.75.0,
+  posthog-js 1.451.1, and playwright-core 1.65.1 for the end-to-end tests.
+
+Upgrade with `npm install -g @trazum/cli@3.0.3`.
+
+## 3.0.2 — The bill where a team already looks
+
+**Adoption, read 2026-11-21:** 3943 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 3.0.1.
+
+**Fifty changes since 3.0.1, none of them breaking.** The ones you will
+notice:
+
+- **The bill reaches your dashboards.**
+  - `bill --otlp-out` writes OpenTelemetry metrics, and `bill --prom-out`
+    writes the Prometheus text format.
+  - `gateway --metrics-port` serves `/metrics` for Prometheus to scrape.
+  - A Grafana dashboard reads each of the last two.
+  - `bill --receipt --send <url>` posts the receipt to your organisation's
+    HTTPS endpoint, and nothing else leaves.
+- **The bill reads a repository's history.**
+  - `bill --git-range <range>` says what was recorded while those commits were
+    written. It is a time window, never the cost of the change.
+  - `--delivery` sets that window beside what landed in it.
+  - `--agent` bills one coding agent, and `--timezone` cuts days in your zone.
+- **The status line shows your plan's window** and when it resets.
+- **`session-guard`** is a Claude Code hook that warns once and then stops a
+  session at two dollar figures you set.
+- **`waste`** prices the waste in a session and changes nothing.
+- **`model-pricing`** reads the contracted rates Claude Code already has, so
+  `bill` shows the figure Claude Code shows.
+- **A Bedrock or Vertex model id `bill` cannot price** is named with its
+  platform and the Claude model inside, with how to price it.
+- **The Action's pull request comment** says what the change does to each
+  prompt's cost against the base branch. A plan can now open the pull request
+  that makes its edit.
+- **The price catalogue is an open dataset** published with every release.
+- **`--help` on any command** shows that command's usage and flags.
+  `task` and `filter` speak your language.
+- **A line of backticks** no longer takes quadratic time to optimise.
+
+**3.0.2's files are not attested, though this note said so when it was
+published.** The job that signs them ran for the first time on this release
+and failed before it signed anything (#895). The files on the release page are
+what the workflow built, with their `SHA256SUMS`, and there is no
+`trazum-v3.0.2.sigstore.json`. They will not be attested afterwards: a later
+run would sign them as built by a commit that did not build them. The next
+release is the first one carrying a bundle.
+
+**For whoever runs the web app:** the routes that run the engine now count the
+characters each address hands it, two million a minute, as well as the
+requests. A shared link's page keeps its numbers for ten minutes. CI and the
+image moved to Node 26.
+
+Upgrade with `npm install -g @trazum/cli@3.0.2`. Nothing you call has moved.
+
+## 3.0.1 — Trazum, downloaded from its own pages
+
+**Adoption, read 2026-11-19:** 3341 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 3.0.0.
+
+**Nothing in the packages changed.** This release exists so that a release
+carries the files the site now links. 3.0.0 went out before the job that
+builds them existed, and carries none of them.
+
+- **Every release now carries three more files.** `trazum-vscode-3.0.1.vsix`
+  is the editor extension, installed with *Install from VSIX*.
+  `trazum-mcp-3.0.1.mcpb` is the MCP server as a bundle Claude Desktop opens.
+  `SHA256SUMS` holds the SHA-256 of both and of the bill of materials. They
+  are not signed, and nothing here claims they are.
+- **The extension now loads.** The `.vsix` the old packaging script built held
+  8 files and left out `@trazum/core`, which the extension imports.
+- **`/download` on the site** links those files at this exact version, with
+  the CLI, the Action and an MCP snippet for each agent, in the site's five
+  languages.
+- **A Homebrew formula and a Gemini CLI extension manifest** are in the
+  repository. The tap is a step the owner takes by hand, described above.
+
+Upgrade with `npm install -g @trazum/cli@3.0.1`. Nothing you call has moved.
+
+## 3.0.0 — Trazum speaks first, and the release allowed to break
+
+**Adoption, read 2026-11-19:** 3341 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 2.7.12.
+
+**Two breaking changes, and nothing else breaks.** Both are about one word.
+
+- **`tier` is gone from a model in the pricing catalogue. Use `capability`.**
+  It was deprecated in 1.8.0. A pricing overlay that still writes `"tier"`
+  on a model is refused by name, with the replacement:
+
+  | `tier` | `capability` |
+  | --- | --- |
+  | `haiku` | `small` |
+  | `sonnet` | `mid` |
+  | `opus` | `large` |
+  | `frontier` | `frontier` |
+  | `unknown` | `unknown` |
+
+- **`recommendTier` answers `small`, `mid` or `large`.** It no longer
+  answers `haiku`, `sonnet` or `opus`, which are one provider's names for a
+  question asked about seven. The renames that come with it:
+
+  | Was | Is |
+  | --- | --- |
+  | `recommendTierDetailed(...).tier` | `.capability` |
+  | `cheapestOfTier` | `cheapestOfCapability` |
+  | `cheapestOfTierIn` | `cheapestOfCapabilityIn` |
+
+  The model-downgrade advisory names the capability in its sentence. No JSON
+  field changed. The MCP tools, the GitHub Action and the editor extension
+  never showed the name.
+
+`CHANGELOG.md` has the full migration for a JSON consumer, an MCP client and
+code. **No price changed and no recommendation changed:** every recorded answer
+is the same model it was, under the new name.
+
+**Trazum speaks first.** Everything below is off until you turn it on:
+
+- **`trazum proactive`** says what is on. **`trazum proactive on`** offers
+  Claude Code's status line with its hook, a scheduled `watch` and the MCP
+  server entries. It writes nothing without a yes for each item, and
+  `trazum proactive off` removes exactly what it added.
+- **`trazum watch --sessions`** judges your budgets against the sessions
+  Claude Code, Codex and Gemini CLI already keep, with no store to fill
+  first. **`--notify`** says a crossing on your desktop, with the figures and
+  nothing else.
+- **`trazum weekly`** writes the week down: the bill, what moved against the
+  week before, and the three changes to make first. Each change is labelled
+  projected, never measured. The GitHub Action can post it as an issue, or as
+  a comment on one standing issue, if the repository's owner names which.
+
+```bash
+npx -y @trazum/cli@3.0.0 watch --sessions --once
+npx -y @trazum/cli@3.0.0 weekly
+```
+
+**The terminal answers first.** `bill`, `profile`, `plan`, `optimize`, `check`
+and `proactive` open with their question and the figure that answers it, and
+fit the window.
+
+**`optimize` no longer stalls on a long schema.** A prompt of 80,000
+characters, half a schema of 1,778 keys and half prose, took 37.8 seconds and
+takes 0.37. The answer is the same, compared on 3,000 generated cases.
+
+**The site.** The landing tells the product as you scroll, and the
+application moved to `/app`. New pages:
+
+- **`/docs`**: the documentation;
+- **`/models`**: models and prices;
+- **the roadmap and the changelog**;
+- **`/brand`**: the brand;
+- **`/pro`**: Trazum Pro, which is in development and not open yet.
+
+**For contributors.**
+- **`npm run done`** says whether a change is done and why not.
+- **End-to-end tests** run in a browser.
+- **A linter** and **mutation testing on the core** are part of every pull request.
+- **Codacy and DeepSource** are configured from the repository, and every finding they listed was read and answered.
+
+## 2.7.12 — A safe level that leaves a thanks, a quotation and three ordinary words alone
+
+**Adoption, read 2026-11-17:** 2836 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 2.7.11.
+
+**The safe level was changing instructions.** It promises not to change what a
+prompt asks for, and measured on 2026-11-17 it did: "Speak kindly to the
+customer." came back as "Speak to the customer.", "If the user says thanks,
+reply politely." as "If the user says reply politely.", and
+`Reply "Please hold on" when the line is busy.` as `Reply " hold on" when the
+line is busy.` Each courtesy phrase was deleted wherever it stood, inside
+quotation marks included. If you have run `optimize` on a prompt that quotes
+text, tells the model what to say, or thanks somebody for something, run it
+again and read the diff:
+
+```bash
+npx -y @trazum/cli@2.7.12 optimize prompt.txt --diff
+```
+
+A thanks is now removed only as a whole sentence that does nothing but thank.
+"please" after "to", "kindly" away from the front of a clause and German
+"Bitte" after a determiner are left alone. **Text inside quotation marks is
+protected**, the way code, URLs and placeholders already were. One courtesy is
+deliberately no longer removed: a thanks hung on the end of a clause by a
+comma, which cannot be told from the last item of a list of things to say.
+
+**A batch call's cache reads on three Google models were billed too low.**
+Google's Batch tabs for Gemini 3.1 Pro Preview, 2.5 Pro and 2.5 Flash charge
+the standard cache price, and a batch call's cache reads were billed here at
+half of it. 2.7.11's notes named this as not changed; it is changed now. One
+batch call on 3.1 Pro Preview with 50,000 fresh input tokens, 100,000 read
+from the cache and 2,000 out was billed $0.072 and is $0.082. The other six
+Google rows and every other provider are unchanged.
+
+**A figure this project published about itself was wrong.**
+`docs/our-own-medicine.md` said the rules recover 12 tokens from the four
+system prompts the package ships. All 12 were the rules rewriting `"..."` to
+`"."` inside the JSON example in two of those prompts. With quotation marks
+protected the figure is 0, and the page says how it came to say 12.
+
+**The pictures are what the CLI prints.** The README's `optimize` picture was
+typed by hand under a comment calling it a transcript, for a prompt that was
+in no directory of the repository, and the report had since moved on. It is
+drawn by a script from a run on `examples/support-prompt.txt` now, and a test
+fails when it is not that output. The three README pictures, the extension's
+icon and the web app's icons share one palette and one mark. The web app
+answers for `/favicon.ico`, an Apple touch icon and a web manifest, each of
+which answered 404 before.
+
+**The command reference covers every command.** `docs/commands.md` had no
+chapter for `init`, `where`, `schema`, `rules`, `filter` or `models`.
+
+**For contributors.** Every new issue gets a triage state whatever opened it,
+and a pull request is labelled with its area and its issue's kind. The
+roadmap lists the accepted open issues, drawn from the issue list.
+`CONTRIBUTING.md` says what a review here looks for. Five issues are open for
+a first contribution: the French, German, Portuguese, Italian and Dutch
+dictionaries each need one afternoon from somebody who reads the language.
+
+**Not changed:** no price other than the three Google batch cache rows, no
+command, and no output format. `ProtectionKind` gains one member, `quoted`.
+
+No breaking change, and nothing to migrate.
+
+## 2.7.11 — Google's prices re-read, and the release 2.7.10 could not be
+
+**Adoption, read 2026-11-17:** 2836 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 2.7.9.
+
+**2.7.10 never reached npm.** Its release was merged on 2026-11-17 and the
+upload was refused: the token the workflow publishes with was no longer
+accepted. So this is the first version on npm with what 2.7.10 describes
+below, the `plan` that stops offering the Batch API to calls that cannot take
+it. Coming from 2.7.9, you get both:
+
+```bash
+npx -y @trazum/cli@2.7.11 from-claude-code ~/.claude/projects --label-from-project -o usage.jsonl
+npx -y @trazum/cli@2.7.11 plan usage.jsonl
+```
+
+**Google's prices were re-read.** Google's Gemini API docs moved to
+aistudio.google.com, the November review could not reach them, and Google's
+figures stayed dated 2026-10-10: from 2026-11-25 every report that priced a
+Gemini call would have carried a "prices may be stale" warning. The pricing,
+deprecations and caching pages and each row's model page were read on
+2026-11-16. Every price, cache and batch price, storage price, context window
+and cache minimum matched, and the review date moves.
+
+**`gemini-2.5-pro` changes price on 2026-12-01.** From that day Google routes
+requests to the retired `gemini-2.5-pro` to Gemini 3.8 Flash and bills them at
+its rates: $0.75/$3.75 through 2026-12-31 and $1.50/$7.50 after, against
+$1.25/$10 today. The id carries both periods, so a call in a log is priced on
+its own date and a log spanning the day is billed both ways. `trazum models`
+and the MCP `list_models` tool print a row's current figures, so until
+2026-12-01 they show 2.5 Pro at 3.8 Flash's price. `gemini-2.5-flash` routes
+to Gemini 3.5 Flash-Lite the same day, at the text rates it already carries.
+
+**Not changed:** the Batch tabs of 3.1 Pro Preview and both 2.5 models charge
+the standard cache price, and a batch call's cache reads are still billed here
+at half of it.
+
+**Why 2.7.10 did not upload, and what a release does about it now.** The
+release job asked npm about the trusted publisher, which refuses this
+workflow, and never about the token the uploads go through on. That token
+stopped being accepted, and the job found out at its last step, five minutes
+in, with `main` already naming a version npm did not have. The job now asks
+npm about the token before its checks and on a dry run, says what a refusal
+means and how to fix it, and repeats the answer where a failed job is read.
+The token's expiry date has a place in the repository, the weekly check goes
+red two weeks before it, and a release is not prepared past it. The first
+replacement token was accepted by npm and then refused the upload, because it
+had not been made to publish without a two-factor code; the notes for renewing
+it now say so.
+
+**For contributors.** Three new issue forms (a wrong price or missing model, a
+feature request, a documentation fault), labels kept in the repository, and a
+check on every pull request that it names its issue and that its changelog
+line landed under `Unreleased`.
+
+**Still waiting on a person:** 2.7.2's tag.
+
+No breaking change, and nothing to migrate.
+
+## 2.7.10 — A plan that stops offering a batch nobody can take
+
+**Never reached npm.** The release was merged and its upload was refused; see
+2.7.11 above, which is the first version on npm with everything below.
+`@trazum/cli@2.7.10` does not exist, so the commands here name 2.7.11.
+
+**Adoption, read 2026-11-17:** 2696 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 2.7.9.
+
+**If you ran `plan` on a coding agent's sessions, part of what it projected
+was batching, which an agent's turns cannot use. Convert the sessions again
+and run it again:** a usage log written by an earlier `from-claude-code` does
+not carry the new mark.
+
+```bash
+npx -y @trazum/cli@2.7.11 from-claude-code ~/.claude/projects --label-from-project -o usage.jsonl
+npx -y @trazum/cli@2.7.11 plan usage.jsonl
+```
+
+**`plan` offered the Batch API to calls that cannot take it.** A converted
+Claude Code session was told to "route and batch" every turn of an agent
+loop, on the assumption that "these calls can wait for a batch window". Each
+turn of a coding agent is the next step's input, and the Batch API answers
+within a day. On the two example projects that was $9.13 projected against a
+$12.70 bill; it is now $7.34, all of it routing. On this repository's own
+sessions, 588 calls and $103.07, the projection went from $42.69 to $38.83.
+
+**How a log says it.** A record can carry `"interactive": true`, meaning
+something waited on the answer. `from-claude-code`, `from-codex` and
+`from-gemini-cli` write it on every line. The plan ends by saying how much
+input and output it left out of the batch lever and why, and the document
+carries the figure as `batchExcludedUsd`. **A log that marks nothing is read
+exactly as before**, and is still asked whether its calls can wait.
+
+**Calls already on the Batch API are not offered it twice.** Twenty calls
+that had run there, a $0.07 bill at the batch rate, were offered "$0.0350
+projected" for batching them: half of a price that was already the half.
+
+**A route that combines nothing says so.** "to Claude Sonnet 5.5", where it
+said "combined with batching where both apply" on a slice that had no batch.
+
+**Not in this release:** Google's review date and the 2026-12-01 rerouting of
+`gemini-2.5-pro`, still under review (#654). **Still waiting on a person:**
+2.7.2's tag. Its release page no longer needs one: once the tag exists, the
+`backfill-releases` workflow can create the page, and `docs/releasing.md` now
+says both steps.
+
+No breaking change. `interactive` is a new optional field on a usage-log
+record and in its published schema; the profile's breakdown gains
+`batchExcludedInputTokens`, `batchExcludedOutputTokens` and
+`batchExcludedUsd`, and the plan document `batchExcludedUsd`. A document from
+before they existed reads them as zero. All packages, the plugin and MCP
+discovery advance together to 2.7.10.
+
+---
+
+## 2.7.9 — Gemini 4 priced
+
+**Adoption, read 2026-11-16:** 2696 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 2.7.8.
+
+**If your agent runs Gemini 4, every bill until now left it out. Run it
+again.**
+
+```bash
+npx -y @trazum/cli@2.7.9 bill
+```
+
+**Google's Gemini 4 family is priced.** Gemini 4 Carbon and Argon cost $2/$10
+per million tokens through 2026-11-30 and $4/$20 from 2026-12-01; Gemini 4
+Hydrogen costs $1.50/$7.50. All three read their cache at 5% of input, halve
+in batch, share a 1,048,576-token window between input and output, and cache
+implicitly from 4,096 tokens. Gemini 3.5 Flash-Lite is priced too, at
+$0.30/$2.50 with its cache at 10%. Every figure is from Google's pricing page,
+the model pages and its caching page, read 2026-11-16. A Carbon call of 1M
+input, 100K output and 1M cached is billed $3.10 on 2026-11-20 and $6.20 on
+2026-12-02, each side of the date at its own price.
+
+**What the Gemini 4 rows do not do.** Google sells a Flex tier at half the
+standard price and a Priority tier at 1.8 times it; a call on either is priced
+here at the standard rate, and each row's note says so. Three text models on
+Google's page are still unpriced and read as gaps, named:
+`gemini-3.1-flash-lite`, `gemini-3-flash-preview` and `gemini-2.5-flash-lite`.
+
+**Not in this release.** Google's review date is still 2026-10-10, and from
+2026-12-01 Google routes `gemini-2.5-pro` to Gemini 3.8 Flash and bills it at
+that model's rates; both are in a pull request under review (#654) and will
+follow. The prices of the Google rows already in the table were read on
+2026-11-16 and each matched.
+
+**The card for a shared link is fixed.** The image added in 2.7.8 for when the
+repository's link is shared broke a project's name across two lines. It is
+redrawn; its figures were right throughout.
+
+**For whoever hosts the web app:** its PostgreSQL driver moves from 3.4.9 to
+4.1.1. The store's contract passes against a real PostgreSQL with every
+migration applied. No published package uses the driver.
+
+**Still waiting on a person:** 2.7.2's tag and GitHub release, as 2.7.3 said.
+
+No breaking change. All packages, the plugin and MCP discovery advance
+together to 2.7.9.
+
+---
+
+## 2.7.8 — Claude Fable 5.2 priced, and a wrong file named
+
+**Adoption, read 2026-11-16:** 2696 downloads of @trazum/cli in the last 30 days, GitHub stars: unavailable (HTTP 403), MCP registry latest 2.7.7.
+
+**If your agent runs Claude Fable 5.2, every bill since 2026-11-09 left it
+out. Run it again.**
+
+```bash
+npx -y @trazum/cli@2.7.8 bill
+```
+
+**Claude Fable 5.2 and Claude Mythos 5.2 are priced.** Both were released on
+2026-11-09 at $8/$40, with cache reads at $0.20, cache writes at $10 and $16,
+the Batch API at $4/$20 and fast mode at $16/$80. Each figure was read from
+Anthropic's pricing page and the two model pages on 2026-11-16. On this
+repository's own Claude Code session, 2.7.7 billed $20.38 across 194 calls and
+left 71 Fable 5.2 calls out of the total, more than half the money. The weekly
+price check flagged both models the day they were released, and nobody acted
+on it for a week.
+
+**That check had also been reading a table OpenAI reshaped as nine new
+models.** The "Specialized models" table now prints a model priced by prompt
+length as two rows, and each row read as a model the catalogue lacked. The
+check reads the two rows as one model's two bands, and for the first time
+compares the long-context cache writes every OpenAI model page prints; each
+agreed. Six OpenAI ids stay unpriced on purpose, each listed with its reason:
+five have no model page, and `gpt-6-cyber` has no published cache-write price
+over 272K input tokens, which a row would have had to invent.
+
+**A file handed to the wrong command is named, with the command that reads
+it.** `profile`, `plan`, `receipt` and the others that read one usage log
+answered a Claude Code session with "No usage records in that file". They now
+say what the file is, that `trazum bill <file>` reads it as it is, and which
+`from-` command converts it. The MCP server and the local HTTP API give the
+same answer through `import_usage`. And `bill` no longer points at
+`from-anthropic-usage` or `from-openai-usage`, which never existed.
+
+**A promotional price near its end can be confirmed.** Gemini 3.6 and 3.8
+Flash are $0.75/$3.75 through 2026-12-31. The check that asks somebody to
+re-read a promotion in its last 45 days had no way to take "read today, still
+stands" for an answer; a promotion now records the day its end was last
+confirmed.
+
+**The hosted web app, hardened against OWASP ASVS level 2.** Since 2.7.7 the
+app that runs at trazum.vercel.app gained a security event log, declared
+schemas for every request body, idle session expiry, a list of your sessions
+with a way to end any one, rate limits counted across instances, a data
+export, and a CycloneDX bill of materials on every GitHub release.
+`docs/compliance/` maps all 259 level 2 requirements and says first that
+Trazum is **not certified** against any standard. None of this changes the
+CLI, the MCP server or the libraries, which run on your machine.
+
+**The README opens on what the tool does for you,** and says in four points
+why a figure it prints can be trusted.
+
+**Not in this release:** Google's Gemini 4 family is on Google's pricing page
+and not yet in the catalogue; calls to it read as unpriced, named, until the
+re-read due by 2026-11-24. **Still waiting on a person:** 2.7.2's tag and
+GitHub release, as 2.7.3 said.
+
+No breaking change for the CLI, the MCP server or the libraries. The hosted
+web API is stricter: a request body with a field an endpoint does not take is
+now a `400` that names it, and a session ends after a day without use. All
+packages, the plugin and MCP discovery advance together to 2.7.8.
+
+---
+
+## 2.7.7 — Each call counted once, each subagent read on its own
+
+**Adoption, read 2026-11-05:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), GitHub stars: unavailable (HTTP 403), MCP registry latest 2.7.6.
+
+Found by profiling this repository's own Claude Code sessions again. **If
+`from-claude-code` ever told you calls "carried no request id", or you use
+subagents, run it again.**
+
+```bash
+npx -y @trazum/cli@2.7.7 bill
+```
+
+**A Claude Code call with no request id was billed once per line.** Claude
+Code writes a response as one line per content block, and a line with no
+`requestId` was kept as a call of its own. Every Claude Fable 5.1 line in this
+repository's transcripts came that way: 289 lines for 124 responses, $47.82
+billed where the calls cost $18.46. A call's lines are now matched by the
+response's own message id when the request id is missing. The $29.36 the bill
+dropped is the same figure the "same request, sent again" finding had flagged
+on that model: it was this.
+
+**A session's subagents were read as turns of the main conversation.** A
+subagent shares its session's id and keeps a context and a cache prefix of its
+own. The findings that follow a conversation turn by turn (how its input
+grows, repeats, retries after a truncated answer, the cache TTL fit, cache
+writes never read back) grouped by session alone, so a subagent's smaller
+prompts set the floor for the main thread's growth: $412.48 of growth where the
+threads support $366.74, on this repository's transcripts. Each subagent is now
+a conversation of its own there, through a new optional `thread` field that
+`bill` and `from-claude-code` fill from Claude Code's `agentId`. What a session
+costs, and `--max-session-usd`, still count the whole session.
+
+**And the sentences say which one they mean.** The growth line says when its
+figures are averages across conversations, and the session-cost lines say
+"sessions, subagents included" where they had said "conversations" for what
+was always a whole session.
+
+**Still waiting on a person:** 2.7.2's tag and GitHub release, as 2.7.3 said.
+
+No breaking change. `thread` is a new optional field on a usage-log record and
+in its published schema. All packages, the plugin and MCP discovery advance
+together to 2.7.7.
+
+---
+
+## 2.7.6 — Subagents billed under their project
+
+**Adoption, read 2026-11-05:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), GitHub stars: unavailable (HTTP 403), MCP registry latest 2.7.5.
+
+Found by running `trazum bill` on this repository's own Claude Code sessions:
+one session, 73 subagents. **If you use subagents or workflows in Claude Code,
+run it again.**
+
+```bash
+npx -y @trazum/cli@2.7.6 bill
+```
+
+**A session's subagents were billed under projects that never existed.**
+Claude Code writes each subagent's transcript into the session's own folder,
+`<project>/<session>/subagents/…`, and a workflow's agents one level further
+down. `bill` labelled a transcript by its parent folder, so a quarter of this
+repository's bill sat under six `wf_…` names. The project is now found the way
+Claude Code lays a session out, and all of it is under the project it ran for.
+
+**A transcript that talked about telemetry was left out of the bill.** A
+session whose first prompt said `gen_ai.` or `resourceSpans` was taken for an
+OpenTelemetry export too, refused as ambiguous by the CLI and read as empty by
+the web Bill tab. The OTel reader is now recognised by the export's structure,
+not by a word in somebody's conversation.
+
+**The status line left out the session's subagents.** It priced the
+transcript Claude Code hands it, which is the session's own; it now reads the
+session's subagents folder too, after each turn.
+
+**And a first bill is quieter.** The files Claude Code keeps beside its
+transcripts (subagent metadata, workflow journals, long tool output) were each
+named as a file nothing could read, 152 lines on this repository's folder.
+They are now one line saying they are not usage.
+
+**Still waiting on a person:** 2.7.2's tag and GitHub release, as 2.7.3 said.
+
+No breaking change. All packages, the plugin and MCP discovery advance
+together to 2.7.6.
+
+---
+
+## 2.7.5 — Web searches billed, and reconcile set like against like
+
+**Adoption, read 2026-11-05:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), 1 GitHub stars, MCP registry latest 2.7.4.
+
+Two corrections, one of them to 2.7.4. **If your Claude sessions search the
+web, or you reconcile a receipt against a provider's cost report, run it
+again.**
+
+```bash
+npx -y @trazum/cli@2.7.5 bill
+```
+
+**A call that searched the web was billed as if it had searched for nothing.**
+Anthropic charges $10 per 1,000 web searches on top of the tokens, on every
+model, and every response counts them in `usage.server_tool_use`. Trazum read
+the tokens and dropped the count, so a Claude Code session that searched a
+thousand times came out $10 short. Every Claude row now carries the fee, and a
+call is billed for its searches from every door: a transcript, a logged
+response, a batch's results file, `from-anthropic`, `trazum connect` and the
+gateway. The fee is flat on the Batch API, in fast mode and on US-only
+inference, as the pages say. Web search is its own row in every bill, a fifth
+money part on every receipt line, and two columns appended to the CSV. The
+weekly price check reads the fee off the pricing page.
+
+**`trazum reconcile` took 2.7.4's batch calls out twice.** It subtracted the
+provider's whole batch charge from the difference, which was right while
+Trazum priced no batch call. Since 2.7.4 the receipt holds its batch calls, so
+the remainder, the one figure worth arguing about, came out short by them. A
+receipt now says what its batch calls and searches cost, and `reconcile` sets
+each against the provider's own charge. **A receipt made by 2.7.4 should be
+made again** before you reconcile it; the run says so when it cannot tell.
+
+```bash
+npx -y @trazum/cli@2.7.5 receipt usage.jsonl -o receipt.json
+npx -y @trazum/cli@2.7.5 reconcile receipt.json --against cost.json
+```
+
+**Still waiting on a person:** 2.7.2's tag and GitHub release, as 2.7.3 said.
+
+No breaking change. A receipt line gains `webSearchRequests` and
+`money.webSearchUsd`, a receipt total `batchUsd` and `webSearchUsd`, and the
+profile CSV two columns after `total_usd`; the first twelve keep their places.
+All packages, the plugin and MCP discovery advance together to 2.7.5.
+
+---
+
+## 2.7.4 — Batch billed at half, and a batch's results file read
+
+**Adoption, read 2026-11-05:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), 1 GitHub stars, MCP registry latest 2.7.3.
+
+Two corrections about the Batch API, which both providers sell at half the
+standard price. **If you run batch jobs, or bill a usage report or `trazum
+connect` that has any, run it again.**
+
+```bash
+npx -y @trazum/cli@2.7.4 bill
+```
+
+**A batch call was billed at twice its cost, and a usage report's batch rows
+were left out.** Anthropic's response says a call ran on the Batch API in
+`usage.service_tier: "batch"`, and Trazum ignored it; `from-anthropic`,
+`from-openai` and `trazum connect` refused every batch row because there was no
+rate to price it at. There is: each model's batch ratio, the one the batch
+advisory quotes and the weekly price check compares with both providers' batch
+tables. A batch call or row is now priced at it, with caching, the long-prompt
+band and US-only inference on top, as the pages say they stack. Anthropic
+priority and flex rows, whose rates no page publishes, are still left out and
+named.
+
+**A batch's results file is a log, and `bill` reads it.** Anthropic's results
+and OpenAI's output file each put the model and usage one level down, so a
+results file read as nothing. Each billed line is now a call at the batch rate;
+results the provider says it did not bill (Anthropic `errored`, `canceled`,
+`expired`, an OpenAI line without a 200) are counted and left out. Only the
+model, the usage and the end reason cross: the generated text and your
+`custom_id` stay in your file. The web Bill tab reads the same files.
+
+```bash
+curl "https://api.anthropic.com/v1/messages/batches/$BATCH_ID/results" \
+  -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01" > results.jsonl
+npx -y @trazum/cli@2.7.4 bill results.jsonl
+```
+
+**Still waiting on a person:** 2.7.2's tag and GitHub release, as 2.7.3 said.
+
+No breaking change. All packages, the plugin and MCP discovery advance
+together to 2.7.4.
+
+---
+
+## 2.7.3 — Every tier the provider names, billed at its own rate
+
+**Adoption, read 2026-11-05:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), 1 GitHub stars, MCP registry latest 2.7.1.
+
+A patch of corrections to what a bill charges, all of the same kind: the
+provider said which tier, speed or geography a call ran at, and Trazum read it
+as standard. **If any of your Claude workspaces pins inference to the US, if
+you use fast mode, or if you bill OpenAI's or Anthropic's usage report or
+`trazum connect`, run it again.**
+
+```bash
+npx -y @trazum/cli@2.7.3 bill
+```
+
+**US-only inference was priced a tenth under its cost.** Anthropic bills
+`inference_geo: "us"` at 1.1x on every token category of Claude 4.6 and later
+(input, output, cache writes and reads), on top of fast mode and Haiku 5.5's
+long band. Every response and every Claude Code transcript line names the
+geography that ran in `usage.inference_geo`, and Trazum dropped it. The
+catalogue now carries the published multiplier on the 13 rows it applies to,
+and `bill`, every converter, the gateway and `from-anthropic` price a US-only
+call at it. A global call, or a log without the field, is unchanged.
+
+**OpenAI's usage report left every Flex and Fast row out of the bill.**
+`from-openai`, `bill` and the web Bill tab refused a row at any tier but
+`default`. A row at Flex, Fast or Ultrafast is now priced from that tier's own
+table, as a logged response naming it is; a tier with no table on that model
+(GPT-4o has no Flex) is still left out and named.
+
+**Anthropic's usage report read fast-mode rows at the standard rate.** A row
+of Opus 5 fast mode ($10/$50) was billed at $5/$25. `from-anthropic` now
+prices it from the model's fast rate, and says when a report was never asked
+its speed or geography.
+
+**`trazum connect` billed every tier as standard.** It asked each usage report
+for the model alone, so batch, fast mode, US-only inference, Flex and Fast all
+arrived as one row per model and day. It now asks for the groupings that change
+a price and prices each row by them; a row no catalogue rate covers is left out
+and named with its token count. A store kept with `connect --store` converges
+across the change: a day stored before and re-pulled after is split, not
+doubled.
+
+**The weekly price check reads the data residency sentence too.** If the
+multiple or the Claude generation it starts at moves on Anthropic's pricing
+page, the scheduled run fails, and a test fails any Claude 4.6 or later model
+added without the multiplier.
+
+**One thing still waits on a person.** 2.7.2 is on npm, but its tag and
+GitHub release page are not: GitHub refused the workflow's token the tag
+because a pull request changing `.github/workflows/` merged while that run was
+publishing. `docs/releasing.md` names the rule and the one command that
+recovers it.
+
+No breaking change. All packages, the plugin and MCP discovery advance
+together to 2.7.3.
+
+---
+
+## 2.7.2 — Codex, Flex and Fast billed, and a weekly check that prices stay true
+
+**Adoption, read 2026-11-05:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), 1 GitHub stars, MCP registry latest 2.7.1.
+
+A patch of corrections, and the check that would have found most of them.
+**If you bill OpenAI calls made on Flex or Fast, or Codex sessions, run it
+again.**
+
+```bash
+npx -y @trazum/cli@2.7.2 bill
+```
+
+**OpenAI's Flex calls were billed at twice their cost, and Fast calls at half
+or less.** OpenAI sells Flex at about half the standard price, Fast (Priority
+until July) at up to twice, and Ultrafast on GPT-6 Astra and GPT-6.1 Sol at six
+times, each from its own table on the pricing page. The response names the
+tier that ran in `service_tier`, and Trazum ignored it. Now a logged response
+and the gateway keep the field, and the call is priced from that tier's table,
+long prompts included, for the 25 models the tables list.
+
+**Codex sessions on the Codex models read as unpriced.** Codex CLI names
+gpt-5.3-codex, and before it gpt-5.2-codex, gpt-5.1-codex and its Max and Mini
+variants, gpt-5-codex and codex-mini-latest. None was priced. Each now is, from
+its own model page.
+
+**Six more models priced**, each from its provider's own pages:
+
+- Claude Opus 4.1 and Opus 4 ($15/$75), Sonnet 4 and Haiku 3.5, retired on
+  the Claude API and present in every log from before;
+- GPT-5.6 Cyber and Chat Latest.
+
+`gpt-5.6` now resolves to GPT-5.6 Sol, as its page says. None of the new
+models is recommended.
+
+**GPT-5, GPT-5 mini and GPT-5 nano are no longer recommended.** Their pages
+mark them deprecated, and the catalogue still offered nano as the cheapest
+OpenAI model there is. They stay priced for the logs that hold them.
+
+**A weekly check that the catalogue still agrees with the pricing pages.**
+`scripts/price-drift.mjs` reads Anthropic's and OpenAI's pricing pages and
+compares every published figure with the catalogue: 50 models, every rate,
+both cache writes, batch, the long-prompt bands, fast mode and the service
+tiers. A changed price, a model the catalogue lacks, or a page whose tables
+moved fails the scheduled CI run within a week. It never writes a price: a
+person reads the page and corrects the row. Its first run found GPT-5.6 Cyber.
+
+**One gap, stated.** GPT-5.6 Sol's $4/$20 is promotional until 30 November,
+its page says, and the price after it is published only as percentages. The
+catalogue keeps today's price rather than derive one; the drift check will
+report the page when it changes.
+
+No breaking change. All packages, the plugin and MCP discovery advance
+together to 2.7.2.
+
+---
+
+## 2.7.1 — Three bills that were too low, and a file too big to read
+
+**Adoption, read 2026-11-05:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), GitHub stars: unavailable (HTTP 403), MCP registry latest 2.7.0.
+
+A patch of corrections. Three of them were in the flattering direction: the
+bill came out lower than what the provider charged. **If you bill Claude Opus
+in fast mode, or OpenAI with 12-hour caching, run it again.**
+
+```bash
+npx -y @trazum/cli@2.7.1 bill
+```
+
+**Anthropic fast mode was billed at half its cost.** Fast mode bills Opus 5.5
+at $8/$40 and Opus 5 and Opus 4.8 at $10/$50, twice their standard rates, and
+every response records the speed in `usage.speed`. Trazum dropped the field.
+Now Claude Code transcripts, logged API responses and the gateway all keep it
+and price by it. A log with no speed is priced as standard, because fast mode
+is an opt-in that every response names.
+
+**OpenAI's 12-hour cache writes were billed at half their cost.** GPT-5.6 and
+later now sell a 12-hour cache entry at 2.5x input, beside the 30-minute one
+at 1.25x, and report them apart. Both are read and priced at their own rate.
+The gateway, separately, had been billing OpenAI cache writes as plain input;
+it no longer does.
+
+**A session past about 512 MB took the whole bill down.** JavaScript cannot
+hold a longer string, and a Claude Code session that read large files grows
+past it. Files over 256 MiB are now read line by line with their message text
+set aside, which nothing is billed by. The tests prove the bill is the same,
+byte for byte. The web app's Bill tab does the same in the browser. Measured:
+a 617 MB session in 6 seconds.
+
+**Twenty-one models that read as unpriced now have prices**, each from its
+provider's own page:
+
+- Claude Sonnet 4.5 (deprecated, served until 2026-11-30);
+- GPT-6.1 Terra, and sixteen earlier OpenAI models still in logs: GPT-5.5,
+  5.4, 5.2, 5.1 and their pro, mini and nano siblings, GPT-5 pro, GPT-4.1,
+  GPT-4o and o3;
+- Kimi K3.1 Pro and its high-speed variant.
+
+Kimi K3 gains its batch price. Deprecated models, and the Kimi K2 series that
+retires in December, are priced and never recommended.
+
+**The November price review.** Anthropic, OpenAI, DeepSeek, Moonshot, xAI and
+Mistral were re-read on 2026-11-05 and every existing price matched. **Google
+could not be read**: its docs moved to a domain this build environment cannot
+reach. Its prices stay as read on 2026-10-10, and the CLI will say they are
+stale from 2026-11-25 until someone reads them.
+
+No breaking change. All packages, the plugin and MCP discovery advance
+together to 2.7.1.
+
+---
+
+## 2.7.0 — One bill across your coding agents
+
+**Adoption, read 2026-11-05:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), GitHub stars: unavailable (HTTP 403), MCP registry latest 2.6.0.
+
+`trazum bill` with no path now reads **Claude Code, Codex and Gemini CLI**,
+names every folder before it reads it, and splits the result by agent, project
+and model. If you run more than one agent, the bill used to be missing part of
+your work without saying so. Now it isn't, and the By agent table adds up to
+the total.
+
+```bash
+npx -y @trazum/cli@2.7.0 bill
+npx -y @trazum/cli@2.7.0 bill --by week
+```
+
+**Where each agent keeps its sessions comes from the agent's own source
+code**, not from a guess:
+
+- Codex: `$CODEX_HOME/sessions` and `archived_sessions` (`~/.codex` by default).
+- Gemini CLI: `~/.gemini/tmp/<project>/chats`, honouring `GEMINI_CLI_HOME`.
+
+Gemini CLI also has its own command, `trazum from-gemini-cli`, the 55th. The
+same reader is used by the web app's Bill tab, MCP `import_usage` and HTTP
+`/usage/import`. It reads a reply the recorder rewrote once, does not let a
+rewind undo spend, and checks each reply's parts against its recorded total.
+See [docs/gemini-cli.md](docs/gemini-cli.md).
+
+**`bill --by day|week|month`** splits the statement by UTC day, ISO week or
+month. Its last line names the `--since`/`--until` that bills the newest
+period on its own.
+
+**A fix in the flattering direction.** Gemini usage was read without
+`thoughtsTokenCount` (reasoning, billed as output) and
+`toolUsePromptTokenCount` (tool results, billed as input). On a thinking model
+the reasoning is often most of the output, so Gemini bills were too low. Both
+are now counted everywhere: `profile`, `bill` and the gateway. If you billed
+Gemini with an earlier version, run it again.
+
+**`trazum --help` starts with the bill**, in a START HERE block.
+
+For maintainers, two pieces of automation:
+
+- `node scripts/prepare-release.mjs <version>` moves every lockstep version,
+  the changelog heading and the Action pin in one counted step. It refuses
+  rather than guesses. This release was prepared with it.
+- CI now also runs every Monday. `node scripts/freshness.mjs` fails that run
+  when a provider's price review is past 45 days or the Action pin falls two
+  releases behind, so a stale guard surfaces on main, not on somebody's pull
+  request.
+
+**Not read yet: OpenCode.** It moved its sessions to SQLite in 2026 and its
+storage code is still being restructured. Trazum does not guess at a format
+that is changing; it will read it once the format settles.
+
+**On a subscription, these figures are API-equivalent cost, not what you
+paid.** No breaking change. All packages, the plugin and MCP discovery advance
+together to 2.7.0.
+
+---
+
+## 2.6.0 — Compare accepted tasks, keep the evidence
+
+**Adoption, read 2026-10-13:** 1815 downloads of @trazum/cli in the last 30 days, 1 GitHub stars, MCP registry latest unavailable (The operation was aborted due to timeout).
+
+Trazum can now group explicit Claude Code and Codex sessions into a task report,
+show repeated tool results, and compare a later run against the same acceptance
+criterion. The CLI supports review, reversible instruction application and
+comparison; MCP adds `analyze_task` and `compare_tasks`. Neither interface runs
+the task or decides that it succeeded.
+
+```bash
+npx -y @trazum/cli@2.6.0 task --help
+npx -y @trazum/mcp@2.6.0
+```
+
+The [task walkthrough](docs/task-efficiency.md) covers the complete workflow.
+The Tasks dashboard analyzes selected files locally and exports portable JSON
+and instructions through preview, download, clipboard copy or text selection.
+Reports retain coverage gaps and caller-declared outcomes. Repeated calls can
+be deliberate verification; fewer tokens do not establish causal savings or
+better quality. Truncated or incomplete evidence yields an inconclusive comparison.
+
+The local HTTP API gains `/usage/import` for Claude Code/Codex transcripts.
+`filter compact --stats` adds opt-in byte/token estimates without changing
+stdout or the producer's exit status. Recovery rejects FIFOs instead of waiting
+indefinitely for a writer.
+
+Release validation now includes dense inputs at the 16-source/400,000-character
+task ceiling, bounded reports, queued MCP calls with errors, and 24 concurrent
+local HTTP requests with subsequent oversize refusal and recovery. The probes
+also run against a packed installation. These are synthetic correctness checks,
+not a hosted-service capacity promise. Evaluation at scale must include accepted
+outcomes, retries, failures and controller overhead, not just token reductions.
+
+No breaking change, new cloud service, automatic hook or default policy is added.
+All packages, the plugin and MCP discovery advance together to 2.6.0.
+
+---
+
+## 2.5.2 — Less repeated context, recoverable originals
+
+**Adoption, read 2026-10-12:** 1815 downloads of @trazum/cli in the last 30 days, 1 GitHub stars, MCP registry latest unavailable (The operation was aborted due to timeout).
+
+An opt-in local filter reduces consecutive identical tool-log lines before
+an agent reads them. Original output is saved first in an explicit private
+recovery directory; errors, warnings and unique lines stay visible. The
+`restore` command verifies the stored content hash. Unsupported input or a
+storage failure passes through unchanged.
+
+```bash
+set -o pipefail
+npm test | trazum filter compact --recovery-dir "$HOME/.trazum-tool-logs"
+```
+
+`trazum filter instructions` prints optional concise-output guidance. The
+Claude Code skill explains when to use the filter. This is selective shell
+integration, not automatic interception. Token figures are estimates and no
+subscription quota increase is promised.
+
+This release also brings native Claude Code and Codex usage import, MCP and
+local HTTP savings planning/verification, integration discovery, the refreshed
+web interface and a first-report adoption guide from the accumulated changes
+since 2.5.1. See CHANGELOG.md for the complete list.
+
+## 2.5.1 — A bill for a period
+
+**Adoption, read 2026-10-11:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), GitHub stars: unavailable (HTTP 403), MCP registry latest 2.5.0.
+
+A patch with no new command. It answers the question a Claude Code folder of
+a year's sessions answered worst: what did this month cost.
+
+### A bill for a period
+
+```bash
+npx @trazum/cli bill --since 2026-10-01                      # this month so far
+npx @trazum/cli bill --since 2026-09-01 --until 2026-09-30   # September
+```
+
+The window is `profile`'s: a UTC day, a timestamp, `30d` or `now`, and a bare
+day means the whole of it. Two adjacent months share no call and add up to
+both billed together. The statement and the PDF, HTML and Markdown documents
+say which period they bill.
+
+- **A period the log does not reach is refused**, naming the dates it does
+  cover, instead of printing "$0" for a month that only looks free.
+- **A call with no timestamp is left out and counted**, on the statement and
+  on the receipt as a new gap, `undated-excluded`, with the total called a
+  floor on the period. Claude Code transcripts always carry a timestamp; this
+  is for the logs that do not.
+- **`trazum receipt` takes the same two flags**, through the same code.
+
+Without a window, a bill whose calls span two months or more adds a table by
+month (the newest twelve) and names the flags that bill the newest month on
+its own.
+
+### What the figure is
+
+`bill` over Claude Code transcripts prices them at Anthropic's API rates. On a
+Pro or Max plan you paid the plan, not that figure. The statement, the
+documents and the web app's Bill tab now say so whenever transcripts were
+read, and never over a metered API log, where the figure is money billed.
+
+### Fixed
+
+- **`bill` called every model id with a slash an OpenRouter slug.** `xai/`,
+  `gemini/` and `moonshot/` are LiteLLM's. It now says the ids carry a
+  provider prefix, and names the ones whose model after the slash is priced
+  here under its own name, without stripping the prefix for you: the same
+  model through a router can bill differently.
+- **A date `--since` could not read was refused naming two of the four forms
+  it takes.**
+
+## 2.5.0 — Each request at its own size
+
+**Adoption, read 2026-10-11:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), GitHub stars: unavailable (HTTP 403), MCP registry latest 2.4.3.
+
+A minor, and no new command. Two published formats grew a field each: a usage
+row may say how many requests it sums, and a receipt can name a range it could
+not close.
+
+### Priced by the size of each request
+
+```bash
+npx @trazum/cli bill
+```
+
+Four providers now charge some models by prompt length, per request: Claude
+Haiku 5.5 is dearer over 100,000 input tokens, Gemini 3.1 Pro Preview over
+200,000, OpenAI's GPT-5.6 and later over 272,000, and every current Grok from
+200,000 exactly. A request over the line pays the higher rate on all of it,
+cache included. Until this release those models were left out rather than
+priced at a figure up to five times wrong.
+
+- **A call in a log** is billed in its own band: a Claude Code transcript, an
+  OpenTelemetry span, a LiteLLM or Helicone row.
+- **A row that sums requests** (a usage report's hourly bucket, an OpenRouter
+  day) cannot say how large any one prompt was. It is billed at the dearer rate,
+  and every surface prints what the same tokens cost at the cheaper one: "$X of
+  this total, $Y at the cheaper rate", in `bill`, `profile`, the receipt (a
+  `tier-ceiling` gap), `connect`, the exported documents, the MCP report and the
+  web app. A row whose whole prompt total is under the line is decided.
+- **A usage row can say how many requests it sums**, as `requests`. The
+  converters for usage reports write it for you.
+
+### Current models priced
+
+- **OpenAI**: GPT-6 Astra, GPT-6.1 Sol, GPT-6 Sol, GPT-6 Luna, GPT-5.6 Sol,
+  Terra and Luna. Cache writes cost 1.25x input and an entry lives at least 30
+  minutes, so the cache TTL verdict now judges a pause against the model's own
+  entry rather than Anthropic's five minutes.
+- **Anthropic**: Claude Haiku 5.5, $0.10/$0.50 up to 100,000 tokens.
+- **Google**: Gemini 3.1 Pro Preview, $2/$12 up to 200,000.
+- **Moonshot**: Kimi K3 ($3/$15, writes billed by TTL like Anthropic), K2.7
+  Code and its high-speed variant, K2.6. `kimi-k2` was discontinued on
+  2026-05-25: still priced, no longer recommended.
+- **xAI**: Grok 4.7, 4.6, 4.5, 4.3, the 4.20 family and Build 0.1.
+
+### Fixed, and what it was
+
+- **A Responses API log billed every cached token at the full input rate.**
+  OpenAI's default API reports usage as `input_tokens` with the cached part in
+  `input_tokens_details`, and only the Chat Completions spelling was read. A
+  GPT-5 call reading 90% of its prompt from cache came out at $0.135 instead of
+  $0.034, and the cache verdict said caching was never used.
+- **`grok-4` after 2026-05-15 was billed at $3/$15.** xAI retired it that day
+  and has billed it at Grok 4.3's $1.25/$2.50 since. Both periods are priced
+  now, so a log spanning the date is billed both ways.
+- **OpenAI's usage report billed cache writes as plain input**, through
+  `from-openai` and `connect`.
+- **The findings under a bill priced their calls at the report's date**, not
+  the call's; `connect` billed every bucket the same way; a budget priced every
+  model with one set of cache ratios.
+- **A block of Spanish messages had no accents.**
+
+## 2.4.3 — Each call at its own price
+
+**Adoption, read 2026-10-11:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), GitHub stars: unavailable (HTTP 403), MCP registry latest 2.4.2.
+
+A patch with no new command. It makes the one line work on a first run, and
+prices every call as it was actually billed.
+
+### One line, nothing to configure
+
+```bash
+npx @trazum/cli bill
+```
+
+With no path, `bill` reads Claude Code's own folder (`$CLAUDE_CONFIG_DIR/projects`,
+`~/.claude/projects`, `~/.config/claude/projects`) and names it. Sessions are
+labelled by project, as `from-claude-code` has done since 1.77, so the bill says
+which project spent the money. On a terminal it prints a statement: the total, a
+table by project, a table by model, and what is not in the total. Piped, it still
+prints the JSON receipt, so scripts see no change; `--receipt` and `--table`
+force either. A folder of hundreds of transcripts is one line per shape.
+
+### Every call at the price of its own moment
+
+A bill priced every call at the date the report ran. A DeepSeek log read during
+peak hours came out entirely at peak, and read on a Saturday entirely off-peak;
+a call inside a promotion lost it once the promotion ended. Each call is now
+priced at its own timestamp. And a model's price can change inside a log:
+DeepSeek cut V4 Flash's price at 04:00 UTC on 2026-09-10 and retired it the same
+day, so the catalogue now carries both prices, each until the published instant.
+
+### Four providers re-read
+
+- **Google**: every price matched; caching is automatic on every Gemini, the
+  minimums moved (4,096 on 3.6 Flash, 2,048 on 2.5 Flash), and the 2.5 models
+  read the cache at 10%, not the 25% this table carried. Gemini 3.8 Flash added.
+- **DeepSeek**: V4.1 Flash (`deepseek-flash`) added at $0.15/$0.60; the old V4
+  Flash id bills at that price since the cut and at its own before it.
+- **Mistral**: every price matched, and it caches: cached input at 10%. How it
+  starts and its minimum are not published anywhere Trazum can read, so no
+  caching advice is given for it.
+- **OpenAI**: every price matched; the dated GPT-5 snapshot ids an OpenAI usage
+  export carries now price. The new generation (GPT-6, GPT-5.6) and Claude
+  Haiku 5.5 wait for per-request prompt sizes: each changes price above a prompt
+  length a usage log does not always state.
+
+### Elsewhere
+
+- The web app opens on the bill, and its tour starts there.
+- `@trazum/cli`'s npm listing names Claude Code, the sources it prices and the
+  PDF, so a search for what Claude Code cost can find it.
+
+## 2.4.2 — The bill as an attachment
+
+**Adoption, read 2026-10-11:** downloads of @trazum/cli in the last 30 days: unavailable (fetch failed), 1 GitHub stars, MCP registry latest 2.4.1.
+
+A patch on 2.4's terms, with one new envelope and no new command.
+
+### The models Claude Code runs today are priced
+
+```bash
+npx @trazum/cli bill ~/.claude/projects
+```
+
+On a log written by Claude Code on **Claude Opus 5.5** or **Fable 5.1**, that
+line priced nothing until this release: neither id was in the catalogue, so
+every call landed in the unpriced gap. The Anthropic catalogue was re-read
+against the provider's pages on 2026-10-10 and adds Fable 5.1 ($10/$50),
+Opus 5.5 ($4/$20), Sonnet 5.5 ($2/$10), Mythos 5.1 (priced, never
+recommended) and Opus 4.5 ($5/$25, legacy). The new generation reads the
+cache at 0.05x (Opus 5.5, Sonnet 5.5) or 0.025x (Fable 5.1, Mythos 5.1)
+rather than 0.1x, and each row says so. **Claude Haiku 5.5 is left out on
+purpose**: it is priced by prompt length per request, which nothing that
+prices a log can see yet, so its calls stay a named gap instead of a figure
+five times too high.
+
+### The bill as a PDF
+
+```bash
+npx @trazum/cli bill ~/.claude/projects --pdf-out bill.pdf
+```
+
+`--pdf-out` on `bill` and `profile` writes the HTML report's figures and
+sentences as a PDF: the caveats ahead of every table, an unpriced model as a
+dash and never `$0`, and a footer on every page saying where the figures came
+from. No dependency and no embedded font: `PdfDocument`, new in
+`@trazum/core`, writes the standard PDF fonts directly, a few kilobytes, the
+same bytes for the same bill. `bill` also writes `--html-out`,
+`--markdown-out` and `--csv-out` now, from the same report as its receipt.
+
+### Three silent wrong answers
+
+- `trazum bill logs/*.jsonl` billed the first file the shell expanded: two
+  files worth $7.51 came out as $0.01. `bill` reads every path now, and every
+  other single-path command refuses the paths it would have ignored.
+- `bill` and `profile` read one directory to different totals, because
+  `bill` skipped `.log` files. One list of log names now.
+- The MCP server's `spend_guard` said yes to a call over budget when an agent
+  wrote `output_tokens` instead of `outputTokens`. Every tool now refuses an
+  argument its schema does not declare and names the one it meant.
+
+### The web app
+
+- **Sign-in is closed until the operator lists who may use it**
+  (`TRAZUM_ALLOWED_USERS`, `TRAZUM_ADMINS`, or `TRAZUM_OPEN_SIGNUP=1`). It was
+  open to any GitHub account. An operator who relied on that sets
+  `TRAZUM_OPEN_SIGNUP=1`.
+- **Analytics, when switched on, sends only the events the app names**, with
+  share tokens scrubbed from every URL. It was autocapturing clicks and full
+  URLs, share links included.
+- The pricing API refuses impossible usage (negative calls, a cache hit rate
+  above 1, misspelt fields) instead of pricing it.
+- `next` 16.3.8 closes a critical advisory in `next/og`, and the web tree is
+  at a clean `npm audit`.
 
 ## 2.4.1 — The same door from the browser
 
@@ -1668,7 +3031,7 @@ skipping every claim above it — extended to forty-four, its first covered
 run caught a stale "thirty-four commands" that had drifted invisibly.
 
 This release also carries what merged unreleased before it: **Trazum as a
-Claude Code plugin** (`claude plugin marketplace add Davmunrey/Trazum`,
+Claude Code plugin** (`claude plugin marketplace add TrazumAPP/Trazum`,
 then `claude plugin install trazum@trazum` — the skill derived from the
 project's own by script, the MCP server through the registry, versions in
 lockstep with these manifests), and six vendored agent skills with their
@@ -6372,7 +7735,7 @@ What a maintainer will ask for
   That is the whole of it. Nothing about your work is here.
 
 A blank issue with the above already filled in
-  https://github.com/Davmunrey/Trazum/issues/new?body=…
+  https://github.com/TrazumAPP/Trazum/issues/new?body=…
 ```
 
 The link is **printed in full before it is offered**, so nothing travels that

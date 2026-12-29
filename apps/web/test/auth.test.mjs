@@ -211,11 +211,17 @@ describe('session tokens', () => {
     assert.ok(!/Secure/.test(plain.setCookie));
   });
 
-  it('sets an absolute expiry thirty days out and hashes what it stores', () => {
+  it('ends a new session one idle window out, keeps the cookie for its lifetime, and hashes what it stores', () => {
     const now = new Date('2026-08-09T00:00:00Z');
     const issued = session.issueSession('user-1', now, true);
 
-    assert.equal(issued.record.expiresAt.getTime() - now.getTime(), 30 * 24 * 60 * 60 * 1000);
+    // A day without use ends it; the cookie lasts the thirty-day lifetime,
+    // because only the server knows when the session was last used.
+    assert.equal(issued.record.expiresAt.getTime() - now.getTime(), 24 * 60 * 60 * 1000);
+    assert.match(issued.setCookie, new RegExp(`Max-Age=${30 * 24 * 60 * 60};`));
+    const short = session.issueSession('user-1', now, true, { maxSeconds: 12 * 3600, idleSeconds: 30 * 60 });
+    assert.equal(short.record.expiresAt.getTime() - now.getTime(), 30 * 60 * 1000);
+    assert.match(short.setCookie, new RegExp(`Max-Age=${12 * 3600};`));
     assert.equal(issued.record.tokenHash, session.hashToken(issued.token));
     assert.ok(!issued.record.tokenHash.includes(issued.token));
     // The cookie carries the token; the record must not.
@@ -338,6 +344,10 @@ describe('oauth state', () => {
     assert.equal(url.searchParams.get('redirect_uri'), 'https://trazum.example/api/auth/github/callback');
     assert.equal(url.searchParams.get('state'), 'nonce123');
     assert.equal(url.searchParams.get('scope'), 'read:user');
+    // The account picker, so a person with two accounts sees which one (#900),
+    // and no sign-up offered mid-flow.
+    assert.equal(url.searchParams.get('prompt'), 'select_account');
+    assert.equal(url.searchParams.get('allow_signup'), 'false');
     // Nothing that would let Trazum act on the account.
     assert.ok(!url.searchParams.get('scope').includes('repo'));
     assert.ok(!url.searchParams.get('scope').includes('write'));
@@ -536,6 +546,8 @@ describe('database TLS', () => {
   it('does not demand a certificate from your own machine', () => {
     assert.equal(storeIndex.resolveSslMode({}, 'postgres://u:p@localhost:5432/trazum'), false);
     assert.equal(storeIndex.resolveSslMode({}, 'postgres://u:p@127.0.0.1:5432/trazum'), false);
+    // IPv6 loopback: the URL parser keeps the brackets, and the check once compared without them.
+    assert.equal(storeIndex.resolveSslMode({}, 'postgres://u:p@[::1]:5432/trazum'), false);
   });
 
   it('lets the operator downgrade, but only to a mode that exists', () => {

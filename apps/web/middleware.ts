@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
 import { analyticsConnectSrc } from '@/lib/analytics';
+import { allowed, apiRoute } from '@/lib/api-methods';
 import { createRateLimiter } from '@/lib/rate-limit';
+import { routeOf, securityEvent } from '@/lib/security-log';
+import { redirectFor, surfaceOf } from '@/lib/site';
 
 /**
  * A Content-Security-Policy with a real `script-src`, which needs a nonce, which
@@ -63,10 +66,10 @@ export const config = {
  * fetched through an image proxy on behalf of every reader of a README, so a
  * per-address limit would throttle a popular badge for everyone at once; it
  * memoises instead. A page needs a person to open it, so there is no fan-out
- * and the address is the right axis — and a memo would be the wrong tool there,
- * because what it would hold for the whole window is a comparison carrying
- * somebody's prompt, on the page whose own comment says it is never cached for
- * exactly that reason.
+ * and the address is the right axis. The page also remembers its numbers, and
+ * only its numbers, for ten minutes per token (`lib/shares/summary.ts`): a
+ * share can be large enough that this limit alone let one address keep the
+ * server busy.
  *
  * 120 a minute is deliberately far above a reader and far below a loop. Nobody
  * opens a page twice a second by hand, and this is the same courtesy limit the
@@ -77,7 +80,68 @@ export const config = {
  */
 const sharedPageLimited = createRateLimiter({ windowMs: 60_000, max: 120 });
 
+/**
+ * `Content-Disposition: attachment` on API responses (OWASP ASVS 4.0.3 14.4.2).
+ *
+ * An API response opened in a tab downloads instead of rendering, so a
+ * response can never be made to pass for a page or a file the site offers:
+ * the reflected-file-download trick needs a response the browser displays or
+ * saves under a name the attacker chose. `fetch` ignores the header, so the
+ * app's own calls are unchanged.
+ *
+ * Three exceptions, each because a person reaches it by navigating:
+ *
+ * - `/api/auth/github` and its callback are sign-in hops. They redirect, and
+ *   when they refuse somebody the refusal is a sentence that person has to be
+ *   able to read, not a file to find in their downloads.
+ * - `GET /api/account` is the account export, which already downloads under a
+ *   name of its own, `trazum-account-<day>.json`. Set here as well, the two
+ *   values would race, and which one wins differs between platforms.
+ */
+const API_DISPOSITION = 'attachment; filename="api.json"';
+const NAVIGATED = new Set(['/api/auth/github', '/api/auth/github/callback']);
+
+export function downloadsAsAttachment(pathname: string, method: string): boolean {
+  if (!pathname.startsWith('/api/')) return false;
+  if (NAVIGATED.has(pathname)) return false;
+  if (pathname === '/api/account' && method === 'GET') return false;
+  return true;
+}
+
 export function middleware(request: NextRequest) {
+  /**
+   * The two addresses that moved, answered before anything else and with a
+   * 308, so a link, a bookmark and a search index all learn the new address
+   * once. `redirectFor` in `lib/site.ts` says which they are and why the
+   * target can only ever be this origin. A bare `/` is the landing and is
+   * never redirected.
+   */
+  const moved = redirectFor(request.nextUrl);
+  if (moved !== null) return NextResponse.redirect(moved, 308);
+
+  /**
+   * A method the route does not serve (OWASP ASVS 4.0.3 14.5.1). Next would
+   * answer it with a 405 of its own and nothing would record it; answered
+   * here, it gets the same status, an `Allow` header naming what the route
+   * does serve, and one `input.refused` line. A path no API route matches is
+   * left to Next's 404.
+   */
+  const api = request.nextUrl.pathname.startsWith('/api/') ? apiRoute(request.nextUrl.pathname) : null;
+  if (api && !allowed(api.methods).includes(request.method)) {
+    securityEvent('input.refused', 'failure', { reason: 'method_not_allowed', route: routeOf(request) });
+    return NextResponse.json(
+      { error: 'method not allowed' },
+      {
+        status: 405,
+        headers: {
+          allow: allowed(api.methods).join(', '),
+          'cache-control': 'no-store',
+          'content-disposition': API_DISPOSITION,
+        },
+      },
+    );
+  }
+
   if (request.nextUrl.pathname.startsWith('/c/') && sharedPageLimited(request, Date.now())) {
     /**
      * 429 with a `Retry-After`, and no body worth reading. A refusal here says
@@ -127,6 +191,30 @@ export function middleware(request: NextRequest) {
    */
   const analytics = analyticsConnectSrc();
 
+  /**
+   * Vercel Speed Insights adds nothing to this policy, and this file does not
+   * read `NEXT_PUBLIC_VERCEL_SPEED_INSIGHTS`: the policy is byte-for-byte the
+   * same with it set and unset. Read from `@vercel/speed-insights` 2.1.0:
+   *
+   * - The package adds a script element whose `src` is
+   *   `/_vercel/speed-insights/script.js`, a path on this origin, which
+   *   `script-src 'self'` covers. The element is created by a script, not by
+   *   the parser, and the script that creates it was loaded by one the nonce
+   *   vouches for, which is what `'strict-dynamic'` trusts.
+   * - Its measurements go to an endpoint the package leaves to that script.
+   *   The package sets one only when `endpoint`, `dsn` or a base path is
+   *   configured, and this app configures none, so the default applies. The
+   *   script is served by Vercel and was not read here. Any same-origin
+   *   endpoint is covered by `connect-src 'self'`; a cross-origin one would be
+   *   blocked, which fails towards nothing being sent.
+   * - Outside production (`NODE_ENV` of `development` or `test`) the package
+   *   loads `script.debug.js` from `https://va.vercel-scripts.com` instead.
+   *   That path was not exercised here and the policy is not widened for it.
+   *
+   * A test holds the byte-for-byte claim by building the policy in two
+   * processes, one with the variable set and one without.
+   */
+
   const policy = [
     `default-src 'self'`,
     `script-src 'self' 'nonce-${value}' 'strict-dynamic' https:${dev ? " 'unsafe-eval'" : ''}`,
@@ -152,8 +240,16 @@ export function middleware(request: NextRequest) {
   // notice from the header alone: it is how Next learns the nonce to stamp on
   // its own inline scripts.
   headers.set('content-security-policy', policy);
+  // Which surface this address is, for the layout to stamp on `<html>`: the
+  // public site paints light before a choice is made, the application follows
+  // the system. Set here, over anything the request carried, so a visitor
+  // cannot pick it with a header of their own.
+  headers.set('x-trazum-surface', surfaceOf(request.nextUrl.pathname));
 
   const response = NextResponse.next({ request: { headers } });
   response.headers.set('content-security-policy', policy);
+  if (downloadsAsAttachment(request.nextUrl.pathname, request.method)) {
+    response.headers.set('content-disposition', API_DISPOSITION);
+  }
   return response;
 }

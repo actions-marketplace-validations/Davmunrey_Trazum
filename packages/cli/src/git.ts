@@ -174,6 +174,19 @@ export function repositoryRoot(cwd: string): string | null {
 }
 
 /**
+ * Whether git tracks `repoPath` in the repository at `root`.
+ *
+ * `trazum plan --edits` writes an edit only for a tracked file: the edit is
+ * opened later as a pull request, and a pull request can only change what the
+ * repository holds. The path goes after `--`, like every path here, so a file
+ * named like an option is read as a file.
+ */
+export function isTracked(root: string, repoPath: string): boolean {
+  const out = git(['ls-files', '--error-unmatch', '--', repoPath], root);
+  return out !== null && out.trim() !== '';
+}
+
+/**
  * The path as git knows it — relative to the repository root, forward slashes —
  * or `null` when it falls outside the repository.
  */
@@ -217,6 +230,192 @@ export function runSelf(scriptPath: string, args: readonly string[]): string {
     throw new Error(result.stderr.trim() || `child exited with status ${result.status}`);
   }
   return result.stdout;
+}
+
+/** What `crontab` said: its exit status and both streams, or the error that kept it from starting. */
+export interface CrontabResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  /** `ENOENT` when there is no `crontab` program on this machine. */
+  errorCode: string | null;
+}
+
+/**
+ * Runs the system `crontab` with one of its two fixed argument lists.
+ *
+ * `trazum proactive` reads the user's crontab with `crontab -l` and writes it
+ * back with `crontab -`, the text on stdin. It is here, beside the other two
+ * spawns, so the invariant the security suite asserts, that child_process
+ * appears in exactly one file, stays whole. The same rules: no shell, and
+ * **no argument of anybody's**: the argv is one of two literals, and the text
+ * that changes travels on stdin, where a `;` is a character and not a command.
+ */
+export function runCrontab(args: readonly ['-l'] | readonly ['-'], input?: string): CrontabResult {
+  const result = spawnSync('crontab', [...args], {
+    shell: false,
+    encoding: 'utf8',
+    timeout: TIMEOUT_MS,
+    maxBuffer: MAX_BUFFER,
+    ...(input === undefined ? {} : { input }),
+  });
+  const code = result.error !== undefined && 'code' in result.error ? String((result.error as { code: unknown }).code) : null;
+  return {
+    status: result.status,
+    stdout: typeof result.stdout === 'string' ? result.stdout : '',
+    stderr: typeof result.stderr === 'string' ? result.stderr : '',
+    errorCode: result.error === undefined ? null : (code ?? 'ERROR'),
+  };
+}
+
+/** What a desktop notifier said: its exit status and stderr, or the error that kept it from starting. */
+export interface NotifierRun {
+  status: number | null;
+  stderr: string;
+  /** `ENOENT` when this machine has no such program. */
+  errorCode: string | null;
+}
+
+/**
+ * Runs the platform's notifier, for `trazum watch --notify`.
+ *
+ * It is here, beside the other spawns, so the invariant the security suite
+ * asserts, that child_process appears in exactly one file, stays whole. The
+ * same rules: no shell, a timeout so a notifier that hangs cannot hang the
+ * watcher, and output bounded. The command is one of three literals, and the
+ * argument list is built by `watch-notify.ts`, which hands the text over as
+ * data (arguments of a fixed script, an environment variable, or after `--`)
+ * and never splices it into anything a program would run.
+ */
+export function runNotifier(
+  command: 'osascript' | 'notify-send' | 'powershell.exe',
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+): NotifierRun {
+  const result = spawnSync(command, [...args], {
+    shell: false,
+    encoding: 'utf8',
+    timeout: TIMEOUT_MS,
+    maxBuffer: MAX_BUFFER,
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env,
+  });
+  const code = result.error !== undefined && 'code' in result.error ? String((result.error as { code: unknown }).code) : null;
+  return {
+    status: result.status,
+    stderr: typeof result.stderr === 'string' ? result.stderr : '',
+    errorCode: result.error === undefined ? null : (code ?? 'ERROR'),
+  };
+}
+
+/** When one commit of a range was written and when it was committed, in epoch milliseconds. */
+export interface CommitTimes {
+  authorMs: number;
+  committerMs: number;
+}
+
+/**
+ * A revision range is one argument that git reads as a range. It is refused
+ * before it reaches the argv when it could be read as an option (a leading
+ * `-`) or carries a control character or a space, which no range needs.
+ */
+function isSafeRange(range: string): boolean {
+  if (range === '' || range.startsWith('-')) return false;
+  for (const ch of range) {
+    const code = ch.codePointAt(0) ?? 0;
+    // `trim()` removes exactly the characters a regular expression's `\s` matches.
+    if (code <= 0x1f || code === 0x7f || ch.trim() === '') return false;
+  }
+  return true;
+}
+
+/**
+ * The author and commit times of every commit in `range`, for `bill --git-range`.
+ *
+ * Times only: no author's name, no subject, no hash leaves this function, because
+ * the one thing the caller needs is when the work began and when it was
+ * committed, and anything else would be a way for a name to reach a bill.
+ * `null` when git ran and refused the range (it names nothing that exists); an
+ * empty list when the range holds no commit; a thrown `GitUnavailableError`
+ * when git could not be run at all, so the two never read as the same answer.
+ */
+export function commitTimes(range: string, options: { cwd: string; spawn?: SpawnLike }): CommitTimes[] | null {
+  if (!isSafeRange(range)) return null;
+  const outcome = runGit(
+    ['log', '--format=%at\u001f%ct', '--max-count=100000', range, '--'],
+    options.cwd,
+    options.spawn,
+  );
+  if (!outcome.ran) throw new GitUnavailableError(outcome.detail);
+  if (outcome.stdout === null) return null;
+  const times: CommitTimes[] = [];
+  for (const row of outcome.stdout.split('\n')) {
+    if (row.trim() === '') continue;
+    const [author = '', committer = ''] = row.trim().split('\u001f');
+    if (!/^\d+$/.test(author) || !/^\d+$/.test(committer)) continue;
+    times.push({ authorMs: Number(author) * 1000, committerMs: Number(committer) * 1000 });
+  }
+  return times;
+}
+
+/** What a range delivered, as counts: no name, no subject and no hash is kept. */
+export interface RangeDelivery {
+  commits: number;
+  /** Commits with more than one parent. They are in `commits` too. */
+  merges: number;
+  /** Distinct UTC calendar days (YYYY-MM-DD) on which a commit was committed. */
+  days: number;
+  /** Distinct pull request numbers a subject names; a rebase merge names none, so this is a floor. */
+  pullRequests: number;
+}
+
+/**
+ * The pull request a commit subject names, or `null`: only the number.
+ *
+ * Two shapes, both written by GitHub's own merge buttons: `Merge pull request
+ * #N from ...` on a merge commit, and `... (#N)` closing the subject of a squash
+ * commit. The caller keeps the number and the subject goes out of scope on
+ * return, so the text of a message cannot reach an output from here.
+ */
+function pullRequestOf(subject: string, parents: number): number | null {
+  const text = subject.trim();
+  const found = parents > 1 ? text.match(/^Merge pull request #(\d{1,9}) from /) : text.match(/\(#(\d{1,9})\)$/);
+  return found === null ? null : Number(found[1]);
+}
+
+/**
+ * What `range` delivered, for `bill --git-range --delivery` (#825): the number
+ * of commits, of them merges, of UTC days with a commit, and of pull requests
+ * named by number. Metadata only: the log is asked for the parents, the commit
+ * time and the subject, the subject is read for a number and dropped, and the
+ * return value is four integers. Same refusals as `commitTimes`.
+ */
+export function rangeDelivery(range: string, options: { cwd: string; spawn?: SpawnLike }): RangeDelivery | null {
+  if (!isSafeRange(range)) return null;
+  const outcome = runGit(
+    ['log', '--format=%P\u001f%ct\u001f%s', '--max-count=100000', range, '--'],
+    options.cwd,
+    options.spawn,
+  );
+  if (!outcome.ran) throw new GitUnavailableError(outcome.detail);
+  if (outcome.stdout === null) return null;
+  const days = new Set<string>();
+  const pullRequests = new Set<number>();
+  let commits = 0;
+  let merges = 0;
+  for (const row of outcome.stdout.split('\n')) {
+    if (row.trim() === '') continue;
+    const [parentField = '', committer = '', ...subject] = row.split('\u001f');
+    if (!/^\d+$/.test(committer)) continue;
+    const parents = parentField.split(' ').filter((p) => p !== '').length;
+    commits += 1;
+    if (parents > 1) merges += 1;
+    days.add(new Date(Number(committer) * 1000).toISOString().slice(0, 10));
+    const pr = pullRequestOf(subject.join('\u001f'), parents);
+    if (pr !== null) pullRequests.add(pr);
+  }
+  return { commits, merges, days: days.size, pullRequests: pullRequests.size };
 }
 
 /**
@@ -284,6 +483,42 @@ export function contentAt(sha: string, repoPath: string, cwd: string): string | 
   // before it can contribute anything to one.
   if (!SHA.test(sha)) return null;
   return git(['show', `${sha}:${repoPath}`], cwd);
+}
+
+/**
+ * The full sha of the commit `ref` names in this checkout, or `null` when the
+ * checkout does not have it.
+ *
+ * `trazum check --base` (#785) reads the base branch from the clone the job
+ * already has, and never fetches: a commit that is not here is reported as
+ * not here, with what would bring it, and is never stood in for by the
+ * working tree. A ref that starts with a dash is refused before git sees it,
+ * because git would read it as an option. Unable to run git at all throws,
+ * for the reason `revisionsFor` does.
+ */
+export function commitOf(ref: string, cwd: string, spawn?: SpawnLike): string | null {
+  if (ref === '' || ref.startsWith('-')) return null;
+  const outcome = runGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd, spawn);
+  if (!outcome.ran) throw new GitUnavailableError(outcome.detail);
+  const sha = outcome.stdout?.trim() ?? '';
+  return SHA.test(sha) ? sha : null;
+}
+
+/**
+ * Every file under `repoPath` at a commit, as paths from the repository root,
+ * or `null` when git could not answer.
+ *
+ * `repoPath` is relative to the repository root and `cwd` is that root; an
+ * empty `repoPath` means the whole tree. A file path lists that one file when
+ * it is there. NUL-separated output, so a name holding a newline is one name.
+ */
+export function filesAt(sha: string, repoPath: string, cwd: string): string[] | null {
+  if (!SHA.test(sha)) return null;
+  const args = ['ls-tree', '-r', '-z', '--name-only', '--full-tree', sha];
+  if (repoPath !== '') args.push('--', repoPath);
+  const out = git(args, cwd);
+  if (out === null) return null;
+  return out.split('\u0000').filter((name) => name !== '');
 }
 
 /**

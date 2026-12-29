@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -63,12 +63,12 @@ const bench = ({ trazum } = {}) => {
   return { dir, transcript, bin, cache: join(dir, 'cache') };
 };
 
-const run = (b, args, input) =>
+const run = (b, args, input, env = {}) =>
   spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf8',
     input: JSON.stringify(input),
     timeout: 30000,
-    env: { ...SPAWN_ENV, TRAZUM_BIN: b.bin, TRAZUM_STATUSLINE_CACHE: b.cache },
+    env: { ...SPAWN_ENV, TRAZUM_BIN: b.bin, TRAZUM_STATUSLINE_CACHE: b.cache, ...env },
   });
 
 const payload = (b, extra = {}) => ({
@@ -106,6 +106,24 @@ describe('the Claude Code status line', () => {
     assert.match(out, /\$\d+\.\d{4}/, 'no cost in the line');
     assert.match(out, /2 calls/, 'the two requests were not collapsed to one figure');
     assert.match(out, /cache \d+%/, 'the cache hit rate is gone');
+  });
+
+  it('counts the session’s subagents, whose transcripts are not the one Claude Code names', () => {
+    /*
+      Claude Code writes each subagent's transcript into a folder named after
+      the session, and `transcript_path` is only the session's own. The line
+      left every subagent out: a quarter of the cost on this repository's own
+      sessions.
+    */
+    const b = bench();
+    const agents = join(b.transcript.replace(/\.jsonl$/, ''), 'subagents', 'workflows', 'wf_1');
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(join(agents, 'agent-a.jsonl'), assistantLine('req-sub-1', 10) + '\n');
+    writeFileSync(join(agents, 'agent-a.meta.json'), '{}');
+
+    const refresh = run(b, ['--refresh'], payload(b));
+    assert.equal(refresh.status, 0, refresh.stderr);
+    assert.match(run(b, [], payload(b)).stdout, /3 calls/, 'the subagent’s call is not in the line');
   });
 
   it('never computes: the status line does not run trazum at all', () => {
@@ -157,6 +175,100 @@ describe('the Claude Code status line', () => {
     assert.match(script, /\.tmp['"]? && mv /, 'the cache is written in place rather than renamed into place');
   });
 
+  describe('the plan’s limits, as Claude Code sends them (#823)', () => {
+    /*
+      Claude Code hands the status line `rate_limits` on a Pro, Max or Ultra
+      plan, or behind a gateway that sets a spend limit: each window's
+      `used_percentage` and its `resets_at` in epoch seconds
+      (https://code.claude.com/docs/en/statusline, read on 2026-11-20). On a
+      subscription the question is when the window runs out, not what a call
+      cost. The line shows what was sent and nothing else: no table of plan
+      limits, no counter worked out from tokens. Times are read in UTC here so
+      the clock the line prints is the one the test expects.
+    */
+    // 2100-01-01T00:00Z, a Friday; the next day; and 2100-02-01.
+    const FIVE = 4102444800;
+    const SEVEN = 4102531200;
+    const MONTH = 4105123200;
+    const UTC = { TZ: 'UTC' };
+    const plan = (rate_limits) => (b) => payload(b, { rate_limits });
+
+    it('shows each window Claude Code sent, how much is used and when it resets', () => {
+      const b = bench();
+      const out = run(
+        b,
+        [],
+        plan({
+          five_hour: { used_percentage: 23.5, resets_at: FIVE },
+          seven_day: { used_percentage: 41.2, resets_at: SEVEN },
+          spend_limit: { used_percentage: 112.4, resets_at: MONTH, used_usd: 562, limit_usd: 500, period: 'monthly' },
+        })(b),
+        UTC,
+      ).stdout;
+      assert.equal(
+        out,
+        'Sonnet  $0.0123 (Claude Code)  |  5h 23%, resets 00:00 · 7d 41%, resets Sat 00:00 · spend 112% of $500/month, resets Feb 1',
+      );
+    });
+
+    it('beside Trazum’s own figure, once the hook has computed it', () => {
+      const b = bench();
+      const input = plan({ five_hour: { used_percentage: 80, resets_at: FIVE } })(b);
+      assert.equal(run(b, ['--refresh'], input, UTC).status, 0);
+      const out = run(b, [], input, UTC).stdout;
+      assert.match(out, /^Sonnet {2}\$\d+\.\d{4} · 2 calls · cache \d+%.* {2}\| {2}5h 80%, resets 00:00$/);
+    });
+
+    it('shows no plan figure when Claude Code sends none: an API key, or before the first response', () => {
+      const b = bench();
+      for (const input of [payload(b), plan({})(b), plan(null)(b)]) {
+        assert.equal(run(b, [], input, UTC).stdout, 'Sonnet  $0.0123 (Claude Code)', `a plan figure from ${JSON.stringify(input.rate_limits)}`);
+      }
+    });
+
+    it('shows only the windows that were sent, and none whose reset has passed', () => {
+      const b = bench();
+      const out = run(
+        b,
+        [],
+        plan({
+          // Reset an hour ago: what it says about the window is no longer true.
+          five_hour: { used_percentage: 99, resets_at: Math.floor(Date.now() / 1000) - 3600 },
+          seven_day: { used_percentage: 12, resets_at: SEVEN },
+        })(b),
+        UTC,
+      ).stdout;
+      assert.equal(out, 'Sonnet  $0.0123 (Claude Code)  |  7d 12%, resets Sat 00:00');
+    });
+
+    it('works nothing out: a window without its percentage or its reset is not shown', () => {
+      const b = bench();
+      const out = run(
+        b,
+        [],
+        plan({
+          five_hour: { resets_at: FIVE },
+          seven_day: { used_percentage: '41', resets_at: SEVEN },
+          spend_limit: { used_percentage: 50, used_usd: 250, limit_usd: 500 },
+        })(b),
+        UTC,
+      ).stdout;
+      assert.equal(out, 'Sonnet  $0.0123 (Claude Code)', 'a window shown from less than Claude Code sends for it');
+    });
+
+    it('rounds a window down, so one at 99.6% is not shown as used up', () => {
+      const b = bench();
+      const out = run(b, [], plan({ five_hour: { used_percentage: 99.6, resets_at: FIVE } })(b), UTC).stdout;
+      assert.match(out, /5h 99%,/);
+    });
+
+    it('a spend limit without its figure in dollars says only how much of it is used', () => {
+      const b = bench();
+      const out = run(b, [], plan({ spend_limit: { used_percentage: 62.8, resets_at: MONTH } })(b), UTC).stdout;
+      assert.match(out, /\| {2}spend 62%, resets Feb 1$/);
+    });
+  });
+
   it('is documented onto the two hooks whose output is not context', () => {
     /**
      * `SessionStart` is the hook whose stdout Claude Code adds as context the
@@ -182,5 +294,57 @@ describe('the Claude Code status line', () => {
         `${where} wires the refresh to SessionStart, whose stdout the model is charged for`,
       );
     }
+  });
+});
+
+// GHSA-qrgc-pfrm-49qv: the cache lived in a shared /tmp directory that another
+// user could create first, plant links in, or write the status line's text to.
+describe('where the status line keeps its cache', () => {
+  it('is the user’s own cache directory by default, kept at 700', () => {
+    const b = bench();
+    const home = join(b.dir, 'home');
+    mkdirSync(home);
+    const env = { TRAZUM_STATUSLINE_CACHE: '', HOME: home, XDG_CACHE_HOME: '', TMPDIR: b.dir };
+    assert.equal(run(b, ['--refresh'], payload(b), env).status, 0);
+    const dir = join(home, '.cache', 'trazum', 'statusline');
+    assert.ok(existsSync(join(dir, 'sess-1.txt')), 'the cache is not under ~/.cache/trazum/statusline');
+    assert.equal(statSync(dir).mode & 0o777, 0o700, 'the cache directory is readable by others');
+    assert.ok(!existsSync(join(b.dir, 'trazum-statusline')), 'the cache still went to TMPDIR');
+  });
+
+  it('narrows a directory others can read to 700 before writing in it', () => {
+    const b = bench();
+    mkdirSync(b.cache, { mode: 0o777 });
+    chmodSync(b.cache, 0o777);
+    assert.equal(run(b, ['--refresh'], payload(b)).status, 0);
+    assert.equal(statSync(b.cache).mode & 0o777, 0o700);
+  });
+
+  it('writes nothing through a cache directory that is a link, and reads nothing from it', () => {
+    const b = bench();
+    const elsewhere = join(b.dir, 'elsewhere');
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, 'sess-1.txt'), 'planted');
+    symlinkSync(elsewhere, b.cache);
+
+    assert.equal(run(b, ['--refresh'], payload(b)).status, 0);
+    assert.deepEqual(readdirSync(elsewhere), ['sess-1.txt'], 'the refresh wrote through the link');
+    assert.doesNotMatch(run(b, [], payload(b)).stdout, /planted/, 'the status line read through the link');
+  });
+
+  it('drops control characters from what it prints', () => {
+    const b = bench();
+    mkdirSync(b.cache, { mode: 0o700 });
+    writeFileSync(join(b.cache, 'sess-1.txt'), '$1.0000\u001b]0;owned\u0007\u001b[2J');
+    const out = run(b, [], payload(b)).stdout;
+    assert.match(out, /\$1\.0000/);
+    assert.doesNotMatch(out, /[\u0000-\u001f\u007f]/, 'an escape sequence reached the terminal');
+  });
+
+  it('keeps a session id from naming a path outside the cache directory', () => {
+    const b = bench();
+    assert.equal(run(b, ['--refresh'], payload(b, { session_id: '../../escaped' })).status, 0);
+    assert.ok(!existsSync(join(b.dir, 'escaped.txt')), 'the session id climbed out of the cache directory');
+    assert.ok(readdirSync(b.cache).some((name) => name.endsWith('escaped.txt')));
   });
 });

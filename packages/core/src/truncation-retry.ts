@@ -1,4 +1,5 @@
 import { effectivePricing, multipliersFor } from './pricing.js';
+import { billedAt, promptSizeOf, webSearchUsdOf } from './billing.js';
 import { UNLABELLED } from './usage.js';
 import type { PricingCatalogue } from './pricing.js';
 import type { UsageRecord } from './usage.js';
@@ -90,15 +91,19 @@ export function createTruncationRetryTracker(options: TruncationRetryOptions): T
   const priceOf = (record: UsageRecord): number | null => {
     const model = catalogue.byId.get(record.model);
     if (!model) return null;
-    const { inputPerMTok, outputPerMTok } = effectivePricing(model, on);
-    const rates = multipliersFor(model);
+    const at = billedAt(record, on);
+    const how = promptSizeOf(record);
+    const { inputPerMTok, outputPerMTok } = effectivePricing(model, at, how);
+    // The same call, so a batch call's cache read is the Batch table's.
+    const rates = multipliersFor(model, at, how);
     const per = (count: number, rate: number): number => (count / 1_000_000) * rate;
     return (
       per(record.inputTokens, inputPerMTok) +
       per(record.cacheReadTokens, inputPerMTok * rates.cacheRead) +
       per(record.cacheWrite5mTokens, inputPerMTok * rates.cacheWrite5m) +
       per(record.cacheWrite1hTokens, inputPerMTok * rates.cacheWrite1h) +
-      per(record.outputTokens, outputPerMTok)
+      per(record.outputTokens, outputPerMTok) +
+      webSearchUsdOf(record, model)
     );
   };
 

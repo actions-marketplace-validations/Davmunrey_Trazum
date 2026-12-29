@@ -1,7 +1,7 @@
 {
   "name": "trazum-vscode",
   "displayName": "Trazum",
-  "version": "2.4.1",
+  "version": "3.0.6",
   "description": "What the prompt in front of you costs, counted on this machine, while you write it.",
   "license": "MIT",
   "author": "David Mu\u00f1oz Rey",
@@ -9,12 +9,12 @@
   "publisher": "Davmunrey",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Davmunrey/Trazum.git",
+    "url": "git+https://github.com/TrazumAPP/Trazum.git",
     "directory": "apps/vscode"
   },
   "homepage": "https://trazum.vercel.app",
   "bugs": {
-    "url": "https://github.com/Davmunrey/Trazum/issues"
+    "url": "https://github.com/TrazumAPP/Trazum/issues"
   },
   "categories": [
     "Other"
@@ -59,10 +59,10 @@
     "test": "npm run build && node --test test/*.test.js"
   },
   "dependencies": {
-    "@trazum/core": "2.4.1"
+    "@trazum/core": "3.0.6"
   },
   "devDependencies": {
-    "@types/node": "^26.5.1",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   },
   "icon": "icon.png"

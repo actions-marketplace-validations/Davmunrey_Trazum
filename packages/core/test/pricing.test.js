@@ -38,8 +38,19 @@ describe('pricing catalogue', () => {
       // Only where caching exists. A model whose provider has no prompt caching
       // has no minimum to clear, and demanding one would force a fictional
       // number into the catalogue to keep a test happy.
-      if (model.caching !== 'none') {
-        assert.ok(model.cacheMinTokens > 0, `${model.id} has no cache minimum`);
+      if (model.caching === 'unknown') {
+        // Caches, says so, and publishes no minimum: null, never a guess.
+        assert.equal(model.cacheMinTokens, null, `${model.id}: a minimum nobody published`);
+      } else if (model.caching !== 'none') {
+        // A known cache whose provider states no minimum (Moonshot, xAI) is
+        // null too, and only when the row tells the reader so: a null with no
+        // sentence is a minimum somebody forgot to read.
+        if (model.cacheMinTokens === null) {
+          assert.match(model.notes ?? '', /no minimum prefix length is published/,
+            `${model.id} has no cache minimum and does not say none is published`);
+        } else {
+          assert.ok(model.cacheMinTokens > 0, `${model.id} has no cache minimum`);
+        }
       } else {
         assert.equal(
           model.cacheMinTokens,
@@ -69,7 +80,6 @@ describe('pricing catalogue', () => {
       outputPerMTok: 15,
       contextWindow: 200_000,
       cacheMinTokens: 1024,
-      tier: 'sonnet',
       promo: { inputPerMTok: 2, outputPerMTok: 10, until: '2026-08-31' },
     };
 
@@ -239,10 +249,15 @@ describe('advisories', () => {
      * absence of one, and the fixed sentence advised all eight to consider
      * leaving caching off.
      */
-    const flat = MODELS.filter((m) => multipliersFor(m).cacheWrite5m <= 1);
+    // Where caching's mechanics are published: an 'unknown' mode, or a cache
+    // with no published minimum, gets no caching advice at all.
+    const flat = MODELS.filter(
+      (m) => multipliersFor(m).cacheWrite5m <= 1 && m.caching !== 'unknown' && m.cacheMinTokens !== null,
+    );
     assert.ok(flat.length > 0, 'no flat-write model in the catalogue, so this guard checks nothing');
 
-    const prompt = 'Analyse this contract with legal judgement. '.repeat(200);
+    // Long enough to clear every flat-write model's minimum: Gemini's is 4,096.
+    const prompt = 'Analyse this contract with legal judgement. '.repeat(600);
     let checked = 0;
     for (const model of flat) {
       const result = optimize(prompt, {
@@ -318,7 +333,7 @@ describe('advisories', () => {
     const seen = recommendTierDetailed(clear, 200);
     assert.equal(seen.simpleSignals >= seen.complexSignals + 2, true, `not a clear lead: ${JSON.stringify(seen)}`);
     assert.equal(seen.conflicted, false);
-    assert.equal(seen.tier, 'haiku');
+    assert.equal(seen.capability, 'small');
   });
 
   it('never halves a downgrade candidate that has no batch API', () => {
@@ -384,13 +399,13 @@ describe('advisories', () => {
   });
 
   it('the complexity heuristic tells simple tasks from complex ones', () => {
-    assert.equal(recommendTier('Translate this sentence into English.', 20), 'haiku');
+    assert.equal(recommendTier('Translate this sentence into English.', 20), 'small');
     assert.equal(
       recommendTier(
         'Analyse the architecture, design a migration and debug the agent step by step.',
         6000,
       ),
-      'opus',
+      'large',
     );
   });
 });

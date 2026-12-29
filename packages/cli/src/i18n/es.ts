@@ -4,6 +4,13 @@ import type { CliMessages } from './types.js';
 const count = (value: number): string => value.toLocaleString('es-ES');
 
 /** Un contador agrupado y su sustantivo, concordando. Ver `plural` en en.ts. */
+/** Un informe de ccusage de este tipo, y de qué es total cada una de sus filas. */
+const ccusageUnitEs = (report: 'daily' | 'weekly' | 'monthly' | 'session'): { report: string; whole: string } =>
+  report === 'daily' ? { report: 'diario', whole: 'un día entero' }
+  : report === 'weekly' ? { report: 'semanal', whole: 'una semana entera' }
+  : report === 'monthly' ? { report: 'mensual', whole: 'un mes entero' }
+  : { report: 'de sesiones', whole: 'una sesión entera' };
+
 const plural = (value: number, one: string, many = `${one}s`): string =>
   `${count(value)} ${value === 1 ? one : many}`;
 
@@ -13,11 +20,146 @@ const hace = (days: number | null): string =>
 
 
 /** Spanish catalogue. Mirrors `en.ts`; see that file for the contract. */
+/**
+ * What `trazum task`, `trazum filter` and the core's task analysis raise, in
+ * Spanish (#871). Keyed by the English text they are raised with, because the
+ * core has no locale; `i18n.test.js` reads every such text from the sources and
+ * fails on one with no entry here.
+ */
+const TASK_FILTER_ES: ReadonlyMap<string, string> = new Map(Object.entries({
+  // packages/cli/src/task.ts
+  'Unknown task action. Run trazum task --help.': 'Acción de task desconocida. Prueba con "trazum task --help".',
+  'Unsupported task option. Run trazum task --help.': 'Opción de task no admitida. Prueba con "trazum task --help".',
+  'Task options cannot be repeated except source flags.': 'Las opciones de task no se pueden repetir, salvo las de fuente.',
+  'A task option is missing its value.': 'A una opción de task le falta su valor.',
+  'At most 16 task sources are accepted.': 'Se aceptan como mucho 16 fuentes de tarea.',
+  'Task output exceeds the report limit; use a smaller complete task source.':
+    'La salida de task supera el límite del informe; usa una fuente de tarea completa más pequeña.',
+  'Wrong number of task input files. Run trazum task --help.':
+    'Número de ficheros de entrada de task equivocado. Prueba con "trazum task --help".',
+  'Provide at least one --claude-code or --codex file.': 'Indica al menos un fichero con --claude-code o --codex.',
+  // packages/cli/src/task-files.ts
+  'Input must be a bounded regular file, not a symlink or stream.':
+    'La entrada debe ser un fichero normal de tamaño acotado, no un enlace simbólico ni un flujo.',
+  'Input must be a regular file, not a symlink or stream.': 'La entrada debe ser un fichero normal, no un enlace simbólico ni un flujo.',
+  'Input changed while opening; retry after other edits finish.':
+    'La entrada cambió mientras se abría; vuelve a intentarlo cuando terminen las otras ediciones.',
+  'Input changed while reading; finish the task and retry with a stable transcript.':
+    'La entrada cambió mientras se leía; termina la tarea y vuelve a intentarlo con una transcripción estable.',
+  'Input was replaced while reading; retry after other edits finish.':
+    'La entrada se sustituyó mientras se leía; vuelve a intentarlo cuando terminen las otras ediciones.',
+  'Input must be UTF-8 text without NUL bytes.': 'La entrada debe ser texto UTF-8 sin bytes NUL.',
+  'Cannot read input; provide an existing, readable regular file without a symlink.':
+    'No se puede leer la entrada; indica un fichero normal que exista y se pueda leer, sin enlace simbólico.',
+  'Cannot create output; choose a new file in an existing writable directory.':
+    'No se puede crear la salida; elige un fichero nuevo en un directorio que exista y admita escritura.',
+  'Instructions must be a regular file owned by you, without symlinks or hard links.':
+    'Las instrucciones deben ser un fichero normal tuyo, sin enlaces simbólicos ni enlaces duros.',
+  'The managed policy block was edited or is malformed; review it manually before retrying.':
+    'El bloque de política gestionado se editó o está mal formado; revísalo a mano antes de volver a intentarlo.',
+  'Instructions would exceed the input limit.': 'Las instrucciones superarían el límite de entrada.',
+  'Instructions changed while preparing the policy; retry after other edits finish.':
+    'Las instrucciones cambiaron mientras se preparaba la política; vuelve a intentarlo cuando terminen las otras ediciones.',
+  'Cannot update instructions; choose an existing writable file in a writable directory.':
+    'No se pueden actualizar las instrucciones; elige un fichero que exista y admita escritura, en un directorio que también la admita.',
+  // packages/cli/src/filter.ts
+  'Store must be a real directory.': 'El almacén debe ser un directorio real.',
+  'Store must be owned by you and have mode 0700.': 'El almacén debe ser tuyo y tener el modo 0700.',
+  'Invalid recovery file.': 'Fichero de recuperación no válido.',
+  'Recovery integrity check failed.': 'Ha fallado la comprobación de integridad de la recuperación.',
+  'Invalid arguments. Run trazum filter --help.': 'Argumentos no válidos. Prueba con "trazum filter --help".',
+  'Expected a SHA-256 recovery identifier.': 'Se esperaba un identificador de recuperación SHA-256.',
+  'Pipe a tool log into stdin; interactive tools are not supported.':
+    'Pasa el log de una herramienta por la entrada estándar; las herramientas interactivas no se admiten.',
+  'Trazum: original could not be retained; passing log through unchanged.':
+    'Trazum: no se pudo guardar el original; el log pasa sin cambios.',
+  // packages/core/src/task-analysis.ts and task.ts
+  'Invalid task data. See the task workflow schema and limits.':
+    'Datos de tarea no válidos. Consulta el esquema y los límites del flujo de task.',
+  'Ambiguous Claude request identifiers across sessions. Supply separate session sources.':
+    'Identificadores de petición de Claude ambiguos entre sesiones. Indica fuentes de sesión separadas.',
+  'Duplicate task sources are not supported. Supply each session once.':
+    'No se admiten fuentes de tarea duplicadas. Indica cada sesión una sola vez.',
+  'Multiple sources from the same harness require explicit, disjoint sessions.':
+    'Varias fuentes del mismo agente necesitan sesiones explícitas y sin solapes.',
+  'Overlapping task sessions are not supported. Supply each session once.':
+    'No se admiten sesiones de tarea solapadas. Indica cada sesión una sola vez.',
+  'Task usage exceeds safe numeric limits.': 'El uso de la tarea supera los límites numéricos seguros.',
+  'No actionable repeated read, search or explicit failure evidence was found.':
+    'No se encontró ninguna prueba accionable de lecturas o búsquedas repetidas, ni de fallos explícitos.',
+}));
+
 export const es: CliMessages = {
   locale: 'es',
   numberLocale: 'es-ES',
 
-  help: (d, bold) => `${bold('trazum')}: reduce el coste de tus prompts sin perder lo que piden.
+  commandHelpMore: 'Todos los comandos, el fichero de configuración, los precios y los ejemplos: trazum --help',
+  taskFilter: {
+    taskHelp: (maxChars) => `Uso:
+  trazum task analyze --id <id> --type <tipo> --criterion <texto>
+    --claude-code <fichero> [--codex <fichero>] [--claude-code <fichero> ...]
+    [--outcome accepted|rejected|unknown --assessor <etiqueta>]
+    [--policy baseline|repeat-review-v1] [-o <informe-nuevo.json>]
+  trazum task policy <informe.json> [-o <politica-nueva.md>]
+  trazum task apply <informe.json> --instructions <fichero-existente>
+  trazum task revert --instructions <fichero-existente>
+  trazum task compare <antes.json> <despues.json> [-o <comparacion-nueva.json>]
+  trazum task evaluate --plan <plan.json> <antes.json> <despues.json>
+    [<antes.json> <despues.json> ...] [-o <evaluacion-nueva.json>]
+
+Analiza en local fuentes de tareas explícitas y completas de Claude Code y Codex.
+Repite las opciones de fuente para incluir sesiones de los dos agentes. No se
+recorre la carpeta personal, ni se usa la red, ni se llama a un proveedor, ni se
+instalan hooks, ni se ejecutan comandos. Hasta 16 fuentes y ${maxChars} caracteres
+en total. No partas una sesión entre varias fuentes ni importes la misma sesión
+más de una vez.
+Los informes y las comparaciones son JSON por defecto (también se acepta --json).
+El resultado y quien lo evalúa los declara quien llama; nunca se deducen del uso.
+Aplicar la política añade un bloque gestionado, pequeño y opcional, al fichero que elijas.
+Revisa el diff y haz tú una tarea comparable antes de comparar informes.
+Revertir quita solo el bloque exacto y sin cambios. Cierra otros editores mientras
+aplicas o reviertes. Los informes de salida que ya existen nunca se sobrescriben; los
+ficheros nuevos se crean con 0600.
+Evaluate mide pares emparejados, primero la línea base y luego la política, contra
+el listón del plan: cuántos pares como mínimo, cuánto deben bajar como mínimo los
+tokens por tarea aceptada y cuánto puede bajar como mucho la tasa de aceptación.
+Escribe el plan antes de las ejecuciones. Un par que no encaja se conserva en la
+salida con sus motivos y queda fuera de los totales.
+Los resultados de herramientas repetidos pueden ser intencionados. Una comparación
+por pares es una observación, no prueba de un ahorro causal, de la calidad de la tarea
+ni del margen de suscripción que queda.
+`,
+    filterHelp: `Uso:
+  trazum filter compact --recovery-dir <directorio-privado> [--stats]
+  trazum filter restore <sha256> --recovery-dir <directorio-privado>
+  trazum filter instructions                          imprime una guía de salida opcional
+
+Filtro de visualización experimental y opcional. Solo se compactan las líneas de
+log repetidas seguidas. Los errores y las líneas únicas se conservan. No es para
+ficheros de código ni para tuberías de datos.
+Usa pipefail de Bash para conservar el fallo del comando que produce el log.
+Los logs originales pueden contener datos sensibles: --recovery-dir acepta de forma
+explícita guardarlos en local. Borra ese directorio cuando ya no necesites los originales.
+Los recuentos de tokens son estimaciones, no medidas de facturación ni de cuota de suscripción.
+--stats escribe un registro JSON en stderr, sin contenido del log ni rutas de recuperación.
+`,
+    say: (message) => {
+      const fixed = TASK_FILTER_ES.get(message);
+      if (fixed !== undefined) return fixed;
+      const missing = /^Missing --([a-z-]+)\. Run trazum task --help\.$/.exec(message);
+      if (missing) return `Falta --${missing[1]}. Prueba con "trazum task --help".`;
+      const tooLong = /^Input exceeds (\d+) characters; use a smaller complete task source\.$/.exec(message);
+      if (tooLong) return `La entrada supera los ${tooLong[1]} caracteres; usa una fuente de tarea completa más pequeña.`;
+      return message;
+    },
+  },
+  help: (d, bold) => `${bold('trazum')}: lo que cuestan tus agentes de IA y tus llamadas a la API, leído de los logs de esta máquina.
+
+${bold('EMPIEZA AQUÍ')}
+  trazum bill                 Cada sesión de Claude Code, Codex y Gemini CLI de
+                              esta máquina, por agente, proyecto y modelo
+  trazum bill <log|dir>       Cualquier log de uso o export de proveedor que reconozca
+  trazum bill --by month      La misma factura, mes a mes (o día, semana)
 
 ${bold('USO')}
   trazum init [dir] [--dry-run | --yes]
@@ -31,9 +173,9 @@ ${bold('USO')}
   trazum verify <plan.json> --against <nuevo.jsonl|dir> [opciones]
   trazum profile <log.jsonl|dir> [opciones]
   trazum history <dir-de-informes-guardados> [opciones]
-  trazum connect <provider> [opciones]
+  trazum connect <proveedor> [opciones]
   trazum store [--prune] [opciones]
-  trazum watch [--once | --interval 15m] [opciones]
+  trazum watch [--once | --interval 15m] [--sessions] [--notify] [opciones]
   trazum serve [--port <n> | --socket <ruta>]
   trazum diff <antes> <después> [opciones]
   trazum diff --all <dir> <dir> [opciones]
@@ -46,33 +188,45 @@ ${bold('USO')}
   trazum schema <contrato>
   trazum rollup <documento...|dir> [--json] [--html-out <fichero>]
   trazum position <uso.jsonl>
-  trazum receipt <uso.jsonl|dir> [--stamp] [-o <fichero>]
-  trazum bill <fichero|dir> [--label <nombre>] [--stamp] [-o <fichero>]
+  trazum receipt <uso.jsonl> [--stamp] [--since <cuándo>] [--until <cuándo>] [-o <fichero>]
+  trazum bill [<fichero|dir>...] [--label <nombre>] [--no-label-from-project] [--receipt|--table] [--stamp] [-o <fichero>]
+              [--since <cuándo>] [--until <cuándo>] [--by day|week|month] [--pdf-out|--html-out|--markdown-out|--csv-out|--otlp-out|--prom-out <fichero>]
+              [--agent <nombre>] [--timezone <zona>] [--git-range <rango> [--delivery]]
+  trazum weekly [<fichero|dir>...] [--until <cuándo>] [--label <nombre>] [--notify] [-o <fichero>]
   trazum from-claude-code <fichero|dir> [--label <nombre>] [-o <fichero>]
+  trazum from-codex <fichero|dir> [--label <nombre>] [-o <fichero>]
+  trazum from-gemini-cli <fichero|dir> [--label <nombre>] [-o <fichero>]
   trazum from-otel <fichero|dir> [--label-from-service] [-o <fichero>]
   trazum from-litellm <fichero|dir> [-o <fichero>]
-  trazum from-anthropic <usage.json> [--label <name>] [--label-by-workspace <file>] [-o <file>]
-  trazum from-openai <usage.json> [--label <name>] [--label-by-project <file>] [-o <file>]
-  trazum from-openrouter <activity.json> [--label <name>] [--label-by-workspace <file>] [-o <file>]
-  trazum reconcile <receipt.json> --against <cost.json> [-o <file>]
+  trazum from-anthropic <usage.json> [--label <nombre>] [--label-by-workspace <fichero>] [-o <fichero>]
+  trazum from-openai <usage.json> [--label <nombre>] [--label-by-project <fichero>] [-o <fichero>]
+  trazum from-openrouter <activity.json> [--label <nombre>] [--label-by-workspace <fichero>] [-o <fichero>]
+  trazum from-ccusage <ccusage.json> [--label <nombre>] [--label-by-project <fichero>] [-o <fichero>]
+  trazum reconcile <receipt.json> --against <cost.json> [-o <fichero>]
   trazum from-helicone <fichero|dir> [-o <fichero>]
   trazum from-langsmith <fichero|dir> [-o <fichero>]
   trazum switch <uso.jsonl> --to <modelo> [--migration-usd <n>] [--cases <n>]
   trazum ownrate --gpu-usd-hour <n> --tokens-per-second <n> [--utilization <0-1>]
+  trazum model-pricing <managed-settings.json> --reviewed <AAAA-MM-DD> [-o <fichero>]
   trazum pulse [--max-stale-hours <n>]
+  trazum proactive [status|on|off] [--only <elemento,...>] [--dry-run | --yes] [--json]
+  trazum session-guard [status|install|uninstall] --warn <usd> --stop <usd> --on-cannot-tell <fail-open|fail-closed> [--dry-run | --yes]
+  trazum waste <transcripcion.jsonl> [--min-reads <n>] [--claude-md <fichero>] [--mcp-servers <a,b>] [--json]
   trazum bench [--workload <id>] [--record <fichero>] [--against <fichero> --max-ratio <n>] [--json]
   trazum write [--answers <fichero>] [--json] [-o <fichero>]
   trazum models
   trazum rules [--measure <dir>] [--level <safe|aggressive>]
-  trazum gateway <provider> --on-cannot-tell <fail-open|fail-closed>
-  trazum experiment <log> --a <label> --b <label> --min-outcomes <n>
-  trazum quality <log> --label <name> --at <iso> [--gate]
+  trazum gateway <proveedor> --on-cannot-tell <fail-open|fail-closed> [--metrics-port <n>]
+  trazum experiment <log> --a <etiqueta> --b <etiqueta> --min-outcomes <n>
+  trazum quality <log> --label <nombre> --at <iso> [--gate]
   trazum semantic <prompt> [--yes]
   trazum commitment <log> --floor <usd> --discount <pct> [--months 12]
-  trazum report <log> --year <yyyy>
+  trazum report <log> --year <aaaa>
   trazum owners <log>
   trazum ladder <log>
   trazum feedback
+  trazum filter compact|restore|instructions [--recovery-dir <directorio>]
+  trazum task analyze|policy|apply|revert|compare [--help]
   trazum --version
 
 ${bold('OPCIONES DE init')}
@@ -139,6 +293,10 @@ ${bold('OPCIONES DE receipt')}
                               estándar, así que una redirección escribe un
                               documento y no un documento con un resumen
                               pegado delante.
+  --since <cuándo>            El periodo que cubre el recibo, como lo toma
+  --until <cuándo>            bill: un día UTC, una marca de tiempo, 30d o
+                              "now". Las llamadas sin marca de tiempo quedan
+                              fuera y se nombran como hueco undated-excluded.
   --pricing <fichero>         Lo precia con tu propia tarjeta de precios en
                               vez de con el catálogo incluido.
   --pricing-live              Lo precia con tarifas en vivo vía OpenRouter.
@@ -202,49 +360,60 @@ ${bold('OPCIONES DE ownrate')}
   en trazum.config.json, de modo que el modelo que tú mismo sirves sea una
   fila de primera en cada informe, tasado por ti y marcado como tal.
 
+${bold('OPCIONES DE model-pricing')}
+  --reviewed <AAAA-MM-DD>     Cuándo se comprobaron las tarifas contra el
+                              contrato por última vez. Obligatorio.
+  -o, --out <fichero>         Escribe el overlay ahí en vez de en stdout.
+
+  Las tarifas contratadas que tu organización dio a Claude Code en su ajuste
+  gestionado modelPricing, como overlay para --pricing, para que las cifras
+  de Trazum coincidan con las que muestra Claude Code. Lo que la tabla no
+  puede decir, lotes y modo rápido, conserva la cifra del catálogo y se
+  nombra por modelo.
+
 ${bold('OPCIONES DE reconcile')}
-  --against <archivo>         El informe de costes del proveedor: el
+  --against <fichero>         El informe de costes del proveedor: el
                               GET /v1/organizations/cost_report de Anthropic o
                               el GET /v1/organization/costs de OpenAI, que se
                               distinguen por su forma.
-  -o, --out <archivo>         Escribe la comparacion ahi en vez de en stdout.
+  -o, --out <fichero>         Escribe la comparación ahí en vez de en stdout.
 
-  Lo que Trazum calculo junto a lo que el proveedor facturo, nunca sumado:
+  Lo que Trazum calculo junto a lo que el proveedor facturó, nunca sumado:
   dos tablas de precios en una sola cifra es como un informe se vuelve
   silenciosamente falso. Descarga el de Anthropic con group_by[]=description
   y el de OpenAI con group_by[]=line_item, y la diferencia queda atribuida -
   lo que ninguna tarifa por token cubre, y en Anthropic lo que fue batch -
-  dejando un resto que es la unica cifra que merece discusion. El informe de
-  OpenAI nunca nombra batch, asi que ahi se queda dentro del resto y la
-  ejecucion lo dice. Las ventanas deben coincidir o no se compara nada, y una
+  dejando un resto que es la única cifra que merece discusión. El informe de
+  OpenAI nunca nombra batch, así que ahí se queda dentro del resto y la
+  ejecución lo dice. Las ventanas deben coincidir o no se compara nada, y una
   moneda sin tipo de cambio se rechaza en vez de convertirse.
 
 ${bold('OPCIONES DE from-anthropic')}
   --label <nombre>            El proyecto al que pertenece este uso. El
                               proveedor no conoce tus nombres de proyecto.
-  -o, --out <archivo>         Escribe el log de uso ahi en vez de en stdout.
+  -o, --out <fichero>         Escribe el log de uso ahí en vez de en stdout.
 
-  El informe de uso de Anthropic, leido como log. Lo descargas tu con tu propia
-  credencial de admin; esto lee la respuesta, asi que Trazum nunca sostiene una
+  El informe de uso de Anthropic, leído como log. Lo descargas tú con tu propia
+  credencial de admin; esto lee la respuesta, así que Trazum nunca sostiene una
   clave de proveedor. Pide group_by[]=model, porque una fila sin modelo no se
   puede cobrar, y group_by[]=service_tier, porque batch se factura con
-  descuento y cobrarlo a tarifa de catalogo inflaria la factura. Las filas de
-  cualquier otro tramo se quedan fuera y se cuentan, las busquedas web se
-  cuentan y nunca se cobran por token, y has_more avisa de que falta pagina.
+  descuento y cobrarlo a tarifa de catálogo inflaría la factura. Las filas de
+  cualquier otro tramo se quedan fuera y se cuentan, las búsquedas web se
+  cuentan y nunca se cobran por token, y has_more avisa de que falta página.
 
 ${bold('OPCIONES DE from-openai')}
   --label <nombre>            El proyecto al que pertenece este uso. El
                               proveedor no conoce tus nombres de proyecto.
-  --label-by-project <archivo> Una etiqueta por id de proyecto, como array JSON
+  --label-by-project <fichero> Una etiqueta por id de proyecto, como array JSON
                               de {"project": "proj_…", "label": "nombre"}.
                               Coincidencia exacta; --label es el respaldo.
-  -o, --out <archivo>         Escribe el log de uso ahi en vez de en stdout.
+  -o, --out <fichero>         Escribe el log de uso ahí en vez de en stdout.
 
-  El informe de uso de OpenAI, leido como log, con el mismo arreglo que
+  El informe de uso de OpenAI, leído como log, con el mismo arreglo que
   from-anthropic: tu curl, tu clave de admin, y esto lee la respuesta. Pide
   group_by[]=model, porque una fila sin modelo no se puede cobrar, y
   group_by[]=batch, porque un trabajo por lotes se factura con descuento y
-  cobrarlo a tarifa de catalogo inflaria la factura. Cualquier tramo de
+  cobrarlo a tarifa de catálogo inflaría la factura. Cualquier tramo de
   servicio que no sea default se queda fuera y se nombra. Los tokens de audio
   e imagen nunca se cobran a tarifa de texto: una fila que los trae se reduce
   a su parte de texto y el resto se cuenta donde puedas verlo.
@@ -252,34 +421,130 @@ ${bold('OPCIONES DE from-openai')}
 ${bold('OPCIONES DE bill')}
   --label <nombre>            El proyecto al que pertenece este uso, para las
                               formas que lo admiten.
-  --stamp                     Sella el recibo con la hora en que se escribio.
-  -o, --out <archivo>         Escribe el recibo ahi en vez de en stdout.
+  --since <cuándo>            Factura solo las llamadas de este periodo: un día
+  --until <cuándo>            UTC (2026-10-01), una marca ISO 8601 completa,
+                              una ventana relativa (30d, 24h) o "now". Un día
+                              solo significa el día entero. Las llamadas sin
+                              marca de tiempo no se pueden situar y quedan
+                              fuera, contadas en el recibo como hueco, nunca
+                              tiradas en silencio.
+  --by <day|week|month>       Reparte el extracto por día UTC, semana ISO (de
+                              lunes a domingo) o mes. Sin él, una factura que
+                              abarca dos meses o más se reparte por mes.
+  --timezone <zona>           Corta esos días, y un día suelto de --since/--until,
+                              en esta zona IANA (Europe/Madrid) en vez de UTC. El
+                              extracto dice cuál. No con --otlp-out,
+                              --prom-out, --markdown-out, --html-out, --pdf-out ni un
+                              --csv-shape distinto de slice: cortan los días en UTC.
+  --agent <nombre>            Factura solo los registros de un agente de código:
+                              claude-code, codex o gemini-cli. Un log suelto o una
+                              exportación de proveedor no pertenece a ningún agente
+                              y queda fuera, contado.
+  --git-range <rango>         En vez de una factura, dice qué se registró en las
+                              sesiones de Claude Code de este repositorio entre la
+                              primera hora de autor y la última de commit del
+                              rango (main..HEAD), ejecutado desde el repositorio.
+                              Solo entran en la cifra las sesiones que empezaron y
+                              terminaron dentro del periodo; las que cruzaron un
+                              extremo se nombran y cuentan aparte. Es todo lo
+                              gastado entonces en este repositorio, no el coste
+                              del cambio. No con --since, --until, --label ni salida.
+  --delivery                  Con --git-range, dice además qué muestra git local que
+                              llegó en el mismo rango (commits, pull requests con
+                              número en un asunto, días con un commit) y divide la
+                              cifra por cada uno. Solo recuentos: no se lee ningún
+                              nombre, mensaje ni hash. Un promedio del periodo, no
+                              lo que costó un commit o una pull request.
+  --otlp-out <fichero>        Escribe además la factura como métricas OpenTelemetry
+                              (JSON OTLP/HTTP): por día UTC cerrado, coste, tokens
+                              y llamadas por proyecto, modelo y agente, y lo que no
+                              se pudo cobrar como métrica aparte. Cada punto de coste
+                              dice que es equivalente a API, no lo que pagó un plan.
+                              Hoy, y un día que corta la ventana --since/--until, no
+                              son puntos: el recurso dice cuáles y qué contenían.
+                              Trazum escribe el fichero; tu pipeline lo envía.
+  --prom-out <fichero>        Escribe además las mismas métricas en el formato de
+                              texto de Prometheus, para el textfile collector del
+                              node exporter: una serie por día UTC cerrado (su
+                              etiqueta trazum_day), sin timestamps, sin enviar nada.
+  --stamp                     Sella el recibo con la hora en que se escribió.
+  -o, --out <fichero>         Escribe el recibo ahí en vez de en stdout.
+
+  Sin ruta, lee las carpetas de sesiones de cada agente que encuentra:
+  Claude Code (~/.claude/projects), Codex ($CODEX_HOME/sessions y
+  archived_sessions) y Gemini CLI (~/.gemini/tmp/*/chats), cada una nombrada
+  en stderr, y añade una tabla por agente cuando gastó más de uno.
 
   Una sola puerta. Lee un archivo o un directorio, reconoce la forma de cada
-  archivo por su propio texto - una transcripcion de Claude Code, spans OTel,
+  archivo por su propio texto - una sesión de Claude Code, Codex o Gemini CLI, spans OTel,
   un export de LiteLLM, Helicone o LangSmith, un informe de Anthropic, OpenAI
   u OpenRouter, o un log de uso plano - lo convierte con el mismo conversor
   que usa el comando dedicado, lo cobra y termina en el recibo. Un archivo
   que ninguna forma reclama se nombra, no se adivina; uno que reclaman dos se
   nombra como ambiguo y se deja en paz; un informe de costes de proveedor se
-  remite a reconcile. La linea de cada archivo dice cuantas filas quedaron
-  fuera, y el comando from-<forma> dedicado dice por que.
+  remite a reconcile. La línea de cada archivo dice cuántas filas quedaron
+  fuera, y el comando from-<forma> dedicado dice por qué.
+
+${bold('OPCIONES DE weekly')}
+  --until <cuándo>            Dónde termina la semana: un día UTC (2026-11-19,
+                              el día entero), una marca de tiempo, una ventana
+                              relativa o "now", el valor por defecto. La semana
+                              son los siete días anteriores, y se compara con
+                              la semana anterior a esa.
+  --label <nombre>            El proyecto al que pertenece este uso, para las
+                              formas que lo admiten.
+  --notify                    Muestra además una notificación de escritorio con
+                              una línea del resumen, la factura y su movimiento,
+                              con lo que tenga la plataforma (como watch
+                              --notify). Se dice, no es fatal, si no hay.
+  -o, --out <fichero>         Escribe el resumen ahí en vez de en stdout.
+
+  La semana en Markdown: la factura, qué se movió respecto a la semana
+  anterior y los tres cambios que conviene hacer primero. Lee lo que lee
+  bill y, sin ruta, las carpetas de sesiones de cada agente. Las dos semanas
+  son medidas, de los mismos logs y con la misma lista de precios. Los
+  cambios son proyecciones y lo dicen, cada uno junto a lo que costó su
+  carga de trabajo esta semana; trazum verify es lo que los mide después.
+  Cada importe en dólares y cada porcentaje se comprueba contra las facturas
+  de las dos semanas antes de escribir nada, y se rechaza un resumen con uno
+  que no esté ahí. No envía nada a ningún sitio: el archivo es la salida, y
+  la GitHub Action es la que lo publica.
 
 ${bold('OPCIONES DE from-openrouter')}
   --label <nombre>            El proyecto al que pertenece este uso.
-  --label-by-workspace <archivo> Una etiqueta por id de workspace, como array
+  --label-by-workspace <fichero> Una etiqueta por id de workspace, como array
                               JSON de {"workspace": "…", "label": "nombre"}.
                               Coincidencia exacta; --label es el respaldo.
                               Requiere el informe pedido con group_by=workspace.
-  -o, --out <archivo>         Escribe el log de uso ahi en vez de en stdout.
+  -o, --out <fichero>         Escribe el log de uso ahí en vez de en stdout.
 
   El informe de actividad de OpenRouter (GET /api/v1/activity, clave de
-  gestion, los ultimos treinta dias), leido como log de uso con los mismos
-  slugs de modelo que usa el overlay de precios de OpenRouter, asi que cientos
-  de modelos se pueden cobrar de golpe. Lo que OpenRouter cobro se imprime
+  gestión, los últimos treinta días), leído como log de uso con los mismos
+  slugs de modelo que usa el overlay de precios de OpenRouter, así que cientos
+  de modelos se pueden cobrar de golpe. Lo que OpenRouter cobró se imprime
   junto a la cifra de Trazum y nunca se suma a ella. Los tokens de razonamiento
-  se cuentan y no se anaden, porque el esquema no dice si el recuento de
+  se cuentan y no se añaden, porque el esquema no dice si el recuento de
   completado ya los incluye.
+
+${bold('OPCIONES DE from-ccusage')}
+  --label <nombre>            El proyecto al que pertenece este uso.
+  --label-by-project <fichero> Una etiqueta por proyecto tal como lo nombra
+                              ccusage, como array JSON de {"project": "…",
+                              "label": "nombre"}. Coincidencia exacta; --label
+                              es el respaldo. ccusage nombra proyectos en
+                              claude daily --instances y en claude session.
+  -o, --out <fichero>         Escribe el log de uso ahí en vez de en stdout.
+
+  El JSON que escribe ccusage --json (sus informes daily, weekly, monthly y
+  session, solo de Claude Code o de todos los agentes que encontró), leído como
+  log de uso: un registro por cada modelo de cada fila, valorado con el
+  catálogo. Lo que ccusage cobró por las mismas cuentas se imprime al lado,
+  modelo a modelo, y nunca se usa para valorar. Una fila es el total de un
+  día, una semana, un mes o una sesión, no una llamada. El nombre de un
+  proyecto, que es una ruta, solo se escribe como la etiqueta que tú le des.
+  Lee el archivo que recibe: no ejecuta ccusage. bill lee el mismo archivo y
+  cuenta sus filas como filas; el log que se escribe aquí se lee como
+  cualquier otro, y sus registros se cuentan como llamadas.
 
 ${bold('OPCIONES DE from-helicone')}
   -o, --out <fichero>         Escribe el log de uso ahí en vez de en stdout.
@@ -332,6 +597,27 @@ ${bold('OPCIONES DE from-otel')}
   puede saber" en vez de uno inventado. Los spans que no son de LLM se cuentan
   y se omiten, dicho en stderr.
 
+${bold('OPCIONES DE from-codex')}
+  --label <nombre>            Marca cada registro con una etiqueta.
+  -o, --out <fichero>         Escribe el uso normalizado en vez de stdout.
+
+  Lee un archivo o directorio de Codex indicado explícitamente, en local.
+  Solo contadores corroborados: colapsa duplicados y excluye uso ambiguo.
+  Los huecos se indican en stderr. Los precios son equivalentes API,
+  nunca tu factura de suscripción. El contenido de prompts se descarta.
+
+${bold('OPCIONES DE from-gemini-cli')}
+  --label <nombre>            Marca cada registro con una etiqueta.
+  -o, --out <fichero>         Escribe el uso normalizado en vez de stdout.
+
+  Lee archivos de sesión de Gemini CLI (~/.gemini/tmp/<proyecto>/chats, .jsonl,
+  y el .json antiguo de un solo documento), en local. Un registro por
+  respuesta que traía tokens; una respuesta reescrita se lee una vez. Los
+  tokens de razonamiento se valoran como salida y los resultados de
+  herramientas como entrada, como los factura Google. Los precios son
+  equivalentes API, no la factura de un nivel gratuito o un plan. Prompts,
+  respuestas, razonamientos y contenido de herramientas se descartan.
+
 ${bold('OPCIONES DE from-claude-code')}
   --label <nombre>            Marca cada registro con una etiqueta.
   --label-from-project        Etiqueta cada registro con el nombre del
@@ -346,6 +632,35 @@ ${bold('OPCIONES DE from-claude-code')}
   la conversión. Una llamada a la API se escribe como una línea por bloque de
   contenido, así que las líneas se colapsan por id de petición; lo colapsado o
   descartado se dice en stderr, nunca en silencio.
+
+${bold('OPCIONES DE proactive')}
+  status                      Qué habla primero, activo o apagado: la línea de
+                              estado y su hook Stop, un watch programado, el
+                              servidor MCP. Una línea cada uno. Es lo
+                              predeterminado y no escribe nada.
+  on                          Ofrece cada uno que esté apagado, dice qué archivos
+                              tocaría y cada línea que añadiría, y solo escribe
+                              tras un sí para ese elemento.
+  off                         Quita exactamente las líneas que añadió. Nada más
+                              cambia en esos archivos.
+  --only <elemento,...>       Limita a statusline, watch o mcp.
+  --dry-run                   Imprime cada archivo y cada línea, no escribe nada.
+                              Es lo que hace hasta que alguien dice que sí: sin
+                              terminal y sin --yes es un simulacro.
+  --yes                       Dice que sí a todos, sin preguntar.
+  --json                      El informe como datos. Ver docs/json-output.md.
+
+  Las tres cosas que Trazum puede decir sin que se lo pidan, apagadas hasta que
+  alguien las conecta a mano. Edita ~/.claude/settings.json, tu crontab y la
+  configuración MCP del proyecto donde se ejecuta (.mcp.json,
+  .cursor/mcp.json), y nada más. Un archivo que no puede leer, o un enlace
+  simbólico, se deja como está y se nombra. Una línea de estado ya configurada
+  nunca se reemplaza. No envía nada a ningún sitio: las tres leen archivos que
+  ya están en esta máquina.
+
+  Nunca inventa un presupuesto ni llena el almacén. Un watch sin almacén o sin
+  límite de gasto está "no listo", con el comando o la clave que lo dejaría
+  listo.
 
 ${bold('OPCIONES DE pulse')}
   --max-stale-hours <n>       Sale con 1 cuando algo que corre aquí lleva más
@@ -365,6 +680,49 @@ ${bold('OPCIONES DE pulse')}
   Nunca falla por una primera ejecución que nunca ocurrió (no hay cadencia
   contra la que ir tarde) ni por hasta dónde llegan las mediciones, que es un
   proveedor informando a su ritmo y no un trabajo que falló.
+
+${bold('OPCIONES DE session-guard')}
+  status                      Si el hook está en ~/.claude/settings.json, y con
+                              qué cifras. Es lo predeterminado; no escribe nada.
+  install                     Añade el hook a los eventos UserPromptSubmit y
+                              PreToolUse. Dice el archivo y cada línea antes, y
+                              solo escribe tras un sí.
+  uninstall                   Quita exactamente el hook que añadió.
+  check                       Lo que ejecuta el hook: lee la transcripción de la
+                              sesión, le pone precio con el catálogo incluido y
+                              avisa una vez, detiene (código de salida 2) o
+                              calla. No es para escribirlo a mano.
+  --warn <usd>                Avisa una vez por sesión con este coste equivalente
+                              en API.
+  --stop <usd>                Detiene la sesión con este coste. Mayor que --warn.
+  --on-cannot-tell <política> fail-open o fail-closed: qué pasa cuando no se
+                              puede saber el coste (sin transcripción, un modelo
+                              sin precio). Nunca cuenta el coste como cero.
+  --dry-run, --yes            Como en proactive.
+
+  No hay valor por defecto para los umbrales ni para la política: si falta uno,
+  el comando se niega y lo nombra. Toda cifra es coste equivalente en API, lo que
+  costaría el uso a los precios de lista de la API del proveedor, no lo que te
+  cobraron. Nada sale de esta máquina.
+
+${bold('OPCIONES DE waste')}
+  <transcripcion.jsonl>       La transcripción de una sesión de Claude Code. Se
+                              leen también las de sus subagentes, en la carpeta
+                              de al lado.
+  --min-reads <n>             Lista un fichero solo si se leyó al menos n veces
+                              (2 o más; por defecto 3). Elige lo que se lista,
+                              no lo que se cuenta.
+  --claude-md <fichero>       El CLAUDE.md que medir. Sin él, el CLAUDE.md del
+                              directorio donde corrió la sesión, si lo hay. Solo
+                              se lee su tamaño en bytes, nunca su contenido.
+  --mcp-servers <a,b>         Los servidores MCP que estaban cargados, cuando la
+                              transcripción no lo dice. Solo nombres.
+
+  Nombra un coste y lo valora al catálogo incluido, con los recuentos de esta
+  sesión: un fichero leído otra vez, un servidor MCP cargado y nunca llamado, un
+  CLAUDE.md que se paga en cada turno. Recomienda y no edita ningún fichero. Un
+  coste que no se puede calcular con lo que registra la transcripción se nombra
+  y no se valora. Toda cifra es coste equivalente en API, no lo que te cobraron.
 
 ${bold('OPCIONES DE bench')}
   --workload <id>             Ejecuta una sola carga estándar en vez de todas.
@@ -409,6 +767,25 @@ ${bold('OPCIONES DE rules')}
   "Inerte" se dice siempre sobre el corpus. Una regla que no encuentra nada en
   estos ficheros no ha demostrado no encontrar nada en ninguna parte.
 
+${bold('OPCIONES DE task')}
+  --id <id> --type <tipo>     Identifica una tarea y su tipo comparable.
+  --criterion <texto>        Declara el criterio de aceptación antes del cambio.
+  --claude-code <fichero>    Añade una sesión explícita de Claude Code; repetible.
+  --codex <fichero>          Añade una sesión explícita de Codex; repetible.
+  --outcome <valor>          accepted, rejected o unknown (por defecto unknown).
+  --assessor <etiqueta>      Obligatorio para un resultado accepted o rejected.
+  --policy <id>             baseline (por defecto) o repeat-review-v1.
+  --instructions <fichero>  Archivo local existente para apply o revert.
+  -o, --out <fichero-nuevo>  Crea un informe o política privados; no sobrescribe.
+  --json                    Los informes y comparaciones ya usan JSON por defecto.
+  Consulta task --help para analyze, policy, apply, revert y compare.
+  Máximo 400.000 caracteres entre fuentes. Nunca se infiere el éxito de la tarea.
+
+${bold('OPCIONES DE filter')}
+  --recovery-dir <directorio> Directorio privado; obligatorio para compact/restore.
+  --stats                    Solo compact: emite ahorro neto estimado en JSON por stderr.
+  trazum filter --help explica el filtro opcional (ayuda en inglés).
+
 ${bold('OPCIONES DE feedback')}
   (ninguna)
 
@@ -427,6 +804,11 @@ ${bold('OPCIONES DE gateway')}
                               juzgar una llamada: sin presupuesto, sin nada
                               medido, un modelo sin precio.
   --port <n> | --socket <p>   Dónde escuchar. Solo loopback, siempre.
+  --metrics-port <n>          Sirve lo que la pasarela ha contado desde que
+                              arrancó, en texto de Prometheus, en GET /metrics
+                              de este segundo puerto loopback. Apagado si no se
+                              da. Solo recuentos y coste a tarifa de lista,
+                              nunca un prompt.
   --log <uso.jsonl>           El log de uso contra el que se mide la política
                               de limits, leído una vez al arrancar, el mismo
                               flag que en serve, por la misma razón: el gasto
@@ -494,7 +876,7 @@ ${bold('OPCIONES DE commitment')}
   previsión.
 
 ${bold('OPCIONES DE report')}
-  --year <yyyy>               Obligatorio. Qué año montar.
+  --year <aaaa>               Obligatorio. Qué año montar.
   --json                      El registro como datos.
 
   Todo sale del almacén y de los planes que ya guardas: no se calcula nada
@@ -599,7 +981,7 @@ ${bold('OPCIONES DE optimize')}
                               el cambio, más los desajustes en ambos sentidos
                               (prompts mapeados sin tráfico, tráfico sin
                               prompt mapeado).
-  --from-log <usage.jsonl>    Mide las tres cifras de arriba desde un registro
+  --from-log <uso.jsonl>      Mide las tres cifras de arriba desde un registro
                               de uso en vez de teclearlas: llamadas reales,
                               tamaño de salida real, cuota de caché real y el
                               modelo al que fueron las llamadas. Rechaza los
@@ -668,6 +1050,16 @@ ${bold('OPCIONES DE check')}
                               comprobable pasa. Los presupuestos aplican por fichero como
                               siempre; el baseline necesita el repositorio entero y se
                               omite, diciéndolo.
+  --base <ref>                Pone además precio a cada prompt cambiado en ese commit y
+                              aquí: tokens, y su coste de entrada al mes con las
+                              llamadas al mes que "volumes" indica para su label, o por
+                              llamada si no indica ninguna. Cada cifra nombra su precio
+                              y el día en que se leyó. El commit se lee de esta copia
+                              con git y nunca se descarga; si no está, se dice.
+  --max-monthly-increase-usd <usd>
+                              Con --base: falla si los prompts con volumen indicado
+                              cuestan al mes más de estos dólares por encima de la
+                              base. Desactivado salvo que se pase.
 
   Pensado para CI: sale con código 1 si el prompt supera el presupuesto,
   así una plantilla que crece sin control rompe la build en vez de la factura.
@@ -772,6 +1164,12 @@ ${bold('OPCIONES DE profile')}
                               quien paga la factura. Las mismas cifras que
                               --json, con las salvedades tan visibles como
                               los totales a los que acompañan.
+  --pdf-out <fichero>         Escribe además el informe como PDF, para quien
+                              aprueba la factura y lee adjuntos, no
+                              terminales. Las cifras y salvedades del informe
+                              HTML, un pie en cada página, sin fuentes
+                              incrustadas, unos pocos kilobytes. bill también
+                              lo acepta.
   --csv-shape <forma>         Qué tabla escribe --csv-out: slice (por defecto),
                               day, hour o model-day (una fila por día y
                               modelo: dibuja la mezcla moviéndose). Una sola
@@ -802,6 +1200,13 @@ ${bold('OPCIONES DE plan')}
   --min-usd <n>               Deja fuera las acciones que valen menos de n
                               dólares. Cuántas quedaron fuera se dice, nunca
                               en silencio.
+  --edits                     Añade una edición a cada fichero de prompt que
+                              "labels" en trazum.config.json asigna a un
+                              label: el texto de las reglas safe, guardado por
+                              hash, sin escribirse. Solo ficheros que git
+                              sigue. No se proyecta ningún ahorro.
+  --reorder                   Con --edits: mueve los bloques estables delante
+                              del primer marcador antes de recortar.
   -o, --out <fichero>         Guarda el plan como JSON fechado, el fichero al
                               que "trazum verify" lo atará después.
   --markdown-out <fichero>    Escribe además el plan como Markdown, para un
@@ -861,6 +1266,19 @@ ${bold('OPCIONES DE watch')}
                               porque las URLs acaban en logs e historiales.
   --payload <fichero>         Evalúa un payload de uso que ya tengas, en vez
                               del almacén.
+  --sessions                  Vigila las sesiones que Claude Code, Codex y
+                              Gemini CLI guardan en esta máquina, las que
+                              \`bill\` lee sin ruta, en vez del almacén. No
+                              necesita configuración. Repite \`--sessions\` en
+                              cada ejecución: lleva su propio registro de lo
+                              que ya se reportó.
+  --notify                    Muestra además una notificación de escritorio de
+                              lo que acaba de cruzar: osascript en macOS,
+                              notify-send en Linux, un aviso de PowerShell en
+                              Windows, sin instalar nada. Lleva la frase que se
+                              imprime aquí y nada más. Desactivada salvo que la
+                              pidas; si la máquina no tiene ninguna, lo dice y
+                              los demás transportes siguen.
   --json                      La vuelta como datos: cruces, abstenciones, hueco.
 
   Evalúa los gates de gasto de tu configuración (maxUsd, maxDayUsd,
@@ -1041,6 +1459,9 @@ ${bold('FICHERO DE CONFIGURACIÓN')}
     labels    { "support-rag": "prompts/soporte.txt" }: qué fichero de prompt
               manda cada label del registro de uso, para que "trazum profile"
               lea el fichero y diga por qué falla una caché que falla
+    volumes   { "support-rag": 30000 }: llamadas al mes de una label que
+              "labels" asocia, para que "check --base" ponga precio a ese
+              prompt por meses. Un prompt sin volumen va por llamada, y se dice
     spend     { "maxUsd": 200, "byLabel": { "chat": 40 } }: presupuestos en
               dólares para "trazum profile". Una etiqueta con presupuesto y sin
               llamadas se informa como no medida, nunca como aprobada
@@ -1175,6 +1596,14 @@ ${bold('EJEMPLOS')}
       'esa ruta es un directorio, y este comando lee un fichero. Nombra el fichero de dentro, o usa un comando que recorra una carpeta.',
     fileNotReadable: (path) =>
       `${path}: sin permiso de lectura. Revisa el dueño y los permisos del fichero, y vuelve a ejecutarlo.`,
+    logIsDirectory: (path) =>
+      `${path} es un directorio, y este comando lee un registro de uso. trazum bill ${path} lee todos los registros de uso y sesiones de agentes de código que hay dentro.`,
+    logIsOtherShape: (path, shape, command, billPath) =>
+      `${path} son datos de ${shape}, no un registro de uso, así que este comando no encontraría ninguna llamada en él. trazum bill ${billPath} lo lee tal cual${command === null ? '.' : `, y trazum ${command} ${path} -o uso.jsonl escribe un registro de uso que este comando lee.`}`,
+    logIsAmbiguous: (path, shapes) =>
+      `${path} no es un registro de uso, y lo reclama más de una forma (${shapes}). Conviértelo con el comando from- de la que sea, y apunta este comando al registro de uso que escriba.`,
+    logIsCostReport: (path) =>
+      `${path} es un informe de costes de un proveedor, una factura y no uso, así que este comando no encontraría ninguna llamada en él. Ponlo junto a un recibo con trazum reconcile.`,
     livePricingFailed: (url: string, detail: string) =>
       `No se han podido cargar los precios en vivo desde ${url}: ${detail}. Los precios incluidos siguen ahí: quita --pricing-live para usarlos.`,
     optionNeedsValue: (name) => `La opción --${name} necesita un valor.`,
@@ -1187,7 +1616,7 @@ ${bold('EJEMPLOS')}
       `--${name} es una fracción entre 0 y 1 (recibido: ${raw}). La configuración rechaza el mismo valor de la misma forma.`,
     badLevel: (received) => `--level debe ser "safe" o "aggressive" (recibido: "${received}").`,
     allLabelsNeedsLog: () =>
-      '--all-labels ordena los prompts por tráfico medido, así que necesita --from-log <usage.jsonl>. Sin registro cada ahorro se multiplicaría por la misma suposición tecleada, lo que ordena los prompts por longitud y lo llama prioridad.',
+      '--all-labels ordena los prompts por tráfico medido, así que necesita --from-log <uso.jsonl>. Sin registro cada ahorro se multiplicaría por la misma suposición tecleada, lo que ordena los prompts por longitud y lo llama prioridad.',
     allLabelsNeedsMap: () =>
       '--all-labels lee el mapa "labels" de trazum.config.json (etiqueta a fichero de prompt) y esta config no tiene ninguno. Mapea al menos una carga a su prompt.',
     fromLogConflict: (flag) =>
@@ -1219,6 +1648,9 @@ ${bold('EJEMPLOS')}
       }. Contarlo ahí sería rechazado arriba o devolvería un número de otro tokenizador, y esta herramienta no va a llamar exacto a eso. Quita --exact-tokens y quédate con la estimación (que es honesta sobre serlo) o cuenta con las herramientas de ${
         provider === null ? 'ese modelo' : provider
       }.`,
+    exactTokensNoEncoding: (model, packageName, known) =>
+      `--exact-tokens no puede contar ${model} con exactitud: ${packageName} está instalado y no tiene tabla de rangos para él (tiene ${known}). ` +
+      'Contarlo con la tabla más parecida pondría la palabra exacto sobre una suposición. Quita --exact-tokens para la estimación, que dice cuánto se desvía.',
     exactTokensNeedsPackage: (model, packageName) =>
       `--exact-tokens puede contar ${model} de forma exacta, sin conexión y sin clave, pero ` +
       `necesita ${packageName}, que no está instalado. Es un paquete aparte porque sus tablas ` +
@@ -1234,6 +1666,10 @@ ${bold('EJEMPLOS')}
       `Opción desconocida --${name}. Este comando acepta: ${allowed}.`,
     unknownFlagDidYouMean: (name, suggestion) =>
       `Opción desconocida --${name}. ¿Querías decir --${suggestion}?`,
+    extraPositional: (command, limit, given, first) =>
+      `${command} lee ${limit === 1 ? 'una ruta' : `${limit} rutas`} y ha recibido ${given}, así que ${first} y`
+      + ' todo lo que va detrás se ignoraría. Un comodín del shell se expande en muchas rutas: pasa la'
+      + ` carpeta (trazum ${command} logs/) o ejecútalo una vez por fichero.`,
     diffNeedsTwoFiles: () =>
       'trazum diff necesita dos ficheros: trazum diff <antes> <después>.',
     cannotNegate: (name) => `--no-${name} no tiene sentido: --${name} lleva un valor.`,
@@ -1318,7 +1754,7 @@ ${bold('EJEMPLOS')}
         : `Sin escalar a un mes: ${days} días queda por debajo de la semana que un escalado necesita: menos de un ciclo semanal multiplica la parte del ciclo que pilló. Estas cifras cubren exactamente el periodo medido.`,
     perMonthSaving: (saving, pct) => `ahorro ${saving}/mes (${pct}%)`,
     beyondShortening: () => 'Además de acortar el prompt',
-    biggestLever: () => 'Empieza por aquí:',
+    biggestLever: () => 'Empieza por aquí',
     biggestLeverDetail: (title, amount, times) =>
       // El título conserva sus mayúsculas: pasarlo a minúsculas convertía
       // "Claude Opus 5" en "claude opus 5", un nombre de producto destrozado.
@@ -1328,7 +1764,7 @@ ${bold('EJEMPLOS')}
     diff: () => 'Diff',
     tokensOnlyHeading: (host) => `Qué ganas con esto en ${host}`,
     tokensOnlyWhy: (host) =>
-      `${host} cobra por suscripción, así que no hay factura que reducir ni cifra mensual que imprimir.`,
+      `${host} identifica la herramienta, no tu forma de pago. Se muestran tokens por defecto; el ahorro en factura es desconocido.`,
     tokensOnlyAsked: () => 'Costes ocultos porque has pedido solo tokens.',
     tokensSaved: (tokens) =>
       `${tokens} token${tokens === '1' ? '' : 's'} de vuelta, en cada llamada.`,
@@ -1337,9 +1773,9 @@ ${bold('EJEMPLOS')}
     windowUnmoved: (share, model, window) =>
       `${share} de la ventana de ${window} de ${model}, antes y después: este cambio es demasiado pequeño para moverla.`,
     beyondThisPromptTokensOnly: () =>
-      'Acortar un prompt es la palanca más pequeña que hay: medido en un prompt de soporte corriente, las reglas recuperan alrededor del 1% de una factura mensual. Si alguno de tus prompts va a una API de pago por uso, "trazum profile <usage.jsonl>" lee lo que el proveedor cobró de verdad y calcula las palancas que no son el prompt. Grabar ese registro son unas pocas líneas y nunca contiene texto del prompt.',
+      'Acortar un prompt es la palanca más pequeña que hay: medido en un prompt de soporte corriente, las reglas recuperan alrededor del 1% de una factura mensual. Si alguno de tus prompts va a una API de pago por uso, "trazum profile <uso.jsonl>" lee lo que el proveedor cobró de verdad y calcula las palancas que no son el prompt. Grabar ese registro son unas pocas líneas y nunca contiene texto del prompt.',
     beyondThisPrompt: () =>
-      'Acortar un prompt es la palanca más pequeña que hay: medido en un prompt de soporte corriente, las reglas recuperan alrededor del 1% de una factura mensual. En una API de pago por uso, lo que mueve del 60% al 80% es a qué modelo va la llamada, la Batch API, la caché de prompts, y lo que cuesta reenviar la conversación, y "trazum profile <usage.jsonl>" calcula las cuatro a partir de lo que el proveedor cobró de verdad. Grabar ese registro son unas pocas líneas y nunca contiene texto del prompt.',
+      'Acortar un prompt es la palanca más pequeña que hay: medido en un prompt de soporte corriente, las reglas recuperan alrededor del 1% de una factura mensual. En una API de pago por uso, lo que mueve del 60% al 80% es a qué modelo va la llamada, la Batch API, la caché de prompts, y lo que cuesta reenviar la conversación, y "trazum profile <uso.jsonl>" calcula las cuatro a partir de lo que el proveedor cobró de verdad. Grabar ese registro son unas pocas líneas y nunca contiene texto del prompt.',
     windowUse: (before, after, model, window) =>
       `Ventana de contexto: ${before} → ${after} de los ${window} tokens de ${model}, sitio que se lleva la conversación.`,
     tokensOnlyAskedFor: () =>
@@ -1397,6 +1833,7 @@ ${bold('EJEMPLOS')}
     diffTooLarge: (lines, max) =>
       `  Diff omitido: ${lines} líneas supera el límite de ${max}, y alinearlas costaría más memoria de lo que vale la respuesta.`,
     wroteTo: (path) => `Prompt optimizado escrito en ${path}`,
+    reportWritten: (path) => `Informe escrito en ${path}.`,
   },
 
   init: {
@@ -1686,7 +2123,7 @@ ${bold('EJEMPLOS')}
     problemsHeading: (label) => `${label}: esta escalera no va a hacer lo que parece`,
     problem: (kind, detail) =>
       kind === 'escalate-on-a-success'
-        ? `escalateOn nombra "${detail}", que "outcomes.success" declara como \u00c9XITO. Esta escalera paga dos veces por trabajo que ya funcion\u00f3, en cada llamada, con el aspecto exacto de una medida de ahorro.`
+        ? `escalateOn nombra "${detail}", que "outcomes.success" declara como \u00c9XITO. Esta escalera paga dos veces por trabajo que ya función\u00f3, en cada llamada, con el aspecto exacto de una medida de ahorro.`
         : kind === 'escalate-on-undeclared'
           ? `escalateOn nombra "${detail}", que "outcomes.values" no declara. Esta escalera no se dispara nunca, en silencio.`
           : kind === 'tiers-not-cheapest-first'
@@ -1723,6 +2160,9 @@ ${bold('EJEMPLOS')}
     },
     pointYourSdk: (where) =>
       `Apunta la URL base de tu SDK a ${where} y no cambies nada más. Habla el formato del propio proveedor, así que no hay cambios de código ni cliente nuevo.`,
+    badMetricsPort: (given) => `--metrics-port es "${given}". Da un número entero de 0 a 65535: el puerto loopback del que lee Prometheus.`,
+    metrics: (where) =>
+      `Recuentos para Prometheus en ${where}/metrics, desde que arrancó este proceso: llamadas, tokens, coste a tarifa de lista, rechazos y lo que no se pudo medir. No se envía nada y no lleva ningún prompt.`,
     credential: () =>
       'Tu credencial se reenvía intacta y nunca se lee, ni se guarda, ni se registra, ni se pone en una URL. Trazum no tiene ninguna clave aquí y no puede hacer una llamada propia a través de esto.',
     neverSubstitutes: () =>
@@ -1869,6 +2309,39 @@ ${bold('EJEMPLOS')}
       `Nada de lo de arriba dice si el candidato puede hacer el trabajo. Eso es una evaluación, no aritmética: ${routeCommand}`,
   },
 
+  modelPricing: {
+    noFile: () =>
+      'Nombra el fichero de ajustes que contiene modelPricing: trazum model-pricing <managed-settings.json> --reviewed AAAA-MM-DD',
+    noReviewed: () =>
+      '--reviewed AAAA-MM-DD es obligatorio: la fecha en que alguien comprobó estas tarifas contra el contrato por última vez. Un overlay de edad desconocida es peor que el catálogo incluido, cuya edad imprime cada informe.',
+    notFound: (file) => `${file} no es un fichero.`,
+    tooLarge: (file, bytes) => `${file} pasa de ${bytes} bytes, más de lo que cabe en un fichero de ajustes.`,
+    notJson: (file, detail) => `${file} no es JSON: ${detail}`,
+    skipped: (key, reason, detail) => {
+      switch (reason) {
+        case 'invalid':
+          return `"${key}" queda fuera: ${detail}. Claude Code también la descarta y conserva el resto.`;
+        case 'zero':
+          return `"${key}" queda fuera: tiene una tarifa de cero, y Trazum no tasa nada a cero. Sus llamadas siguen a precio de lista aquí.`;
+        case 'unknown-model':
+          return `"${key}" no es un modelo que el catálogo conozca, así que no se tasa nada con él. Si es un id de proveedor o de pasarela de un modelo Claude, añade la fila de ese modelo con el id del catálogo.`;
+        case 'duplicate':
+          return `"${key}" queda fuera: es el mismo modelo que "${detail}", cuya fila se usa. Trazum no puede tasar un modelo de dos maneras.`;
+      }
+    },
+    empty: () => 'Nada de la tabla llega a un modelo que Trazum tase, así que no se escribió ningún overlay.',
+    summary: (fromRows, fromMultiplier, multiplier) =>
+      `${fromRows} modelo(s) a las tarifas de tu tabla${multiplier === undefined ? '' : `, por ${multiplier}`}` +
+      (fromMultiplier > 0 ? `; ${fromMultiplier} modelo(s) Claude más a precio de lista por ${multiplier}.` : '.'),
+    batch: (models) =>
+      `Lotes: la tabla no tiene tarifa de lotes, así que ${models} modelo(s) conservan el descuento de lotes del catálogo sobre la nueva tarifa de entrada.`,
+    fastKept: (models) =>
+      `Modo rápido: un overlay no puede llevar una tarifa de modo rápido, así que estos conservan la publicada, sin tu tabla ni tu multiplicador: ${models}. Claude Code sí los aplica a los turnos rápidos.`,
+    usOnly: (models) =>
+      `Inferencia solo en EE. UU.: sin recargo sobre una fila, como lo aplica Claude Code: ${models}.`,
+    written: (file, models) => `Escrito un overlay de ${models} modelo(s) en ${file}. Úsalo con --pricing ${file}.`,
+  },
+
   ownrate: {
     missing: () =>
       'Los dos números los declaras tú: trazum ownrate --gpu-usd-hour <n> --tokens-per-second <n> [--utilization <0-1>]',
@@ -1887,10 +2360,45 @@ ${bold('EJEMPLOS')}
       `${lines} línea(s), ${usd} con precio. Cada cifra lleva la tarifa que la produjo y la fecha en que se revisó esa tarifa.`,
     unpriced: (models, calls) =>
       `${models} modelo(s) que el catálogo no precia, con ${calls} llamada(s): nombrados en los huecos del recibo y fuera del total, en vez de costados a cero.`,
+    unpricedRecords: (models, records) =>
+      `${models} modelo(s) que el catálogo no precia, con ${records} registro(s): nombrados en los huecos del recibo y fuera del total, en vez de costados a cero.`,
     unread: (count) => `${count} línea(s) del log no se pudieron leer, y el recibo lo dice.`,
     noClock: () =>
       'El log no lleva reloj, así que el recibo no está acotado en el tiempo y lo declara en vez de inventarse un periodo.',
+    undatedExcluded: (calls) =>
+      `${count(calls)} ${calls === 1 ? 'llamada no trae' : 'llamadas no traen'} marca de tiempo y no se ${calls === 1 ? 'puede' : 'pueden'} situar en este periodo, así que no ${calls === 1 ? 'está' : 'están'} en esta factura: el total es un suelo del periodo.`,
+    webSearch: (requests, usd) =>
+      `${count(requests)} ${requests === 1 ? 'búsqueda web, cobrada' : 'búsquedas web, cobradas'} por búsqueda además de los tokens: ${usd} del total.`,
+    unpricedWebSearch: (requests, models) =>
+      `${count(requests)} ${requests === 1 ? 'búsqueda web' : 'búsquedas web'} en ${models}, cuya lista de precios no publica una tarifa por búsqueda: fuera del total, que es un suelo para ${requests === 1 ? 'ella' : 'ellas'}.`,
     nothingToBill: () => 'Nada de este log se pudo precificar, así que el recibo no tiene líneas.',
+  },
+
+  fromCodex: {
+    noPath: () => 'from-codex necesita una ruta explícita: trazum from-codex ./sesiones',
+    notFound: (path) => `No se puede leer ${path}`,
+    noFiles: (path) => `No hay archivos JSONL en ${path}`,
+    noUsage: () => 'No hay uso de Codex atribuible. Revisa los huecos indicados; no se escribió un registro de coste cero.',
+    summary: (files, records, duplicates) => `${files} archivo(s) Codex, ${records} registro(s) corroborados, ${duplicates} instantáneas repetidas descartadas.`,
+    gaps: (missingModel, unsupported, unparseable) => `Huecos Codex: ${missingModel} sin contexto de modelo, ${unsupported} instantáneas no admitidas o sin corroborar, ${unparseable} líneas ilegibles. No son llamadas de coste cero.`,
+    caveat: () => 'La telemetría Codex se valora a tarifas API del catálogo, no como factura de suscripción. Totales restaurados, reinicios y deltas ambiguos quedan excluidos.',
+    written: (file) => `Registro normalizado escrito en ${file}`,
+  },
+
+  fromGeminiCli: {
+    noPath: () => 'from-gemini-cli necesita un archivo de sesión o un directorio: trazum from-gemini-cli ~/.gemini/tmp',
+    notFound: (path) => `No se puede leer ${path}`,
+    noFiles: (path) => `No hay archivos de sesión de Gemini CLI (.jsonl o .json) en ${path}`,
+    noUsage: () => 'Ninguna respuesta de Gemini CLI traía recuento de tokens. Revisa los huecos indicados; no se escribió un registro a coste cero.',
+    summary: (files, records, repeats) =>
+      `${files} archivo(s) de Gemini CLI, ${records} registro(s) de respuesta con tokens, ${repeats} línea(s) reescrita(s) leída(s) una sola vez.`,
+    gaps: (missingModel, unsupported, unparseable) =>
+      `Huecos de Gemini CLI: ${missingModel} respuesta(s) sin modelo, ${unsupported} con recuentos imposibles, ${unparseable} línea(s) ilegible(s). No son llamadas a coste cero.`,
+    remainder: (replies) =>
+      `${replies} respuesta(s) de Gemini CLI de un grabador antiguo guardaban un total mayor que sus partes; el resto se valora como salida, el lado más caro, en vez de descartarse.`,
+    caveat: () =>
+      'Las sesiones de Gemini CLI se valoran a tarifas API del catálogo. Con el nivel gratuito o un plan de Code Assist es un equivalente, no lo que pagaste. Los tokens de razonamiento se valoran como salida y los resultados de herramientas como entrada, como los factura Google.',
+    written: (file) => `Registro de uso normalizado escrito en ${file}`,
   },
 
   fromOtel: {
@@ -1916,150 +2424,367 @@ ${bold('EJEMPLOS')}
     notAReport: (file) =>
       `${file}: no es el JSON que devuelve un endpoint de costes, ni el de Anthropic ni el de OpenAI. Pasa el cuerpo de la respuesta entero.`,
     summary: (computed, billed, difference) =>
-      `Trazum calculo $${computed.toFixed(2)}; el proveedor facturo $${billed.toFixed(2)}. Diferencia: $${difference.toFixed(2)}.`,
-    notTokens: (usd) =>
-      `$${usd.toFixed(2)} de eso se factura por algo que ninguna tarifa por token cubre: busqueda web, ejecucion de codigo, uso de sesion. Trazum cobra tokens y nunca dijo cubrir esto.`,
-    batch: (usd) =>
-      `$${usd.toFixed(2)} es del tramo batch, que from-anthropic deja fuera en vez de cobrarlo a tarifa de catalogo.`,
+      `Trazum calculó $${computed.toFixed(2)}; el proveedor facturó $${billed.toFixed(2)}. Diferencia: $${difference.toFixed(2)}.`,
+    notTokens: (billed, computed) =>
+      `Se facturaron $${billed.toFixed(2)} por algo que no son tokens: búsqueda web, ejecución de código, uso de sesiones. La cifra de Trazum incluye $${computed.toFixed(2)} de búsquedas web y nada más de esto, así que $${(billed - computed).toFixed(2)} de la diferencia son cargos que nunca dijo cubrir.`,
+    batch: (billed, computed) =>
+      `Se facturaron $${billed.toFixed(2)} en el nivel batch; la cifra de Trazum incluye $${computed.toFixed(2)} de llamadas batch, cobradas a la tarifa batch de cada modelo. Los $${(billed - computed).toFixed(2)} que las separan salen de la diferencia.`,
+    splitUnknown: () =>
+      'Este recibo no dice cuánto costaron sus llamadas batch y sus búsquedas web (ningún recibo anterior a 2.7.5 lo dice), así que los cargos batch y no de tokens del proveedor se restaron enteros, como si Trazum no hubiera cobrado ninguno. Un recibo hecho con 2.7.4 sí cobró las llamadas batch, y entonces el resto se queda corto en ellas: vuelve a ejecutar trazum receipt y concilia ese.',
     remainder: (usd) =>
-      `Quedan $${usd.toFixed(2)}, y es la unica cifra aqui que merece discusion: los mismos tokens estandar cobrados de dos maneras, o uso que tu log nunca vio. Si es negativa, Trazum cobro mas de lo que te facturaron, que es una tarifa desactualizada en la direccion que te cuesta dinero.`,
+      `Quedan $${usd.toFixed(2)}, y es la única cifra aquí que merece discusión: los mismos tokens estándar cobrados de dos maneras, o uso que tu log nunca vio. Si es negativa, Trazum cobró más de lo que te facturaron, que es una tarifa desactualizada en la dirección que te cuesta dinero.`,
     notAttributable: () =>
-      'La diferencia no se puede atribuir: este informe no se agrupo por descripcion, asi que ninguna fila dice si fue tokens, una busqueda web o un batch. Anade group_by[]=description.',
+      'La diferencia no se puede atribuir: este informe no se agrupó por descripción, así que ninguna fila dice si fue tokens, una búsqueda web o un batch. Añade group_by[]=description.',
     notAttributableByLineItem: () =>
-      'La diferencia no se puede atribuir: este informe no se agrupo por line item, asi que ninguna fila dice a que fue el dinero. Anade group_by[]=line_item.',
+      'La diferencia no se puede atribuir: este informe no se agrupó por line item, así que ninguna fila dice a qué fue el dinero. Añade group_by[]=line_item.',
     batchNotSeparable: () =>
-      'Este informe nunca dice si una linea fue un trabajo por lotes, asi que el descuento de batch, si lo hay, esta dentro de ese resto y no fuera de el.',
+      'Este informe nunca dice si una línea fue un trabajo por lotes, así que el descuento de batch, si lo hay, está dentro de ese resto y no fuera de él.',
     unknownUnit: (usd) =>
-      `$${usd.toFixed(2)} del resto esta en line items cuya unidad es null: el informe dice que ninguna unidad aplica, asi que ni se cuenta como tokens ni como lo contrario. Se nombra aqui para que el resto no descanse sobre una unidad que nadie declaro.`,
+      `$${usd.toFixed(2)} del resto está en line items cuya unidad es null: el informe dice que ninguna unidad aplica, así que ni se cuenta como tokens ni como lo contrario. Se nombra aquí para que el resto no descanse sobre una unidad que nadie declaró.`,
     windowNotCovered: (fromComputed, toComputed, fromBilled, toBilled) =>
-      `No son la misma ventana. El recibo cubre de ${fromComputed} a ${toComputed}; el informe cubre de ${fromBilled} a ${toBilled}. Un recibo comparado con una factura de otros dias es una cifra equivocada bajo un titulo correcto, asi que no se comparo nada.`,
-    noBilledWindow: () => 'El informe de costes no tiene intervalos, asi que no hay ventana contra la que comparar.',
+      `No son la misma ventana. El recibo cubre de ${fromComputed} a ${toComputed}; el informe cubre de ${fromBilled} a ${toBilled}. Un recibo comparado con una factura de otros días es una cifra equivocada bajo un título correcto, así que no se comparó nada.`,
+    noBilledWindow: () => 'El informe de costes no tiene intervalos, así que no hay ventana contra la que comparar.',
     otherCurrency: (list) =>
-      `El informe trae ${list} ademas de USD. Sumar dos monedas en un total necesita un tipo de cambio, e inventarlo es justo lo que este producto existe para no hacer. No se comparo nada.`,
+      `El informe trae ${list} además de USD. Sumar dos monedas en un total necesita un tipo de cambio, e inventarlo es justo lo que este producto existe para no hacer. No se comparó nada.`,
     truncated: () =>
-      'El informe dice has_more: true, asi que la cifra facturada se queda una pagina corta y la diferencia sale menor de lo que es.',
+      'El informe dice has_more: true, así que la cifra facturada se queda una página corta y la diferencia sale menor de lo que es.',
     unreadableAmount: (count) =>
-      `${count} fila(s) traian un importe que no es un numero. Se cuentan, nunca se leen como cero: un cero encogeria la factura en silencio.`,
+      `${count} fila(s) traían un importe que no es un número. Se cuentan, nunca se leen como cero: un cero encogería la factura en silencio.`,
     written: (file) => `Escrito ${file}.`,
   },
 
   fromAnthropic: {
     noPath: () =>
-      'from-anthropic necesita el informe de uso que produjo tu propio curl: trazum from-anthropic usage.json --label facturacion',
+      'from-anthropic necesita el informe de uso que produjo tu propio curl: trazum from-anthropic usage.json --label facturación',
     notFound: (path) => `${path}: no encontrado`,
-    summary: (buckets, rows) => `${buckets} intervalo(s), ${rows} fila(s) de uso leida(s).`,
+    summary: (buckets, rows) => `${buckets} intervalo(s), ${rows} fila(s) de uso leída(s).`,
     unnamedModel: (count) =>
-      `${count} fila(s) no nombraron modelo y no estan en la salida: el informe no se agrupo por modelo, asi que nada en la fila dice que respondio. Anade group_by[]=model a la peticion.`,
+      `${count} fila(s) no nombraron modelo y no están en la salida: el informe no se agrupó por modelo, así que nada en la fila dice qué respondió. Añade group_by[]=model a la petición.`,
     nonStandardTier: (count) =>
-      `${count} fila(s) se facturaron en un tramo para el que una tarifa de catalogo no es la tarifa (batch, priority, flex) y no estan en la salida. Cobrarlas a la tarifa estandar inflaria la factura y pareceria correcto.`,
+      `${count} fila(s) se facturaron en un tramo que ninguna tarifa publicada aquí cubre (priority, flex, o batch en un modelo sin tarifa batch) y no están en la salida. Cobrarlas a la tarifa estándar sería adivinar sin forma de comprobarlo.`,
+    batchPriced: (count) =>
+      `${count} fila(s) corrieron en la Batch API y se cobran a la tarifa batch del modelo, la mitad de la estándar, como la publica la página de precios.`,
     tierUnknown: () =>
-      'El informe no nombro ningun tramo de servicio, asi que una fila batch y una estandar son indistinguibles aqui. Todo se leyo como estandar. Anade group_by[]=service_tier si parte de este uso va por lotes.',
+      'El informe no nombró ningún tramo de servicio, así que una fila batch y una estándar son indistinguibles aquí. Todo se leyó como estándar. Añade group_by[]=service_tier si parte de este uso va por lotes.',
+    fastPriced: (count) =>
+      `${count} fila(s) corrieron en modo rápido y se cobran con la tarifa rápida del propio modelo, como se cobraría una respuesta registrada con usage.speed "fast".`,
+    fastUnpriced: (count, models) =>
+      `${count} fila(s) corrieron en modo rápido en un modelo para el que Trazum no tiene tarifa rápida (${models}) y no están en la salida. La tarifa estándar queda muy por debajo de la del modo rápido, así que cobrarlas con ella dejaría la factura corta.`,
+    speedUnknown: (count) =>
+      `El informe no nombró ninguna velocidad, y ${count} fila(s) son de un modelo con modo rápido, que se factura más caro. Se leyeron como estándar. Añade group_by[]=speed si parte de este uso corrió en modo rápido.`,
+    usOnly: (count) =>
+      `${count} fila(s) corrieron con inference_geo "us" y se cobran al 1,1x publicado que la inferencia solo en EE. UU. factura en Claude 4.6 y posteriores.`,
+    usOnlyFloor: (count) =>
+      `${count} fila(s) corrieron con inference_geo "us" en un modelo para el que Trazum no tiene multiplicador de EE. UU. Se cobran a la tarifa global, así que su cifra es un suelo.`,
+    geoUnknown: (count) =>
+      `El informe no nombró ninguna geografía de inferencia, y ${count} fila(s) son de un modelo que factura la inferencia solo en EE. UU. a 1,1x. Se leyeron como globales. Añade group_by[]=inference_geo si algún workspace fija la inferencia en EE. UU.`,
     webSearch: (count) =>
-      `${count} peticion(es) de busqueda web estan en el informe y en ninguna linea de la salida: las herramientas de servidor se facturan por peticion, no por token, asi que ninguna tarifa por token llega a ellas.`,
+      `${count} búsqueda(s) web van con sus filas y se cobran por búsqueda, $10 por cada 1.000 en Claude, además de los tokens.`,
+    webSearchLeftOut: (count) =>
+      `${count} búsqueda(s) web estaban en filas que quedaron fuera arriba, así que tampoco están en ninguna factura.`,
     truncated: () =>
-      'El informe dice has_more: true. Esto es una pagina de varias y una factura hecha con ella se queda corta. Sigue next_page hasta que has_more sea false, y convierte cada pagina.',
+      'El informe dice has_more: true. Esto es una página de varias y una factura hecha con ella se queda corta. Sigue next_page hasta que has_more sea false, y convierte cada página.',
     unparseable: () =>
       'Eso no es el JSON que devuelve GET /v1/organizations/usage_report/messages. Pasa el cuerpo de la respuesta entero, no un campo suyo.',
     labelledByWorkspace: (count) =>
       `${count} fila(s) tomaron su etiqueta del mapeo de workspaces.`,
     unruledWorkspace: (count) =>
-      `${count} fila(s) traian un workspace que ninguna regla nombra. Conservan --label si lo diste y quedan sin atribuir si no: un workspace para el que nadie escribio una regla esta mejor sin atribuir que atribuido al vecino.`,
+      `${count} fila(s) traían un workspace que ninguna regla nombra. Conservan --label si lo diste y quedan sin atribuir si no: un workspace para el que nadie escribió una regla está mejor sin atribuir que atribuido al vecino.`,
     workspaceNotGrouped: () =>
-      'Diste un mapeo de workspaces y ninguna fila traia id de workspace, asi que el reparto que pediste no se hizo. O el informe no se agrupo por workspace o esta organizacion solo usa el de por defecto, y nada aqui puede distinguirlo. Anade group_by[]=workspace_id.',
+      'Diste un mapeo de workspaces y ninguna fila traía id de workspace, así que el reparto que pediste no se hizo. O el informe no se agrupó por workspace o esta organización solo usa el de por defecto, y nada aquí puede distinguirlo. Añade group_by[]=workspace_id.',
     rulesUnreadable: (file) =>
       `${file}: no se puede leer como mapeo de workspaces. Es un array JSON de {"workspace": "wrkspc_…" | null, "label": "nombre"}.`,
     ruleBad: (file, at) =>
-      `${file}: la entrada ${at} no es una regla. Cada una necesita "label" y "workspace", que puede ser null para el workspace por defecto pero no puede faltar: un campo que falta es una errata y null es una decision.`,
+      `${file}: la entrada ${at} no es una regla. Cada una necesita "label" y "workspace", que puede ser null para el workspace por defecto pero no puede faltar: un campo que falta es una errata y null es una decisión.`,
     rulesEmpty: (file) =>
-      `${file}: no hay reglas dentro. Pasaste --label-by-workspace para repartir algo, y un archivo vacio repartiria nada en silencio.`,
+      `${file}: no hay reglas dentro. Pasaste --label-by-workspace para repartir algo, y un archivo vacío repartiría nada en silencio.`,
     written: (file) => `Escrito ${file}.`,
   },
 
   fromOpenai: {
     noPath: () =>
-      'from-openai necesita el informe de uso que produjo tu propio curl: trazum from-openai usage.json --label facturacion',
+      'from-openai necesita el informe de uso que produjo tu propio curl: trazum from-openai usage.json --label facturación',
     notFound: (path) => `${path}: no encontrado`,
     summary: (buckets, rows, requests) =>
-      `${buckets} intervalo(s), ${rows} fila(s) de uso leida(s), que cubren ${requests} peticion(es).`,
+      `${buckets} intervalo(s), ${rows} fila(s) de uso leída(s), que cubren ${requests} petición(es).`,
     unnamedModel: (count) =>
-      `${count} fila(s) no nombraron modelo y no estan en la salida: el informe no se agrupo por modelo, asi que nada en la fila dice que respondio. Anade group_by[]=model a la peticion.`,
+      `${count} fila(s) no nombraron modelo y no están en la salida: el informe no se agrupó por modelo, así que nada en la fila dice qué respondió. Añade group_by[]=model a la petición.`,
     batch: (count) =>
-      `${count} fila(s) eran trabajos por lotes y no estan en la salida: batch se factura con descuento, y cobrarlo a tarifa de catalogo inflaria la factura y pareceria correcto.`,
+      `${count} fila(s) eran trabajos por lotes en un modelo para el que Trazum no tiene tarifa batch, y no están en la salida: batch se factura con descuento, y cobrarlo a la tarifa estándar inflaría la factura y parecería correcto.`,
+    batchPriced: (count) =>
+      `${count} fila(s) eran trabajos por lotes y se cobran a la tarifa batch del modelo, la mitad de la estándar, como la publica la página de precios.`,
     batchUnknown: () =>
-      'El informe nunca dijo si algo fue batch, asi que una fila por lotes y una estandar son indistinguibles aqui. Todo se leyo como estandar. Anade group_by[]=batch si parte de este uso va por lotes.',
+      'El informe nunca dijo si algo fue batch, así que una fila por lotes y una estándar son indistinguibles aquí. Todo se leyó como estándar. Añade group_by[]=batch si parte de este uso va por lotes.',
     nonDefaultTier: (count, tiers) =>
-      `${count} fila(s) estaban en un tramo de servicio para el que una tarifa de catalogo no es la tarifa (${tiers}) y no estan en la salida. El esquema no lista los tramos, asi que se nombran en vez de adivinarse.`,
+      `${count} fila(s) estaban en un tramo de servicio para el que Trazum no tiene tabla en ese modelo (${tiers}) y no están en la salida. La tarifa estándar no es la de ese tramo, y el esquema no lista los tramos, así que se nombran en vez de adivinarse.`,
+    serviceTierPriced: (count, tiers) =>
+      `${count} fila(s) corrieron en otro tramo de servicio (${tiers}) y se cobran con la tabla propia de ese tramo, como se cobraría una respuesta registrada que lo nombre.`,
     tierUnknown: () =>
-      'El informe no nombro ningun tramo de servicio. Todo se leyo como el tramo por defecto. Anade group_by[]=service_tier si parte de este uso corre en otro.',
+      'El informe no nombró ningún tramo de servicio. Todo se leyó como el tramo por defecto. Añade group_by[]=service_tier si parte de este uso corre en otro.',
     mixed: (rows, tokens, cacheWrites) =>
-      `${rows} fila(s) traian tokens de audio o imagen, para los que una tarifa de texto no es la tarifa. Cada una se redujo a su parte de texto; ${tokens} token(s) de audio e imagen no estan en ninguna linea de la salida${cacheWrites > 0 ? `, y ${cacheWrites} token(s) de escritura de cache de esas filas se quedaron fuera tambien, porque el informe no les da modalidad` : ''}.`,
+      `${rows} fila(s) traían tokens de audio o imagen, para los que una tarifa de texto no es la tarifa. Cada una se redujo a su parte de texto; ${tokens} token(s) de audio e imagen no están en ninguna línea de la salida${cacheWrites > 0 ? `, y ${cacheWrites} token(s) de escritura de caché de esas filas se quedaron fuera también, porque el informe no les da modalidad` : ''}.`,
+    cacheWrite12h: (tokens) =>
+      `${tokens} token(s) se escribieron en la caché de 12 horas. Esa escritura no tiene un precio publicado donde Trazum pueda leerlo, así que se quedan en el total del prompt a la tarifa de entrada normal: la cifra de esos tokens es un suelo.`,
     unsplit: (count) =>
-      `${count} fila(s) traian tokens de audio o imagen y ningun desglose de texto por el que reducirlas, y no estan en la salida. Cobrarlas a tarifa de texto seria adivinar.`,
+      `${count} fila(s) traían tokens de audio o imagen y ningún desglose de texto por el que reducirlas, y no están en la salida. Cobrarlas a tarifa de texto sería adivinar.`,
     truncated: () =>
-      'El informe dice has_more: true. Esto es una pagina de varias y una factura hecha con ella se queda corta. Sigue next_page hasta que has_more sea false, y convierte cada pagina.',
+      'El informe dice has_more: true. Esto es una página de varias y una factura hecha con ella se queda corta. Sigue next_page hasta que has_more sea false, y convierte cada página.',
     unparseable: () =>
       'Eso no es el JSON que devuelve GET /v1/organization/usage/completions. Pasa el cuerpo de la respuesta entero, no un campo suyo.',
     labelledByProject: (count) => `${count} fila(s) tomaron su etiqueta del mapeo de proyectos.`,
     unruledProject: (count) =>
-      `${count} fila(s) traian un proyecto que ninguna regla nombra. Conservan --label si lo diste y quedan sin atribuir si no: un proyecto para el que nadie escribio una regla esta mejor sin atribuir que atribuido al vecino.`,
+      `${count} fila(s) traían un proyecto que ninguna regla nombra. Conservan --label si lo diste y quedan sin atribuir si no: un proyecto para el que nadie escribió una regla está mejor sin atribuir que atribuido al vecino.`,
     projectNotGrouped: () =>
-      'Diste un mapeo de proyectos y ninguna fila traia id de proyecto, asi que el reparto que pediste no se hizo. Anade group_by[]=project_id.',
+      'Diste un mapeo de proyectos y ninguna fila traía id de proyecto, así que el reparto que pediste no se hizo. Añade group_by[]=project_id.',
     rulesUnreadable: (file) =>
       `${file}: no se puede leer como mapeo de proyectos. Es un array JSON de {"project": "proj_…", "label": "nombre"}.`,
     ruleBad: (file, at) =>
-      `${file}: la entrada ${at} no es una regla. Cada una necesita un id en "project" y una "label", ambos cadenas no vacias.`,
+      `${file}: la entrada ${at} no es una regla. Cada una necesita un id en "project" y una "label", ambos cadenas no vacías.`,
     rulesEmpty: (file) =>
-      `${file}: no hay reglas dentro. Pasaste --label-by-project para repartir algo, y un archivo vacio repartiria nada en silencio.`,
+      `${file}: no hay reglas dentro. Pasaste --label-by-project para repartir algo, y un archivo vacío repartiría nada en silencio.`,
     written: (file) => `Escrito ${file}.`,
   },
 
   bill: {
-    noPath: () => 'bill necesita un archivo o un directorio que leer: trazum bill ~/.claude/projects',
+    noPath: (tried) =>
+      `bill necesita un archivo o un directorio que leer, y no encontró sesiones de Claude Code, Codex ni Gemini CLI en ${tried}. Indica una: trazum bill ~/.claude/projects, o trazum bill uso.jsonl.`,
+    defaultPathFor: (agent, dir) => `Sin ruta, así que leo la carpeta propia de ${agent}: ${dir}`,
+    labelledByProject: (files) =>
+      `${files} archivo(s) de sesión etiquetado(s) por su carpeta de proyecto. --label pone una sola etiqueta, --no-label-from-project los deja sin etiqueta.`,
+    unknownMore: (count) => `${count} archivo(s) más que ninguna forma reclama, sin adivinar y fuera de la factura.`,
+    sessionSideFiles: (count) =>
+      `${count} archivo(s) que Claude Code guarda dentro de las carpetas de sus sesiones (metadatos de subagentes, diarios de workflows, salidas largas de herramientas) no son uso, y se han pasado por alto.`,
+    shapeSummary: (shape, files, records, leftOut, command) =>
+      `${files} archivo(s): ${shape}${records === null ? ', leídos tal cual' : `, ${records} registro(s)`}${leftOut > 0 ? `, ${leftOut} fila(s) fuera${command === null ? '.' : `. trazum ${command} sobre un archivo dice por qué.`}` : '.'}`,
+    statementHeading: () => 'Tu factura',
+    statementTotal: (usd, calls) => `${usd} en ${calls.toLocaleString('es-ES')} llamada(s) con precio`,
+    statementTotalRows: (usd, rows) =>
+      `${usd} en ${rows.toLocaleString('es-ES')} fila(s) con precio de un informe de ccusage, cada una el total de un periodo para un modelo y no una llamada`,
+    statementTotalMixed: (usd, records) =>
+      `${usd} en ${records.toLocaleString('es-ES')} registro(s) con precio, llamadas y filas de ccusage juntas`,
+    statementMixedRows: () =>
+      'Algunos de estos registros son filas de un informe de ccusage, cada una el total de un día, una semana, un mes o una sesión para un modelo, así que estas cuentas suman llamadas y filas. ccusage no cuenta peticiones.',
+    colProject: () => 'proyecto',
+    colWorkload: () => 'carga',
+    colModel: () => 'modelo',
+    colAgent: () => 'agente',
+    colPeriod: (unit) => (unit === 'day' ? 'día' : unit === 'week' ? 'semana' : 'mes'),
+    earlierPeriods: (count, unit) =>
+      `… y ${count} ${unit === 'day' ? 'día(s)' : unit === 'week' ? 'semana(s)' : 'mes(es)'} anterior(es)`,
+    periodsUndated: (calls, usd, unit) =>
+      `${usd} de ${calls} llamada(s) sin marca de tiempo está en el total y en ${unit === 'day' ? 'ningún día' : unit === 'week' ? 'ninguna semana' : 'ningún mes'}.`,
+    periodHint: (since, until, unit) =>
+      `${unit === 'day' ? 'Un día' : unit === 'week' ? 'Una semana' : 'Un mes'} por separado: --since ${since} --until ${until}.`,
+    badBy: (value) => `--by admite day, week o month, no "${value}".`,
+    badAgent: (value, known) => `--agent no conoce "${value}". Los agentes que nombra son ${known}.`,
+    agentNoRecords: (name, known) =>
+      `--agent ${name} no encontró ningún registro de ese agente entre lo leído. Los agentes que nombra son ${known}; un log suelto o una exportación de proveedor no pertenece a ninguno.`,
+    agentOnly: (name, kept, leftOut) =>
+      `--agent: solo se factura ${kept} registro(s) de ${name}; ${leftOut} registro(s) de otros agentes u orígenes quedan fuera.`,
+    badTimezone: (value) => `--timezone no conoce "${value}". Indica una zona horaria IANA como Europe/Madrid o America/New_York.`,
+    timezoneConflict: (flag) =>
+      `--timezone corta los días del extracto en esa zona y ${flag} corta los suyos en UTC, así que los dos imprimirían días que no coinciden. Quita uno de los dos.`,
+    zoneLine: (zone) => `Los días se cortan en ${zone}, no en UTC: un día suelto de --since/--until es un día de esa zona, y también cada fila de arriba.`,
+    periodHintZone: (zone) => `Añade --timezone ${zone} para facturarlo con los mismos días.`,
+    zoneReceiptNote: (zone) =>
+      `--timezone ${zone}: el recibo guarda instantes y ningún día, así que la zona solo decide qué significa un día suelto de --since/--until.`,
+    colCalls: () => 'llamadas',
+    colRows: () => 'filas',
+    colRecords: () => 'registros',
+    colShare: () => 'parte',
+    moreRows: (count) => `… y ${count} más`,
+    colMonth: () => 'mes',
+    earlierMonths: (count) => `… y ${count} mes(es) anterior(es)`,
+    monthsUndated: (calls, usd) =>
+      `${usd} de ${calls} llamada(s) sin marca de tiempo está en el total y en ningún mes.`,
+    monthHint: (since, until) => `Un mes por separado: --since ${since} --until ${until}.`,
+    statementUnpriced: (models, calls) =>
+      `Fuera del total: ${calls} llamada(s) a ${models}, que el catálogo no tiene con precio. Se nombran, nunca se cuentan como $0.`,
+    statementUnpricedRecords: (models, records) =>
+      `Fuera del total: ${records} registro(s) de ${models}, que el catálogo no tiene con precio. Se nombran, nunca se cuentan como $0 y nunca se valoran con la cifra de ccusage.`,
+    ccusageWindowed: () =>
+      'Las cifras propias de ccusage cubren el informe entero, no el periodo pedido, así que no se ponen junto a esta factura. trazum from-ccusage sobre el archivo las pone junto a las del catálogo, modelo a modelo.',
+    ccusageTimezone: () =>
+      '--timezone corta los días de la factura en esa zona, y una fila de un informe de ccusage ya es el total de un día, una semana, un mes o una sesión enteros, con los días cortados por ccusage en la zona en que se ejecutó, que su JSON no dice. Llevada a otra zona, una fila entera caería en otro día o en otro mes. Ejecuta ccusage con su propio --timezone y factura su archivo sin esta opción.',
+    ccusageSideFile: (flag) =>
+      `${flag} cuenta lo que factura como llamadas y lo reparte por día, y una fila de un informe de ccusage es el total de un periodo, no una llamada: escrito a partir de una, imprimiría el total de un día o de un mes como una llamada en un solo día. Así que no se escribe para un informe de ccusage. El extracto (--table) lo factura, y también el recibo (--receipt), cuyos campos calls cuentan registros.`,
+    ccusageWindowCuts: (rows, startUnknown, report) =>
+      `--since/--until cae dentro de ${rows} fila(s) de este informe ${ccusageUnitEs(report).report} de ccusage. Cada fila es el total de ${ccusageUnitEs(report).whole} y no dice cómo se repartió dentro, así que no se puede facturar una parte, y facturarla entera o nada pasaría por el periodo pedido. Pon --since y --until en los bordes de las filas, o factura un informe más fino (ccusage daily --json).${startUnknown > 0 ? ` ${startUnknown} de ellas son sesiones cuyo informe solo nombra su última actividad, así que no se puede saber si empezaron antes del borde; ccusage claude session --json nombra también la primera.` : ''}`,
+    ccusageByCuts: (unit, rows, startUnknown, report) =>
+      `--by ${unit} repartiría ${rows} fila(s) de este informe ${ccusageUnitEs(report).report} de ccusage entre ${unit === 'day' ? 'días' : unit === 'week' ? 'semanas' : 'meses'}. Cada fila es el total de ${ccusageUnitEs(report).whole} y no dice cómo se repartió dentro, así que no se puede poner en ${unit === 'day' ? 'un solo día' : unit === 'week' ? 'una sola semana' : 'un solo mes'}. Factúralo por una unidad dentro de la que quepan sus filas, o factura un informe más fino (ccusage daily --json).${startUnknown > 0 ? ` ${startUnknown} de ellas son sesiones cuyo informe solo nombra su última actividad, así que no se puede saber en qué ${unit === 'day' ? 'día' : unit === 'week' ? 'semana' : 'mes'} empezaron.` : ''}`,
+    ccusageMonthsCut: (rows) =>
+      `Sin reparto por mes: ${rows} fila(s) del informe de ccusage cruzan el borde de un mes, o son sesiones cuyo inicio no se conoce, y una fila no dice cómo se repartió dentro de su periodo.`,
+    statementUnread: (lines) => `${lines} línea(s) no se pudieron leer como uso y no están en el total.`,
+    statementNext: () =>
+      'El recibo como datos: --receipt, o -o recibo.json. El documento para quien paga: --pdf-out factura.pdf.',
+    statementNextReceipt: () => 'El recibo como datos: --receipt, o -o recibo.json.',
     notFound: (path) => `${path}: no encontrado`,
-    noFiles: (path) => `${path}: no hay archivos .json, .jsonl ni .ndjson dentro.`,
-    file: (path, shape, records, leftOut) =>
-      `${path}: ${shape}${records === null ? ', leido tal cual' : `, ${records} registro(s)`}${leftOut > 0 ? `, ${leftOut} fila(s) fuera. Ejecuta trazum from-${shape} sobre el para ver por que.` : '.'}`,
+    noFiles: (path) => `${path}: no hay archivos .json, .jsonl, .ndjson ni .log dentro, ni sin comprimir ni en .gz.`,
+    file: (path, shape, records, leftOut, command) =>
+      `${path}: ${shape}${records === null ? ', leído tal cual' : `, ${records} registro(s)`}${leftOut > 0 ? `, ${leftOut} fila(s) fuera${command === null ? '.' : `. Ejecuta trazum ${command} sobre él para ver por qué.`}` : '.'}`,
     unknown: (path) =>
-      `${path}: ninguna forma que esta herramienta lee lo reclama, asi que no se adivino y no esta en la factura.`,
+      `${path}: ninguna forma que esta herramienta lee lo reclama, así que no se adivinó y no está en la factura.`,
     ambiguous: (path, shapes) =>
-      `${path}: lo reclama mas de una forma (${shapes}), asi que no se convirtio. Ejecuta el comando from-<forma> dedicado y di cual.`,
+      `${path}: lo reclama más de una forma (${shapes}), así que no se convirtió. Ejecuta el comando from-<forma> dedicado y di cuál.`,
     costReport: (path) =>
       `${path}: un informe de costes de proveedor, que es una factura y no uso. Ponlo junto a un recibo con trazum reconcile.`,
-    nothingRead: () => 'Nada de esto era una fuente de uso que esta herramienta lea, asi que no hay nada que facturar.',
-    sources: (read, seen) => `${read} de ${seen} archivo(s) leido(s) como uso.`,
+    nothingRead: () => 'Nada de esto era una fuente de uso que esta herramienta lea, así que no hay nada que facturar.',
+    sources: (read, seen) => `${read} de ${seen} archivo(s) leído(s) como uso.`,
+    sendNeedsReceipt: () =>
+      '--send envía el recibo, así que necesita --receipt: bill --receipt --send <url>. No se envía nada más.',
+    badSendTarget: (reason, keyVariable) =>
+      reason === 'credentials-in-url'
+        ? '--send: esa URL lleva credenciales. Las URL acaban en registros, en el historial del shell y en mensajes de error, así que se rechaza. La clave va en la variable de entorno ' + keyVariable + ', y se envía como cabecera bearer.'
+        : reason === 'insecure-scheme'
+          ? '--send: la URL debe ser https, salvo en loopback. Un recibo lleva tus cifras de gasto, y enviarlas en claro por una red es una fuga que no pediste.'
+          : reason === 'bad-key'
+            ? `--send: ${keyVariable} contiene espacios, caracteres de control o bytes no ASCII, que no pueden enviarse como token bearer. Su valor no se muestra.`
+            : '--send: eso no es una URL que esta herramienta pueda interpretar.',
+    sendDelivered: (where, status) => `Recibo enviado a ${where} (HTTP ${status}). No se envió nada más.`,
+    sendFailed: (where, status) =>
+      status === null
+        ? `El recibo no llegó a ${where}. Queda escrito aquí como siempre; esta ejecución sale con 3 porque el envío falló. El error va debajo, sin las cabeceras de la petición.`
+        : `${where} respondió HTTP ${status}, así que el recibo no se entregó. Queda escrito aquí como siempre; esta ejecución sale con 3 porque el envío falló. El cuerpo de la respuesta va debajo, sin las cabeceras de la petición.`,
     pricingLiveHint: (count) =>
-      `${count} id(s) de modelo sin precio son slugs de OpenRouter, que el catalogo incluido no trae. Vuelve a ejecutar con --pricing-live para cobrarlos desde la propia lista de OpenRouter.`,
+      `${count} id(s) de modelo sin precio llevan prefijo de proveedor, como nombran los modelos OpenRouter y LiteLLM, y el catálogo incluido no los trae. Vuelve a ejecutar con --pricing-live para cobrar los slugs de OpenRouter desde su propia lista.`,
+    apiEquivalent: () =>
+      'Las sesiones de agentes (Claude Code, Codex, Gemini CLI) se valoran a tarifas API del catálogo. Si pagas una suscripción, pagaste el plan, no esta estimación equivalente; los datos ausentes y las tarifas propias pueden cambiar el resultado.',
+    partnerUnpriced: (ids) =>
+      `Modelos Claude como los nombran Amazon Bedrock o Vertex AI: ${ids}. Esas plataformas fijan sus propios precios, que este catálogo no lleva, así que las llamadas quedan sin tasar en vez de cobrarse a las tarifas de Anthropic. Para tasarlas, da a cada id su propia fila en un overlay --pricing con las tarifas de la página de la plataforma.`,
+    partnerModel: (platform, model) =>
+      `${platform === 'bedrock' ? 'Amazon Bedrock' : 'Vertex AI'}, ${model ?? 'un modelo que este catálogo no conoce'}`,
+    prefixedKnown: (ids) =>
+      `${ids}: el modelo tras la barra tiene precio aquí con su propio nombre. El prefijo no se quita por ti, porque el mismo modelo a través de un router puede facturarse distinto. Si esas llamadas fueron directas al proveedor, registra el modelo sin el prefijo.`,
+    windowMatchesNothing: (from, to) =>
+      `Ninguna llamada cae dentro de este periodo. Lo leído cubre ${from} → ${to}. Un periodo sin nada dentro no es una factura de $0: revisa las fechas, o quita --since/--until para facturarlo todo.`,
+    windowMatchesNothingRows: (from, to, mixed) =>
+      `${mixed ? 'Ninguna llamada ni ninguna fila del informe de ccusage cae' : 'Ninguna fila del informe de ccusage cae'} dentro de este periodo. Lo leído cubre ${from} → ${to}. Un periodo sin nada dentro no es una factura de $0: revisa las fechas, o quita --since/--until para facturarlo todo.`,
     written: (file) => `Escrito ${file}.`,
+    rangeConflict: (flag) =>
+      `--git-range fija el periodo por sí mismo, a partir de los commits, e imprime su propio extracto: no se puede combinar con ${flag}.`,
+    rangeNoGit: () => 'no se pudo ejecutar git, del que --git-range lee las horas de los commits.',
+    rangeNoRepository: () => 'Este directorio no está dentro de un repositorio git, así que --git-range no tiene repositorio que leer.',
+    rangeBad: (range) => `git no conoce el rango "${range}". Indica uno como main..HEAD.`,
+    rangeEmpty: (range) => `El rango "${range}" no contiene ningún commit, así que no tiene periodo que sumar.`,
+    rangeHeading: (range) => `Registrado en las sesiones de este repositorio mientras se escribía ${range}`,
+    rangeWindow: (from, to, commits) =>
+      `Periodo: ${from} a ${to}, según las horas de autor y de commit de ${commits} commit(s).`,
+    rangeInside: (usd, calls, sessions) =>
+      `${usd} en ${calls.toLocaleString('es-ES')} llamada(s) valorada(s) de ${sessions.toLocaleString('es-ES')} sesión(es) que empezaron y terminaron dentro del periodo.`,
+    rangeNothingInside: () => 'Ninguna sesión de este proyecto empezó y terminó dentro del periodo.',
+    rangeStraddleHeading: (count) =>
+      `${count} sesión(es) empezaron antes del periodo o siguieron después. Contadas aparte, no en la cifra de arriba:`,
+    rangeStraddleRow: (session, from, to, insideUsd, insideCalls, outsideUsd, outsideCalls) =>
+      `  ${session}  ${from} a ${to}: ${insideUsd} (${insideCalls} llamada(s)) dentro del periodo, ${outsideUsd} (${outsideCalls} llamada(s)) fuera.`,
+    rangeNoStraddle: () => 'Ninguna sesión cruzó un extremo del periodo.',
+    rangeMeaning: () =>
+      'Esto es todo lo registrado en este repositorio durante ese periodo. No es el coste del cambio: incluye otro trabajo del mismo repositorio, y no incluye el trabajo del cambio hecho en otro sitio.',
+    rangeLeftOut: (outsideCalls, otherProjects, otherSources, undated) =>
+      `Fuera: ${outsideCalls} llamada(s) de sesiones por completo fuera del periodo, ${otherProjects} registro(s) de otros proyectos, ${otherSources} registro(s) de fuentes sin carpeta de proyecto que comparar (Codex, Gemini CLI, logs), ${undated} llamada(s) sin marca de tiempo.`,
+    rangeUnpriced: (calls) =>
+      `No está en la cifra: ${calls} llamada(s) a modelos que el catálogo no valora. Nombradas, nunca contadas como $0.`,
+    deliveryNeedsRange: () => '--delivery pone el gasto de un rango de commits junto a lo que git muestra que llegó en él, así que necesita --git-range.',
+    rangeDelivered: (commits, merges, pullRequests, days) =>
+      `Llegó en el mismo rango, según git local: ${commits.toLocaleString('es-ES')} commit(s), ${merges.toLocaleString('es-ES')} de ellos commits de fusión; ${pullRequests.toLocaleString('es-ES')} pull request(s) con número en un asunto; ${days.toLocaleString('es-ES')} día(s) UTC con un commit. Una pull request fusionada con rebase no lleva número, así que esa cuenta puede quedarse corta.`,
+    rangeDividedBy: (perCommit, perPullRequest, perDay) =>
+      `La cifra de arriba dividida por cada cuenta: ${perCommit ?? 'sin cifra'} por commit, ${perPullRequest ?? 'sin cifra (no se nombra ninguna pull request)'} por pull request, ${perDay ?? 'sin cifra'} por día. Dos números sobre un mismo periodo, no lo que costó un commit, una pull request o un día.`,
+    rangeDividedNothing: () => 'Ninguna sesión empezó y terminó dentro del periodo, así que no hay cifra que dividir por estas cuentas.',
+    rangeNoProject: () =>
+      'Ninguna sesión leída pertenece a la carpeta de proyecto de este repositorio. Claude Code nombra esa carpeta con la ruta absoluta del repositorio, así que lee la carpeta que la contiene (trazum bill ~/.claude/projects --git-range main..HEAD) desde la raíz del repositorio. Una sesión iniciada en un subdirectorio o en un worktree está en una carpeta de otro nombre y no se reconoce.',
   },
 
   fromOpenrouter: {
     noPath: () =>
-      'from-openrouter necesita el informe de actividad que produjo tu propio curl: trazum from-openrouter activity.json --label facturacion',
+      'from-openrouter necesita el informe de actividad que produjo tu propio curl: trazum from-openrouter activity.json --label facturación',
     notFound: (path) => `${path}: no encontrado`,
     summary: (rows, days, requests) =>
-      `${rows} fila(s) de actividad leida(s) en ${days} dia(s), que cubren ${requests} peticion(es).`,
+      `${rows} fila(s) de actividad leída(s) en ${days} día(s), que cubren ${requests} petición(es).`,
     reportedUsage: (usd, byokUsd) =>
-      `OpenRouter dice que cobro $${usd.toFixed(4)}${byokUsd > 0 ? ` mas $${byokUsd.toFixed(4)} facturados aguas arriba con tus propias claves` : ''}. Esa cifra es de OpenRouter, impresa junto a la de Trazum y nunca sumada a ella: dos tablas de precios en una sola cifra es como un informe se vuelve silenciosamente falso.`,
+      `OpenRouter dice que cobró $${usd.toFixed(4)}${byokUsd > 0 ? ` más $${byokUsd.toFixed(4)} facturados aguas arriba con tus propias claves` : ''}. Esa cifra es de OpenRouter, impresa junto a la de Trazum y nunca sumada a ella: dos tablas de precios en una sola cifra es como un informe se vuelve silenciosamente falso.`,
     reasoning: (tokens) =>
-      `${tokens} token(s) de razonamiento estan en este informe y no se anadieron a ningun registro: el esquema no dice si completion_tokens ya los incluye, y anadirlos si es asi cobraria el razonamiento dos veces.`,
+      `${tokens} token(s) de razonamiento están en este informe y no se añadieron a ningún registro: el esquema no dice si completion_tokens ya los incluye, y añadirlos si es así cobraría el razonamiento dos veces.`,
     unnamedModel: (count) =>
-      `${count} fila(s) no nombraron modelo y no estan en la salida: nada en la fila dice que respondio.`,
+      `${count} fila(s) no nombraron modelo y no están en la salida: nada en la fila dice qué respondió.`,
     undated: (count) =>
-      `${count} fila(s) traian una fecha que no es un dia YYYY-MM-DD y no estan en la salida.`,
+      `${count} fila(s) traían una fecha que no es un día YYYY-MM-DD y no están en la salida.`,
     unparseable: () =>
       'Eso no es el JSON que devuelve GET /api/v1/activity. Pasa el cuerpo de la respuesta entero, no un campo suyo.',
     labelledByWorkspace: (count) => `${count} fila(s) tomaron su etiqueta del mapeo de workspaces.`,
     unruledWorkspace: (count) =>
-      `${count} fila(s) traian un workspace que ninguna regla nombra. Conservan --label si lo diste y quedan sin atribuir si no.`,
+      `${count} fila(s) traían un workspace que ninguna regla nombra. Conservan --label si lo diste y quedan sin atribuir si no.`,
     workspaceNotGrouped: () =>
-      'Diste un mapeo de workspaces y ninguna fila traia id de workspace, asi que el reparto que pediste no se hizo. Pide el informe con group_by=workspace.',
+      'Diste un mapeo de workspaces y ninguna fila traía id de workspace, así que el reparto que pediste no se hizo. Pide el informe con group_by=workspace.',
     rulesUnreadable: (file) =>
       `${file}: no se puede leer como mapeo de workspaces. Es un array JSON de {"workspace": "…", "label": "nombre"}.`,
     ruleBad: (file, at) =>
-      `${file}: la entrada ${at} no es una regla. Cada una necesita un id en "workspace" y una "label", ambos cadenas no vacias.`,
+      `${file}: la entrada ${at} no es una regla. Cada una necesita un id en "workspace" y una "label", ambos cadenas no vacías.`,
     rulesEmpty: (file) =>
-      `${file}: no hay reglas dentro. Pasaste --label-by-workspace para repartir algo, y un archivo vacio repartiria nada en silencio.`,
+      `${file}: no hay reglas dentro. Pasaste --label-by-workspace para repartir algo, y un archivo vacío repartiría nada en silencio.`,
     written: (file) => `Escrito ${file}.`,
+  },
+
+  fromCcusage: {
+    noPath: () =>
+      'from-ccusage necesita el JSON que escribió ccusage: ccusage daily --json > ccusage.json, y luego trazum from-ccusage ccusage.json. No ejecuta ccusage.',
+    notFound: (path) => `${path}: no encontrado`,
+    unparseable: () =>
+      'Eso no es un informe de los que escribe ccusage --json: no tiene filas daily, weekly, monthly, session ni projects. Pasa el archivo entero que imprimió ccusage.',
+    written: (file) => `Escrito ${file}.`,
+    summary: (report, rows, records) =>
+      `${rows} fila(s) de ${report === 'session' ? 'sesión' : report === 'daily' ? 'día' : report === 'weekly' ? 'semana' : 'mes'} leída(s) del informe ${report} de ccusage, ${records} registro(s) escrito(s), uno por cada modelo de cada fila. Una fila es un total, no una llamada: el informe de ccusage no cuenta peticiones, así que cada registro dice requests: null.`,
+    unified: (agents) =>
+      `El informe es el de ccusage para todos los agentes que encontró (${agents === '' ? 'ninguno nombrado' : agents}). Sus filas se leen tal cual, y un modelo se valora por su propio nombre lo haya ejecutado el agente que sea.`,
+    sectionsLeftAside: (report, others) =>
+      `El archivo trae también los informes ${others} de ccusage. Solo se leyó el ${report}: son el mismo uso cortado de otra manera, y sumarlos lo contaría dos veces.`,
+    sessionsAcrossDays: (count) =>
+      `${count} fila(s) de sesión duraron más de un día UTC. Cada una se fecha en su última actividad, así que un día o un mes se parte en ella donde terminó; el informe diario de ccusage es el que sirve para facturar por días.`,
+    unnamedModel: (count) =>
+      `${count} desglose(s) por modelo no nombraron modelo y no están en la salida: nada en ellos dice qué respondió.`,
+    unreadable: (count) =>
+      `${count} desglose(s) por modelo traían una cuenta de tokens que no es un número entero y no están en la salida.`,
+    noBreakdown: (count) =>
+      `${count} fila(s) traían tokens y ningún modelBreakdowns, así que nada dice de qué modelo son. No están en la salida.`,
+    undated: (count) =>
+      `${count} fila(s) no traían un día, una semana, un mes ni una última actividad legibles y no están en la salida.`,
+    fastUnpriced: (count, models) =>
+      `${count} desglose(s) se ejecutaron en modo rápido (${models}) con un modelo para el que el catálogo no tiene tarifa rápida. Quedan fuera en vez de valorarse a la tarifa estándar, que los dejaría muy por debajo de su coste.`,
+    unsplitTokens: (tokens) =>
+      `${tokens} token(s) están en el totalTokens de ccusage y en ninguna de las cuatro cuentas, así que no se sabe de qué tipo son. Se cuentan aquí y no se valoran.`,
+    writeTtlUnsplit: (count) =>
+      `${count} registro(s) traen escrituras de caché sin cacheCreation1hTokens, así que no se sabe su vida y se supone la tarifa de 5 minutos. La factura dice cuáles.`,
+    labelledByProject: (count) => `${count} fila(s) tomaron su etiqueta del mapeo de proyectos.`,
+    unruledProject: (count) =>
+      `${count} fila(s) nombraban un proyecto que ninguna regla nombra. Conservan --label si lo diste y quedan sin etiqueta si no; el nombre del proyecto no se escribe.`,
+    projectNotGrouped: () =>
+      'Diste un mapeo de proyectos y ninguna fila nombraba un proyecto, así que el reparto que pediste no se hizo. ccusage nombra proyectos en claude daily --instances y en claude session.',
+    notCarried: () =>
+      'El informe de ccusage no trae la inferencia solo en EE. UU. ni las búsquedas web, que las sesiones de Claude Code sí registran y Anthropic sí cobra. Valorado desde este informe, eso es un mínimo; trazum bill sobre las sesiones mismas sí lo tiene.',
+    logCountsCalls: () =>
+      'Todos los comandos leen el log escrito aquí como cualquier otro log de uso: sus registros se valoran como filas que suman peticiones, y se cuentan como llamadas, igual que las filas del informe de uso de Anthropic. Tampoco se rechaza sobre él --timezone, --since, --until ni --by, así que pueden mover una fila a otro día o cortarla en el borde de una ventana. trazum bill sobre el archivo de ccusage mismo las cuenta como filas y rechaza lo que movería o cortaría una.',
+    comparisonHeading: () => 'La cifra de ccusage y la del catálogo, para las mismas cuentas:',
+    colModel: () => 'modelo, como lo nombra ccusage',
+    colCcusage: () => 'ccusage',
+    colTrazum: (reviewed) => (reviewed === '' ? 'catálogo de Trazum' : `catálogo de Trazum, leído ${reviewed}`),
+    colDifference: () => 'diferencia',
+    noFigure: () => 'sin cifra',
+    unpriced: () => 'sin precio',
+    same: () => 'igual',
+    ceiling: (model, ceiling, floor) =>
+      `${model}: ${ceiling} es la más cara de dos tarifas. Sus filas suman peticiones y el modelo se cobra según la longitud del prompt de cada petición, que un total no da; a la tarifa barata los mismos tokens salen a ${floor}, y ccusage, que leyó cada petición, las valoró una a una.`,
+    trazumUnpriced: (models) =>
+      `${models}: no está en el catálogo, porque ninguna página de proveedor leída le da precio. Fuera de la factura y nombrado, nunca valorado con la cifra de ccusage.`,
+    ccusageUnpriced: (models) => `${models}: ccusage dice que no tenía precio para algunas de estas filas.`,
+    allAgree: (models, reviewed) =>
+      `La cifra de ccusage y la del catálogo${reviewed === '' ? '' : ` (leído ${reviewed})`} coinciden en los ${models} modelo(s) del informe.`,
+    othersAgree: (models) => `Los otros ${models} modelo(s) coinciden.`,
+    sources: () =>
+      'Las cifras de ccusage son de ccusage, de los precios que trae o descarga: primero el archivo de LiteLLM, luego su propia tabla y la de models.dev, y cualquier ajuste de tu configuración de ccusage. Las del catálogo se leen de la página de cada proveedor en la fecha indicada, y son las que imprime una factura de este archivo. Las de ccusage se ponen al lado y nunca se usan para valorar.',
+    rulesUnreadable: (file) =>
+      `${file}: no se puede leer como mapeo de proyectos. Es un array JSON de {"project": "<el proyecto como lo nombra ccusage>", "label": "nombre"}.`,
+    ruleBad: (file, at) =>
+      `${file}: la entrada ${at} no es una regla. Cada una necesita un "project" y una "label", ambos cadenas no vacías.`,
+    rulesEmpty: (file) =>
+      `${file}: no hay reglas dentro. Pasaste --label-by-project para repartir algo, y un archivo vacío repartiría nada en silencio.`,
   },
 
   fromHelicone: {
@@ -2129,7 +2854,7 @@ ${bold('EJEMPLOS')}
     collapsed: (lines) => `${lines} línea(s) extra de llamadas ya contadas colapsadas: una llamada a la API se escribe como una línea por bloque de contenido, y contar cada línea sobrefacturaría.`,
     streamed: (count) => `${count} llamada(s) se escribieron aún en streaming; quedaron los recuentos de la línea final.`,
     disagreements: (count) => `${count} llamada(s) tenían líneas en desacuerdo más allá del crecimiento del streaming: un recuento encogió, u otro campo cambió. Se quedó la última línea, pero es un hallazgo: merece un vistazo al transcript.`,
-    noRequestId: (count) => `${count} llamada(s) sin id de petición, así que nada pudo colapsarse contra ellas; cada una se tasa tal como quedó registrada.`,
+    noRequestId: (count) => `${count} llamada(s) sin id de petición ni id de mensaje, así que nada pudo colapsarse contra ellas; cada una se tasa tal como quedó registrada.`,
     synthetic: (count) => `${count} turno(s) que Claude Code escribió por su cuenta (modelo «<synthetic>») quedan fuera de la salida: ningún proveedor los facturó, así que no son llamadas.`,
     labelled: () => 'Etiquetado por carpeta de proyecto. Usa --no-label-from-project para dejarlo sin etiqueta, o --label <nombre> para poner una.',
     skipped: (other, unparseable, withoutUsage) => `Omitidas: ${other} línea(s) no-assistant (el resto del negocio del transcript), ${unparseable} imparseables, ${withoutUsage} línea(s) assistant sin usage.`,
@@ -2186,6 +2911,220 @@ ${bold('EJEMPLOS')}
       'Medido solo desde este log, registro a registro. La posición mensual facturada por el proveedor que guarda el almacén es otra medición (la imprime «trazum store») y las dos nunca se funden en una cifra.',
     noLog: () => 'position necesita un log de uso: trazum position uso.jsonl',
   },
+  weekly: {
+    heading: (firstDay, lastDay) => `Trazum, la semana del ${firstDay} al ${lastDay}`,
+    billHeading: () => 'La factura',
+    billTotal: (usd, calls) => `**${usd}** en ${calls} ${calls === '1' ? 'llamada' : 'llamadas'}, ${calls === '1' ? 'medida' : 'medidas'} de los logs y ${calls === '1' ? 'cobrada' : 'cobradas'} con las tarifas del propio catálogo.`,
+    noCalls: (firstDay, lastDay) =>
+      `Ninguna llamada de los logs cae entre el ${firstDay} y el ${lastDay}, así que no hay factura que declarar. Eso no es una factura de cero: o no se ejecutó nada, o lo que se ejecutó no quedó en un log de los entregados.`,
+    colModel: () => 'Modelo',
+    colCalls: () => 'Llamadas',
+    colUsd: () => 'USD',
+    moreModels: (count) => `${count} modelos más, más pequeños que estos.`,
+    unpriced: (models, calls) =>
+      `Llamadas con modelos que el catálogo no sabe cobrar: ${calls} (${models}). No están en la factura de arriba, que por tanto es un mínimo.`,
+    undated: (count) =>
+      `Llamadas sin marca de tiempo: ${count}. No se pueden situar en ninguna semana y quedan fuera, no adivinadas dentro de esta.`,
+    movedHeading: (firstDay, lastDay) => `Frente a la semana anterior (${firstDay} a ${lastDay})`,
+    noWeekBefore: () =>
+      'Ninguna llamada de los logs cae en la semana anterior, así que no hay con qué comparar. No se imprime un porcentaje de nada.',
+    ccusageRows: () =>
+      'weekly factura los siete días anteriores a --until y cuenta llamadas, y una fila de un informe de ccusage es el total de un día, una semana, un mes o una sesión enteros, no una llamada: la semana cortaría filas por sus bordes y las contaría como llamadas. Así que weekly no lee un informe de ccusage. trazum bill sobre el archivo lo factura.',
+    moved: (delta, pct, now, before, calls) =>
+      `La factura se movió ${delta}${pct === null ? '' : ` (${pct})`} frente a la anterior: ${now} ahora, ${before} entonces en ${calls} ${calls === '1' ? 'llamada' : 'llamadas'}. Las dos son medidas.`,
+    unchanged: (now, before) => `La semana costó lo mismo que la anterior: ${now} ahora, ${before} entonces. Las dos son medidas.`,
+    moversHeading: () => 'Lo que más se movió, por modelo:',
+    mover: (model, before, now, delta) => `${model}: ${before} entonces, ${now} ahora (${delta})`,
+    changesHeading: () => 'Tres cambios para hacer primero',
+    noChanges: () =>
+      'Nada de las llamadas de esta semana da un cambio que proponer: ningún modelo más barato que encaje, ninguna llamada que pueda ir por lotes, ninguna pérdida de caché confirmada ni reintento por truncado.',
+    projected: (usd) => `${usd} de ahorro proyectado sobre las llamadas de esta semana. Proyectado, no medido: aún no ha ocurrido.`,
+    stake: (usd) => `${usd} ya gastados en este problema esta semana. Medido, no proyectado.`,
+    measuredBefore: (usd, calls) => `Medido antes del cambio: esta carga de trabajo en este modelo costó ${usd} en ${calls} ${calls === '1' ? 'llamada' : 'llamadas'} esta semana.`,
+    moreChanges: (count) => `${count} cambios más están en el plan y son más pequeños que estos.`,
+    verifyHow: () =>
+      'Cómo se comprobará cada uno: `trazum plan <log> --out plan.json` antes de cambiar nada, y después `trazum verify plan.json --against <el log más nuevo>`. Dice por cada acción si el cambio llegó, no llegó o no se puede saber, y qué hizo la factura. Hasta entonces un ahorro proyectado es una proyección.',
+    footer: () =>
+      'Escrito por `trazum weekly` a partir de logs de la máquina que lo ejecutó. No se envió nada a ningún sitio para producirlo y no se llamó a ningún modelo.',
+    strayFigures: (figures) =>
+      `No se escribió el resumen: contiene ${figures}, que no está en la factura de ninguna de las dos semanas. Una cifra que nadie encuentra en la factura no se imprime.`,
+    wrote: (path) => `Resumen semanal escrito en ${path}.`,
+    notifyUnavailable: (command) => `--notify pidió una notificación de escritorio y esta máquina no tiene ${command}, así que no se envió ninguna. El resumen se escribió igualmente.`,
+    notifyFailed: (command, why) => `--notify: ${command} la rechazó (${why}), así que no se mostró ninguna notificación. El resumen se escribió igualmente.`,
+    headline: (usd, calls, delta, pct) =>
+      `Trazum, esta semana: ${usd} en ${calls} ${calls === '1' ? 'llamada' : 'llamadas'}${delta === null ? '' : `, ${delta}${pct === null ? '' : ` (${pct})`} frente a la semana anterior`}.`,
+  },
+  proactive: {
+    heading: () => 'Trazum, hablando primero',
+    item: { statusline: 'línea de estado', watch: 'watch', mcp: 'servidor MCP' },
+    verdict: { on: 'activo', off: 'apagado', 'not-ready': 'no está listo', 'not-available': 'no disponible', 'could-not-tell': 'no se sabe' },
+    reason: {
+      'statusline.on': (p) => `La línea de estado y su hook Stop están en ${p.file}.`,
+      'statusline.off': (p) => `No está en ${p.file}. Activarlo añade una línea de estado y un hook Stop que la refresca tras cada turno.`,
+      'statusline.partial': (p) =>
+        `${p.file} tiene una parte: falta ${p.missing === 'hook' ? 'el hook Stop' : 'la línea de estado'}. Activarlo añade esa parte.`,
+      'statusline.stale': (p) => `Las entradas de ${p.file} apuntan a un script o a una CLI que ya no está. Activarlo las repara.`,
+      'statusline.windows': () => 'La línea de estado es un script de bash, y todavía no existe una versión para Windows.',
+      'statusline.noClaude': (p) => `${p.dir} no existe: Claude Code no se ha ejecutado en esta máquina, así que no hay un archivo de ajustes al que añadir.`,
+      'statusline.foreign': (p) =>
+        `${p.file} ya tiene una línea de estado (${p.command}). Se deja como está. Para cambiarla a mano, sigue plugin/README.md.`,
+      'watch.on': (p) => `Programado en tu crontab para ${p.project} (${p.schedule}), leyendo allí el almacén y el presupuesto.`,
+      'watch.off': (p) => `No está programado para ${p.project}. Activarlo añade una línea al crontab que ejecuta "trazum watch --once" allí cada hora.`,
+      'watch.stale': (p) => `La línea del crontab para ${p.project} apunta a una CLI que ya no está. Activarlo la repara.`,
+      'watch.windows': () => 'Aquí programar es cron, y Windows no lo tiene. docs/running.md trae la línea del Programador de tareas para ejecutar a mano.',
+      'watch.noCrontab': () => 'No hay programa crontab en esta máquina, así que aquí no se puede programar nada.',
+      'watch.crontabError': (p) => `"crontab -l" falló: ${p.why}`,
+      'watch.configError': (p) => `No se pudo leer trazum.config.json: ${p.why}`,
+      'watch.noStore': () => 'El almacén está vacío. Llénalo antes con "trazum connect <proveedor> --store".',
+      'watch.noBudget': (p) =>
+        `Un presupuesto es una decisión, así que no se escribe ninguno por ti.${p.measured === '' ? '' : ` El almacén tiene ${p.measured} medidos.`} Pon spend.maxUsd, spend.maxDayUsd o spend.maxCacheLossUsd en trazum.config.json con un límite que elijas.`,
+      'watch.noStoreNoBudget': () =>
+        'Necesita un almacén con algo dentro ("trazum connect <proveedor> --store") y un límite que elijas (spend.maxUsd, spend.maxDayUsd o spend.maxCacheLossUsd en trazum.config.json).',
+      'watch.scheduledNotReady': (p) =>
+        `Programado para ${p.project}, pero cada ejecución se negará hasta que el almacén tenga algo y trazum.config.json tenga un límite de gasto. Todavía no vigila.`,
+      'watch.otherProjects': (p) => `Quedan ${p.count} línea(s) gestionadas del crontab para otros proyectos. Ejecuta esto en cada uno para quitarlas.`,
+      'mcp.on': (p) => `El servidor trazum está en ${p.files}.`,
+      'mcp.off': (p) => `Activarlo añade el servidor trazum a ${p.files}.`,
+      'mcp.noClient': (p) => `No hay .mcp.json ni carpeta .cursor en ${p.dir}, así que no hay configuración de cliente a la que añadir.`,
+      'mcp.noClientClaude': (p) =>
+        `No hay .mcp.json en ${p.dir}. Claude Code recibe el servidor por su plugin; ejecuta tú estos comandos: claude plugin marketplace add TrazumAPP/Trazum, y luego claude plugin install trazum@trazum.`,
+      'mcp.other': (p) => `${p.file} ya tiene una entrada trazum distinta de la que esto escribe. Se deja como está.`,
+      'mcp.changed': (p) => `${p.file} tiene una entrada trazum que añadió este comando y alguien ha cambiado después. Se deja como está.`,
+      'mcp.notAdded': (p) => `${p.file} ya tiene exactamente esta entrada, puesta a mano. Se queda al apagar esto.`,
+      'cli.unstable': (p) =>
+        `La CLI en ${p.path} no estará mañana: una ejecución puntual de npx, o el archivo ya no existe. Instálala donde se quede (npm install -g @trazum/cli) y vuelve a ejecutar esto.`,
+      'cli.unsafe': (p) => `La ruta ${p.path} tiene una comilla, un signo de porcentaje o un salto de línea, y no se puede escribir con seguridad en una línea de shell ni en un crontab.`,
+      'cli.notExecutable': (p) =>
+        `La CLI en ${p.path} no es ejecutable, y el hook Stop la arranca por su ruta: la línea de estado nunca tendría una cifra. Hazla ejecutable (chmod +x) o instala la CLI (npm install -g @trazum/cli), y vuelve a ejecutar esto.`,
+      'file.unparseable': (p) => `${p.file} no se pudo leer como JSON (${p.why}). Se deja como está.`,
+      'file.symlink': (p) => `${p.file} es un enlace simbólico. Se deja como está: edita a mano el archivo al que apunta.`,
+      'file.shape': (p) => `${p.file} tiene un ${p.key} que no es del tipo esperado. Se deja como está.`,
+      'file.notExact': (p) =>
+        `${p.file} es JSON, pero volver a escribirlo cambiaría un valor, una clave o un escape (una clave duplicada, por ejemplo). Se deja como está, para que nada más cambie.`,
+      'file.reformat': (p) => `${p.file} dispone algunas líneas de otro modo que lo que esto escribe (arrays en línea, por ejemplo). Su espaciado y sus saltos de línea se normalizan al escribirlo; todas las claves y valores se conservan.`,
+      'file.unreadable': (p) => `No se pudo leer ${p.file}: ${p.why}.`,
+      'file.outside': (p) => `${p.file} resuelve fuera del directorio al que pertenece. Se deja como está.`,
+      'write.not-allowed': (p) => `Se rechazó escribir ${p.file}: no es uno de los archivos que este comando puede tocar (${p.allowed}).`,
+      'write.symlink': (p) => `Se rechazó escribir ${p.file}: es un enlace simbólico.`,
+      'write.outside': (p) => `Se rechazó escribir ${p.file}: resuelve fuera del directorio al que pertenece.`,
+      'write.changed': (p) => `${p.file} cambió mientras esto se ejecutaba. No se escribió nada en él. Vuelve a ejecutarlo.`,
+      'write.unreadable': (p) => `No se pudo volver a leer ${p.file} justo antes de escribir, así que no se escribió nada en él. Vuelve a ejecutarlo.`,
+      'write.partial': (p) =>
+        `Una escritura falló a medias, y lo que ya se había escrito no se pudo devolver a como estaba: ${p.files}. Nada los registra como escritos por este comando, así que revísalos a mano.`,
+      'write.failed': (p) => `No se pudo escribir: ${p.why}.`,
+      'statusline.scriptChanged': (p) =>
+        `El archivo en ${p.script} no es el script que escribió este comando: se cambió, o es de otra persona. Se deja como está y no se escribe nada encima. Apártalo y vuelve a ejecutar esto para instalar la línea de estado.`,
+    },
+    unknownAction: (given) => `Acción desconocida "${given}". Usa: trazum proactive [status|on|off].`,
+    unknownItem: (given, allowed) => `Elemento desconocido "${given}" en --only. Los elementos son: ${allowed}.`,
+    wouldTurnOn: (item) => `${item}: escribiría`,
+    wouldTurnOff: (item) => `${item}: quitaría`,
+    nothingToChange: (item) => `${item}: nada que cambiar.`,
+    dryRunAsked: () => 'Simulacro: no se escribió nada.',
+    dryRunNoTerminal: () =>
+      'Esto no es una terminal y no se pasó --yes, así que es un simulacro: no se escribió nada. Ejecútalo en una terminal para que te pregunte por cada elemento, o pasa --yes para decir que sí a todos.',
+    askOn: (item, files) => `¿Escribir ${item} (${files})? [s/N] `,
+    askOff: (item, files) => `¿Quitar ${item} (${files})? [s/N] `,
+    didTurnOn: (item) => `${item}: escrito`,
+    didTurnOff: (item) => `${item}: quitado`,
+    declined: (item) => `${item}: no se escribió, dijiste que no.`,
+    failed: (item, reason) => `${item}: no se escribió. ${reason}`,
+    backupNote: (suffix) =>
+      `La primera vez que cambia un archivo tuyo, se guarda una copia al lado como <nombre>${suffix}. Nunca se reemplaza.`,
+    crontab: () => 'tu crontab',
+  },
+
+  sessionGuard: {
+    unknownAction: (given) => `Acción desconocida "${given}". Usa: trazum session-guard [status|install|uninstall].`,
+    refusedMissing: (flags) =>
+      `Falta: ${flags}. No hay valor por defecto para los dos umbrales en dólares ni para lo que se hace cuando no se puede saber el coste: cada uno es decisión tuya, y una guarda que eligiera uno lo habría decidido por ti. Ejemplo: trazum session-guard install --warn 5 --stop 15 --on-cannot-tell fail-open`,
+    refusedAmount: (flag, given) => `${flag} necesita un importe en dólares mayor que cero, y "${given}" no lo es.`,
+    refusedPolicy: (given, allowed) => `--on-cannot-tell es "${given}". Tiene que ser uno de: ${allowed}. fail-open deja seguir el trabajo cuando no se puede saber el coste, y fail-closed lo detiene.`,
+    refusedWarnNotBelowStop: () => '--warn tiene que ser menor que --stop, o el aviso nunca se vería antes de la parada.',
+    refusedFlag: (flag) =>
+      `${flag} no se acepta aquí. La guarda pone precio a la sesión con el catálogo incluido en esta versión y solo lee archivos que ya están en esta máquina.`,
+    warn: (usd, warnUsd, stopUsd, atLeast) =>
+      `Trazum: esta sesión ha llegado a ${atLeast ? 'al menos ' : ''}${usd} de coste equivalente en API. Tu cifra de aviso es ${warnUsd} y se detiene en ${stopUsd}. Equivalente en API es lo que costaría este uso a los precios de lista de la API del proveedor, no lo que te cobraron.${atLeast ? ' Algunas llamadas son de un modelo para el que Trazum no tiene precio, así que la cifra real es mayor.' : ''} Esto se dice una vez por sesión.`,
+    block: (usd, stopUsd, atLeast) =>
+      `Trazum: detenida. Esta sesión ha llegado a ${atLeast ? 'al menos ' : ''}${usd} de coste equivalente en API, igual o por encima de tu cifra de parada de ${stopUsd}. Equivalente en API es lo que costaría este uso a los precios de lista de la API del proveedor, no lo que te cobraron. Para seguir, sube la cifra: trazum session-guard install --warn <usd> --stop <usd> --on-cannot-tell <fail-open|fail-closed>.`,
+    cannotTellOpen: (why) =>
+      `Trazum no pudo saber cuánto cuesta esta sesión: ${why}. Tu política es fail-open, así que el trabajo sigue y esta guarda no detiene nada. No contó el coste como cero. Esto se dice una vez por sesión.`,
+    cannotTellClosed: (why) =>
+      `Trazum: detenida, porque no pudo saber cuánto cuesta esta sesión: ${why}. Tu política es fail-closed. No contó el coste como cero. Para seguir, arregla la causa o cambia la política con trazum session-guard install.`,
+    cause: {
+      'no-transcript': () => 'Claude Code no dio ninguna transcripción que leer',
+      unreadable: () => 'no se pudo leer la transcripción',
+      unparseable: () => 'la transcripción tiene líneas y ninguna se pudo leer como uso',
+      skipped: () => 'una parte de la transcripción no se pudo leer como registro de uso',
+    },
+    unpriced: (models) => `el catálogo no tiene precio para ${models}`,
+    settingsShape: (file, key) => `${file} tiene un "${key}" que no tiene la forma que lee Claude Code, así que se deja como está.`,
+    wouldInstall: () => 'guarda de sesión: escribiría',
+    wouldUninstall: () => 'guarda de sesión: quitaría',
+    askInstall: (file) => `¿Escribir el hook de la guarda de sesión (${file})? [s/N] `,
+    askUninstall: (file) => `¿Quitar el hook de la guarda de sesión (${file})? [s/N] `,
+    didInstall: (file) => `guarda de sesión: escrito en ${file}`,
+    didUninstall: (file) => `guarda de sesión: quitado de ${file}`,
+    declined: () => 'guarda de sesión: no se escribió, dijiste que no.',
+    nothingToUninstall: () => 'guarda de sesión: nada que quitar.',
+    alreadyInstalled: (file) => `guarda de sesión: ya está como pediste en ${file}, nada que cambiar.`,
+    dryRun: () => 'Simulacro: no se escribió nada.',
+    dryRunNoTerminal: () =>
+      'Esto no es una terminal y no se pasó --yes, así que es un simulacro: no se escribió nada. Ejecútalo en una terminal para que te pregunte, o pasa --yes.',
+    failed: (reason) => `guarda de sesión: no se escribió. ${reason}`,
+    statusOn: (file, warnUsd, stopUsd, policy) =>
+      `activa en ${file}: avisa en ${warnUsd}, detiene en ${stopUsd} de coste equivalente en API, y cuando no se puede saber el coste es ${policy}.`,
+    statusOff: (file) => `desactivada: no hay hook de la guarda de sesión en ${file}.`,
+    statusPartial: (file) => `activa a medias: ${file} tiene el hook en uno de los dos eventos y no en el otro. Ejecuta install otra vez para completarla.`,
+    apiEquivalent: () => 'Toda cifra es coste equivalente en API: el uso a los precios de lista de la API del proveedor, no lo que te cobraron.',
+    windows: () => 'El hook de la guarda de sesión se escribe como comando de shell y no está disponible en Windows.',
+    noClaude: (dir) => `${dir} no existe, así que Claude Code no parece instalado para este usuario. No se escribió nada.`,
+  },
+
+  waste: {
+    refusedFlag: (flag) =>
+      `${flag} no se acepta aquí. waste valora al catálogo incluido en esta versión y lee solo ficheros que ya están en esta máquina.`,
+    noPath: () => 'Indica la transcripción de la sesión que leer. Ejemplo: trazum waste <sesion>.jsonl',
+    notFound: (path) => `${path} no es un fichero.`,
+    unreadable: (path) => `No se pudo leer ${path}, o una transcripción de sus subagentes.`,
+    minReadsBad: (given) => `--min-reads necesita un número entero de 2 o más, y "${given}" no lo es: un fichero leído una vez no se ha leído otra vez.`,
+    cannotTell: () =>
+      'No se puede saber: la transcripción no se pudo emparejar línea a línea con su uso, y emparejar una llamada a herramienta con el prompt equivocado valoraría lo que no es. No se calculó nada. Ejecuta trazum from-claude-code sobre ella para ver cómo se lee.',
+    heading: (calls, threads) => `Desperdicio en esta sesión: ${plural(calls, 'llamada')} en ${plural(threads, 'hilo')}`,
+    apiEquivalent: (reviewed) =>
+      `Toda cifra es coste equivalente en API al catálogo incluido, revisado por última vez el ${reviewed}: no lo que te cobraron. Un ahorro es una cota inferior calculada con los recuentos de esta sesión.`,
+    unpriced: (models) => `El catálogo no tiene precio para ${models}: esas llamadas quedan fuera de toda cifra, así que cada una es un mínimo.`,
+    readsHeading: () => 'El mismo fichero leído otra vez',
+    readsNone: (minReads) => `Ningún fichero se leyó ${minReads} o más veces sin que nada lo cambiara entre medias.`,
+    readLine: (reads, repeats, measured, tokens, usd) =>
+      `leído ${reads} veces, ${plural(repeats, 'repetición', 'repeticiones')} del mismo tramo sin edición entre medias. ${
+        usd === null
+          ? 'Sin valorar: las llamadas que lo repitieron hicieron también otras llamadas a herramientas, así que el crecimiento no se puede repartir.'
+          : `${measured} medidas, ${tokens.toLocaleString('es-ES')} tokens añadidos al contexto y arrastrados en cada llamada posterior: ${usd}.`
+      }`,
+    readsOmitted: (count) => `${plural(count, 'fichero más', 'ficheros más')} leído${count === 1 ? '' : 's'} otra vez y sin listar (por debajo de --min-reads, o pasadas las 20 listadas).`,
+    readsTotal: (usd, measured, repeats) =>
+      `En conjunto: ${usd} por las ${measured} de ${repeats} repeticiones que se pudieron medir.`,
+    readsUnmeasured: (repeats) => `${plural(repeats, 'repetición', 'repeticiones')} encontradas y ninguna se pudo valorar con los recuentos.`,
+    mcpHeading: () => 'Servidores MCP cargados y nunca llamados',
+    mcpNoList: () =>
+      'No se puede saber qué servidores estaban cargados: esta transcripción no registra una lista. Nómbralos con --mcp-servers <a,b> y dirá cuáles no se llamaron nunca.',
+    mcpAllCalled: (loaded) => `${plural(loaded, 'servidor', 'servidores')} cargado${loaded === 1 ? '' : 's'}, y todos se llamaron al menos una vez.`,
+    mcpSummary: (loaded, called, source) =>
+      `${plural(loaded, 'servidor', 'servidores')} cargado${loaded === 1 ? '' : 's'}${source === 'flag' ? ' (como los nombraste)' : ''}, ${called} llamado${called === 1 ? '' : 's'}.`,
+    mcpUnused: (server, tools) => `${server}: nunca llamado${tools === null ? '' : `, ${plural(tools, 'herramienta')} cargada${tools === 1 ? '' : 's'}`}`,
+    mcpNotPriced: () =>
+      'Sin valorar: lo que cuestan las definiciones de herramientas de un servidor no está en la transcripción, y donde las herramientas se difieren sus definiciones no se envían hasta que se piden. Una cifra aquí sería inventada.',
+    claudeHeading: () => 'Un CLAUDE.md que se paga en cada turno',
+    claudeNone: (path) =>
+      path === ''
+        ? 'No hay CLAUDE.md que medir: la transcripción no nombra ningún directorio. Pasa --claude-md <fichero>.'
+        : `No hay CLAUDE.md en ${path}. Pasa --claude-md <fichero> para medir otro.`,
+    claudeLine: (bytes, tokens, calls, usd, low, high, bandPct) =>
+      `${plural(bytes, 'byte')}, unos ${tokens.toLocaleString('es-ES')} tokens, en ${plural(calls, 'llamada')} del hilo principal: ${usd} (${low} a ${high}). Estimado: la transcripción no registra su tamaño, así que los tokens son los bytes entre el divisor del estimador, dentro de su banda publicada de ${bandPct}%. Solo se leyó el tamaño del fichero.`,
+    nothingChanged: () => 'No se cambió nada. Este comando recomienda y no edita ningún fichero.',
+  },
+
   pulse: {
     heading: () => '¿Corrieron las cosas que tienen que correr?',
     kind: (kind) => {
@@ -2218,6 +3157,7 @@ ${bold('EJEMPLOS')}
     noSessions: () => 'Ningún registro traía sesión, así que el crecimiento de conversación y los costes por conversación no están en este informe.',
     byLabelHeading: () => 'Por carga de trabajo',
     byModelHeading: () => 'Por modelo',
+    byMonthHeading: () => 'Por mes',
     findingsHeading: () => 'Qué movería esta factura',
     colLabel: () => 'carga',
     colModel: () => 'modelo',
@@ -2233,6 +3173,11 @@ ${bold('EJEMPLOS')}
     footer: () =>
       'Generado por trazum a partir de un log de uso, sin conexión. Cada cifra deriva de ese log y de la tabla de precios que la ejecución nombró; nada de esto se envió a ninguna parte para calcularse.',
     written: (path) => `Informe HTML escrito en ${path}.`,
+  },
+
+  pdf: {
+    page: (current, total) => `página ${current} de ${total}`,
+    written: (path) => `Informe PDF escrito en ${path}.`,
   },
 
   schema: {
@@ -2272,8 +3217,8 @@ ${bold('EJEMPLOS')}
 
   where: {
     hostHeading: () => 'Ejecutándose dentro de',
-    subscription: (host) =>
-      `${host} cobra por suscripción, no por token. Un ahorro mensual de los de abajo es aritmética sobre tokens, no dinero que recuperes: lo que ganas es margen de ventana de contexto y de rate limit.`,
+    billingUnknown: (host) =>
+      `${host} solo identifica el entorno de ejecución. La forma de pago es desconocida; los precios por token no demuestran ahorro en factura.`,
     noTarget: () => 'Pasa un fichero fuente para ver a qué proveedor van sus prompts.',
     sourceHeading: (path) => `Los prompts de ${path} van a`,
     conflict: () => 'No se puede saber: el fichero nombra más de un proveedor.',
@@ -2631,6 +3576,49 @@ ${bold('EJEMPLOS')}
     exactCountsCost: (files) =>
       `Contando ${files} ${files === 1 ? 'fichero' : 'ficheros'} con la API, una llamada por cada uno. Esto tarda un momento.`,
   },
+  againstBase: {
+    heading: (ref, sha) => `Frente a la base, ${ref} en ${sha}`,
+    columnTokens: () => 'Tokens, base → cabeza',
+    columnCalls: () => 'Llamadas al mes',
+    columnBase: () => 'Base',
+    columnHead: () => 'Cabeza',
+    columnPrice: () => 'Precio',
+    notStated: () => 'sin indicar',
+    perMonth: (usd) => `${usd} al mes`,
+    perCall: (usd) => `${usd} por llamada`,
+    price: (perMTok, model, provider, readOn) =>
+      `${perMTok} por millón de tokens de entrada, ${model}, precios de ${provider} leídos el ${readOn}`,
+    priceOverlay: (perMTok, model, readOn) =>
+      `${perMTok} por millón de tokens de entrada, ${model}, capa local de precios fechada el ${readOn}`,
+    promo: (until) => `precio promocional hasta el ${until}`,
+    totals: (base, head, change) =>
+      `Los prompts con volumen indicado: ${base} al mes en la base, ${head} en la cabeza (${change}).`,
+    perCallNote: (count) =>
+      `${count} ${count === 1 ? 'prompt cambiado no tiene' : 'prompts cambiados no tienen'} volumen indicado, así que su coste es solo por llamada. Para ponerle precio a un mes, asocia el fichero del prompt en "labels" e indica sus llamadas al mes en "volumes" de trazum.config.json.`,
+    inputOnly: () =>
+      'Tokens de entrada al precio de entrada, los dos lados a los mismos precios. La salida queda fuera: editar un prompt no fija cuánto escribe el modelo.',
+    modelDefault: (model) =>
+      `Con el modelo por defecto de Trazum, ${model}, porque la config no fija usage.model. Fíjalo para poner precio al modelo al que se envían los prompts.`,
+    unchanged: (count) =>
+      `${count} ${count === 1 ? 'prompt es igual' : 'prompts son iguales'} en los dos lados.`,
+    nothingChanged: () => 'Ningún prompt de aquí cambió frente a la base.',
+    gateWithin: (change, limit) => `El aumento mensual, ${change}, está dentro del límite de ${limit}.`,
+    gateBreached: (change, limit) => `El aumento mensual, ${change}, supera el límite de ${limit}.`,
+    gateNotJudged: (count) =>
+      `El límite juzga solo los prompts con volumen indicado: ${count} ${count === 1 ? 'prompt cambiado no se juzgó' : 'prompts cambiados no se juzgaron'}.`,
+    unavailable: (why, ref) =>
+      why === 'no-commit'
+        ? `La base, ${ref}, no está en esta copia, así que no se comparó nada. No se descarga nada para buscarla. En GitHub Actions, pon fetch-depth: 0 en actions/checkout.`
+        : why === 'not-a-repository'
+          ? `Esto no es un repositorio git, así que no hay base con la que comparar ${ref}.`
+          : `No se pudo ejecutar git, así que la base, ${ref}, no se leyó.`,
+    gateUnavailable: (limit) =>
+      `El límite de aumento mensual de ${limit} no juzgó nada, porque la base no se pudo leer, y una puerta que no juzga nada falla.`,
+    gateNeedsBase: () =>
+      '--max-monthly-increase-usd limita lo que un cambio añade al coste mensual frente a una base, así que necesita --base <ref>.',
+    noStdin: () =>
+      '--base lee de git el lado base de un fichero, y la entrada estándar no tiene lado base. Nombra el fichero.',
+  },
   profile: {
     noTarget: () =>
       'Apúntalo a un log de uso: trazum profile usage.jsonl: un objeto JSON por línea, cada uno con un "model" y el objeto "usage" que devolvió la API. Añade "label" (qué carga), "session" (qué conversación) y "ts" (cuándo) ya que estás: sin ellos todas las llamadas parecen iguales, y los hallazgos más grandes de este comando (el crecimiento de conversación, y si el TTL de la caché encaja con el ritmo de tus turnos) no se pueden hacer siquiera. Registrarlo son cuatro líneas en tu propio código, nunca contiene el texto del prompt, y la clave de sesión se agrupa y nunca se imprime.',
@@ -2642,6 +3630,9 @@ ${bold('EJEMPLOS')}
     partCacheRead: () => 'Lecturas caché',
     partCacheWrite: () => 'Escrituras caché',
     partOutput: () => 'Salida',
+    partWebSearch: () => 'Búsqueda web',
+    partSearches: (name, usd, pct, searches) =>
+      `${name.padEnd(15)}${usd.padStart(11)}  ${pct.padStart(5)}   ${plural(searches, 'búsqueda')}`,
     byLabelHeading: () => 'Por etiqueta',
     byModelHeading: () => 'Por modelo',
     row: (name, usd, pct, calls) => `${usd.padStart(11)}  ${pct.padStart(5)}   ${name}  (${calls})`,
@@ -2677,15 +3668,17 @@ ${bold('EJEMPLOS')}
     leverSlice: (label, model, usd, pct) =>
       `${label} en ${model}: hasta ${usd} de esta factura (${pct})`,
     leverRoute: (candidate, usd) => `llévalo a ${candidate}, ${usd}`,
-    leverRouteVerify: (candidate) =>
+    leverRouteVerify: () =>
       `Si eso aguanta es una pregunta de evaluación, no de aritmética, y aquí no se ha visto ni una sola respuesta. Mídelo: trazum route <log> --prompt-file <prompt> --cases <casos> --yes`,
     leverBatch: (usd) => `mándalo por la Batch API, ${usd}`,
     leverCalls: (calls, spent) => `${calls}, ${spent} gastados`,
     leverPromptCeiling: (usd, pct) =>
       `Para comparar: acortar el texto del prompt puede tocar ${usd} como mucho, el ${pct} de esta factura, y solo si borraras hasta el último token de entrada. La cifra real está muy por debajo, porque la mayoría de esos tokens son contexto recuperado, historial de conversación y resultados de herramientas que no están en ningún fichero de prompt.`,
     historyHeading: () => 'Lo que cuesta reenviar la conversación',
-    historyGrowth: (label, model, first, last, turns) =>
-      `${label} en ${model}: la entrada va de ${first} tokens en el turno más pequeño a ${last} en el más grande, en conversaciones de hasta ${turns} turnos.`,
+    historyGrowth: (label, model, first, last, turns, conversations) =>
+      conversations > 1
+        ? `${label} en ${model}: en ${count(conversations)} conversaciones, el turno más pequeño tiene de media ${first} tokens y el más grande ${last}, en conversaciones de hasta ${turns} turnos.`
+        : `${label} en ${model}: la entrada va de ${first} tokens en el turno más pequeño a ${last} en el más grande, en ${turns} turnos.`,
     historyCeiling: (usd, pct, flat, spent) =>
       `Si cada turno hubiera tenido el tamaño del más pequeño, esa entrada habría costado ${flat} en vez de ${spent}, así que como mucho ${usd} de esta factura es crecimiento de la conversación (${pct}). Es un techo y no un ahorro: parte de eso son los mensajes nuevos del propio usuario, que nada puede truncar, y esto lee cuentas y no contenido, así que no puede separarlos. Lo que lo mueve es limitar el historial que reproduces, o resumirlo.`,
     truncatedWaste: (calls, usd, pct) =>
@@ -2763,14 +3756,18 @@ ${bold('EJEMPLOS')}
       'Aquí no hay nada que llegue al 1% de la factura: estas llamadas ya van al modelo más barato de su familia, o su proveedor no tiene Batch API. Eso es una respuesta de verdad, no una sección vacía.',
     assumedWriteTtl: (calls) =>
       `${count(calls)} ${calls === 1 ? 'llamada no dijo' : 'llamadas no dijeron'} qué TTL de escritura de caché se usó, así que se asumió la tarifa más barata, la de 5 minutos. Una entrada de 1 hora cuesta 2x la entrada en vez de 1.25x, así que este total es un suelo para esas llamadas. Registra el objeto "cache_creation" que devuelve la API para quitar la suposición.`,
+    tierCeiling: (rows, models, ceiling, floor) =>
+      `${count(rows)} ${rows === 1 ? 'fila' : 'filas'} de ${models} ${rows === 1 ? 'suma' : 'suman'} peticiones sin dar la longitud de ningún prompt, y ese modelo se cobra por longitud de prompt, así que ${rows === 1 ? 'se factura' : 'se facturan'} a la tarifa más cara: ${ceiling} de este total. A la tarifa más barata los mismos tokens suman ${floor}; la cifra real está entre las dos. Un registro con una línea por llamada lo resuelve.`,
     spanLine: (from, to, days) =>
-      `Este registro abarca ${from} → ${to} (${days} días). El periodo se declara, nunca se extrapola: la aritmética mensual es tuya, y ahora es válida.`,
+      `Este registro abarca ${from} → ${to} (${days} días): declarado, nunca extrapolado. Escálalo tú a un mes, ahora que sabes qué cubre.`,
     spanPartial: (withTs, total) =>
       `Solo ${withTs} de ${total} llamadas llevan marca de tiempo; el periodo describe esas.`,
     ttlFitExpires: (label, model, gap) =>
       `${label} en ${model}: los turnos llegan con una mediana de ${gap} entre sí y la entrada de 5 minutos ya no existe para entonces: las escrituras caducan antes de que el siguiente turno las lea, que visto desde la factura es una caché que solo escribe. El TTL de 1 hora cuesta 2x la entrada al escribir y sobreviviría a estos huecos; la otra opción honesta es apagar la caché aquí.`,
     ttlFitExpiresBoth: (label, model, gap) =>
       `${label} en ${model}: los turnos llegan con una mediana de ${gap} entre sí, y ninguna entrada de caché vive tanto: hasta el TTL de 1 hora ha caducado para el siguiente turno. La caché no puede funcionar a este ritmo; apágala aquí y deja de pagar la prima de escritura.`,
+    ttlFitExpiresOnly: (label, model, gap, ttl) =>
+      `${label} en ${model}: los turnos llegan con una mediana de ${gap} entre sí, y la entrada de caché de este modelo vive ${ttl}, sin otra más larga que comprar. Las escrituras caducan antes de que el siguiente turno las lea, así que la caché no puede funcionar a este ritmo; apágala aquí y deja de pagar la prima de escritura.`,
     ttlFitOverlong: (label, model, gap, usd) =>
       `${label} en ${model}: los turnos llegan con una mediana de ${gap} entre sí (de sobra dentro de la ventana de 5 minutos) y estas escrituras pagan la tarifa de 1 hora, 2x la entrada frente a 1.25x, por una resistencia que los huecos nunca usan. Las mismas escrituras con el TTL de 5 minutos salen ${usd} más baratas en este registro, y esa cifra es exacta: los mismos tokens a la otra tarifa publicada.`,
     ttlFitUnsettledGap: (label, model, gap) =>
@@ -2825,7 +3822,7 @@ ${bold('EJEMPLOS')}
     floorUndated: (calls) =>
       `${count(calls)} ${calls === 1 ? 'llamada no lleva marca de tiempo y cayó' : 'llamadas no llevan marca de tiempo y cayeron'} fuera de la ventana`,
     sessionCost: (label, model, sessions, median, medianTurns, p95, max) =>
-      `${label} en ${model}: en ${sessions} conversaciones, la mediana cuesta ${median} a lo largo de ${medianTurns} turnos, el 95% queda por debajo de ${p95} y la más cara fue ${max}. Recuentos facturados exactos, por conversación: la cifra con la que se fija un precio por asiento o una cuota. Una conversación que empezó antes de este registro o sigue después solo cuenta por los turnos aquí registrados.`,
+      `${label} en ${model}: en ${sessions} sesiones, la mediana cuesta ${median} a lo largo de ${medianTurns} turnos, el 95% queda por debajo de ${p95} y la más cara fue ${max}. Recuentos facturados exactos, por sesión con sus subagentes: la cifra con la que se fija un precio por asiento o una cuota. Una sesión que empezó antes de este registro o sigue después solo cuenta por los turnos aquí registrados.`,
     labelBudgetOk: (label, usd, max) =>
       `Dentro del presupuesto: ${label} gastó ${usd} contra ${max}.`,
     labelBudgetFailed: (label, usd, max) =>
@@ -2848,6 +3845,8 @@ ${bold('EJEMPLOS')}
     whatIfCheaper: () =>
       'Compruébalo antes de mover nada: trazum route mide un prompt contra ambos modelos con tus propios ejemplos.',
     whatIfDearer: () => 'Esa dirección cuesta más. La aritmética está aquí para que el número no sea una suposición.',
+    whatIfTierCeiling: (slices, target, floor) =>
+      `${target} se cobra por longitud de prompt, y ${count(slices)} ${slices === 1 ? 'tramo tiene' : 'tramos tienen'} una llamada por encima de su umbral, así que ${slices === 1 ? 'se cobra' : 'se cobran'} a la banda más cara: la cifra de arriba es un techo. Con todas las llamadas por debajo del umbral sería ${floor}.`,
     whatIfBatchOnTarget: (batched, moved) =>
       `Si esas llamadas además pueden esperar, la Batch API del destino deja la factura trasladada de ${moved} en ${batched}: el descuento aplica a las tarifas del destino, no a las que dejas. Si pueden esperar no está en el registro; esa mitad de la decisión es tuya.`,
     whatIfCacheBeyond: (largest, min, noCache) =>
@@ -2865,6 +3864,10 @@ ${bold('EJEMPLOS')}
       `--what-if no conoce "${value}". Modelos con precio: ${available}. Añádelo con --pricing si tienes sus tarifas.`,
     badGzip: (file, detail) =>
       `${file} está comprimido con gzip y no se ha podido descomprimir: ${detail}. Leer el resto y no decir nada daría una factura a la que le falta lo que hubiera en ese fichero, así que se para aquí. Revisa el fichero, o sácalo del directorio.`,
+    readInParts: (file, megabytes, slimmed) =>
+      `${file}: ${megabytes} MB, demasiado grande para leerlo entero, así que se ha leído línea a línea; el texto de los mensajes de ${slimmed} línea(s) se ha dejado aparte. Los tokens y los modelos se leen como siempre: aquí ninguna llamada se factura por su texto.`,
+    tooLargeToRead: (file, megabytes) =>
+      `${file} ocupa ${megabytes} MB, y ni dejando aparte el texto de los mensajes cabe en una sola lectura. Divídelo en ficheros más pequeños (por ejemplo \`split -l 500000\`) y pásalos.`,
     dryRunHeading: () => 'Qué puede responder este registro, no se ha producido factura',
     dryRunParsed: (parsed, skipped) =>
       `${parsed} registros se leen; ${skipped} líneas no se pudieron leer. Un dry run no valora nada: el punto es sobre qué se apoyarían los gates que vas a cablear.`,
@@ -2976,12 +3979,12 @@ ${bold('EJEMPLOS')}
       `El 95% de las respuestas que sí terminaron cabe en ${p95} tokens de salida, así que un tope por ahí dejaría de cortarlas. Medido en estas llamadas, prometido para ninguna.`,
     readFiles: (files, directory) =>
       `Leídos ${count(files)} ficheros de registro de ${directory}, en orden de nombre, como una sola factura. Todas las cifras de abajo los cubren todos.`,
-    noLogsInDirectory: (directory, extensions) =>
-      `No hay registros de uso en "${directory}". Se buscaron ficheros terminados en ${extensions}. Un directorio sin nada legible es un error, no un informe vacío, que se leería como "no has gastado nada".`,
+    noLogsInDirectory: (directory, extensions, folders) =>
+      `No hay registros de uso en "${directory}". Se buscaron ficheros terminados en ${extensions}. Un directorio sin nada legible es un error, no un informe vacío, que se leería como "no has gastado nada".${folders ? ` Contiene carpetas, en las que este comando no entra: trazum bill "${directory}" lee todos los registros de uso y sesiones de agentes de código que hay dentro.` : ''}`,
     sessionCostTail: (ratio) =>
-      `El percentil 95 es ${ratio}x la mediana ahí: casi todas las conversaciones son baratas y unas pocas no, y esa es una cola que una cuota puede cazar. Cuando mediana y p95 quedan cerca, la carga es cara sin más y no hay cola que perseguir.`,
+      `El percentil 95 es ${ratio}x la mediana ahí: casi todas las sesiones son baratas y unas pocas no, y esa es una cola que una cuota puede cazar. Cuando mediana y p95 quedan cerca, la carga es cara sin más y no hay cola que perseguir.`,
     sessionSpendOnly: (sessions, max) =>
-      `${sessions} ${sessions === '1' ? 'conversación' : 'conversaciones'} en este registro; la más cara costó ${max}. Demasiado pocas por carga para un percentil: un máximo es un hecho con cualquier recuento, y es la cifra que juzga --max-session-usd.`,
+      `${sessions} ${sessions === '1' ? 'sesión' : 'sesiones'} en este registro, subagentes incluidos; la más cara costó ${max}. Demasiado pocas por carga para un percentil: un máximo es un hecho con cualquier recuento, y es la cifra que juzga --max-session-usd.`,
     waiveActive: (gate, reason, until, daysLeft) =>
       `WAIVED: el fallo de ${gate} de arriba queda registrado y silenciado hasta ${until} (${daysLeft} días restantes): "${reason}". La factura lo sigue contando; solo el código de salida calla, y el día que caduque el waiver este gate vuelve a fallar.`,
     waiveExpired: (gate, until, reason) =>
@@ -3040,7 +4043,7 @@ ${bold('EJEMPLOS')}
     sinceAfterUntil: () =>
       '--since es igual o posterior a --until, así que la ventana no contiene tiempo alguno. Revisa las dos fechas.',
     badWhen: (flag, value) =>
-      `--${flag} no pudo leer "${value}". Acepta un día UTC (2026-08-14) o una marca ISO 8601 completa (2026-08-14T09:30:00Z).`,
+      `--${flag} no pudo leer "${value}". Acepta un día UTC (2026-08-14), una marca ISO 8601 completa (2026-08-14T09:30:00Z), una ventana relativa (7d, 24h) o "now".`,
     singleTurnCeiling: (label, model, single, sessions, usd) =>
       `${label} en ${model}: ${single} de ${sessions} conversaciones terminaron tras su primer turno, y sus escrituras de caché (${usd}) pagaron una reutilización que su propia conversación nunca hizo. Otra conversación con el mismo prefijo dentro del TTL pudo haberlas leído; el registro no puede ver de quién era la escritura que una lectura encontró, así que esa cifra es un techo del desperdicio, no una factura.`,
     singleTurnConfirmed: (label, model, single, sessions, usd) =>
@@ -3069,10 +4072,13 @@ ${bold('EJEMPLOS')}
               ? 'Enruta y agrupa'
               : kind === 'fix-truncation'
                 ? 'Arregla los reintentos por truncado de'
-                : 'Mira la caché de';
+                : kind === 'edit-file'
+                  ? 'Edita el fichero de prompt de'
+                  : 'Mira la caché de';
       return `${verb} ${label} (${model})`;
     },
-    routeTo: (model) => `a ${model}, combinado con el batch donde aplican los dos, nunca sumado`,
+    routeTo: (model, withBatch) =>
+      withBatch ? `a ${model}, combinado con el batch donde aplican los dos, nunca sumado` : `a ${model}`,
     assume: (assumption) => {
       switch (assumption.kind) {
         case 'model-capability':
@@ -3085,15 +4091,38 @@ ${bold('EJEMPLOS')}
           return 'supone que un max_tokens en el que quepan las respuestas elimina el par';
         case 'traffic-pattern-holds':
           return 'supone que el patrón de tráfico se mantiene: una caché que perdió dinero en este registro puede rendir con otro tráfico';
+        case 'file-is-what-label-sends':
+          return `supone que ${assumption.path} es lo que envía esta carga: trazum.config.json lo dice, el registro guarda tokens, no ficheros`;
       }
     },
     check: (command) => `compruébalo: ${command}`,
     filtered: (count, minUsd, worth) =>
       `${count} acciones por debajo de ${minUsd}, que juntas valen ${worth}, quedaron fuera por --min-usd: fuera de este documento por completo, no refutadas.`,
+    batchExcluded: (usd) =>
+      `No se proyecta ahorro por batch sobre ${usd} de entrada y salida: esas llamadas ya pasaron por la Batch API, o algo esperaba su respuesta (marcadas como interactivas, como lo es cada turno de un agente de código).`,
     footer: () =>
       'Ordenado por dinero, proyectado o ya gastado por igual. Los supuestos los respondes tú: este plan es aritmética sobre el registro, no conocimiento de tu producto.',
     wrote: (path) =>
       `Plan escrito en ${path}, con fecha. Guárdalo: una predicción que nadie apuntó es una predicción que no se le puede exigir a nadie.`,
+    editsNeedLabels: () =>
+      '--edits lee el fichero de prompt que envía cada label, y trazum.config.json no asigna ninguno: añade "labels", por ejemplo {"labels": {"soporte": "prompts/soporte.txt"}}.',
+    reorderNeedsEdits: () => '--reorder es un paso de una edición: añade --edits.',
+    editMeasured: (usd, calls, inputPerCall) =>
+      `se espera contra ${usd} en ${calls} llamadas a ${inputPerCall} tokens de entrada por llamada, medido`,
+    editChange: (path, reordered, tokensBefore, tokensAfter) =>
+      `${path}: ${reordered ? 'bloques estables movidos delante del primer marcador, y luego recortado' : 'recortado'} por las reglas safe, ${tokensBefore} → ${tokensAfter} tokens según el estimador, estimado, no medido; no se proyecta ningún ahorro`,
+    editCheck: () =>
+      'trazum verify lee el fichero, que debe tener el texto que este plan prometió, y el registro más nuevo, donde la entrada por llamada debe bajar de la cifra de arriba',
+    editSkipped: (why, label, path) =>
+      why === 'no-traffic'
+        ? `Sin edición para ${label} (${path}): el registro no tiene ninguna llamada tasada con ese label, así que no hay cifra medida contra la que esperarla.`
+        : why === 'unreadable'
+          ? `Sin edición para ${label}: no se pudo leer ${path}.`
+          : why === 'not-tracked'
+            ? `Sin edición para ${label}: git no sigue ${path}, y una edición se propone al repositorio.`
+            : why === 'source-file'
+              ? `Sin edición para ${label}: ${path} es código fuente, y una edición reescribe el fichero entero.`
+              : `Sin edición para ${label}: las reglas safe dejan ${path} como está.`,
   },
 
   serve: {
@@ -3156,6 +4185,15 @@ ${bold('EJEMPLOS')}
     webhookFailed: (status) =>
       `El webhook no se entregó (${status}). El cruce sigue en el código de salida y en la salida de arriba: que un receptor esté caído no puede ser el fallo más silencioso de la sala.`,
     watching: (minutes) => `Vigilando cada ${minutes} minutos. Ctrl-C lo para.`,
+    readingSessions: (agent, dir) => `Vigilando las sesiones de ${agent} en ${dir}`,
+    sessionsAndPayload: () =>
+      '--sessions lee las sesiones de esta máquina y --payload lee el fichero que nombras. Una vuelta tiene una sola fuente: da una de las dos.',
+    noSessionUsage: () =>
+      'Las sesiones encontradas todavía no tienen un uso al que ponerle precio. Vigilar la nada reportaría que todo está bien, así que se rechaza en vez de aprobarse.',
+    notifyUnavailable: (command) =>
+      `--notify pidió una notificación de escritorio, y esta máquina no tiene ${command}, así que no se envió ninguna. El código de salida, la salida de arriba y --webhook siguen llevando el cruce.`,
+    notifyFailed: (command, why) =>
+      `${command} no quiso mostrar la notificación (${why}), normalmente porque nadie ha iniciado sesión en un escritorio. El cruce sigue en el código de salida y en la salida de arriba.`,
   },
 
   store: {
@@ -3267,7 +4305,9 @@ ${bold('EJEMPLOS')}
               ? `Enrutar y agrupar ${label} (${model})`
               : kind === 'fix-truncation'
                 ? `Arreglar los reintentos por truncado de ${label} (${model})`
-                : `Arreglar la caché de ${label} (${model})`;
+                : kind === 'edit-file'
+                  ? `Editar el fichero de prompt de ${label} (${model})`
+                  : `Arreglar la caché de ${label} (${model})`;
       const span = first !== null && last !== null ? ` (${first} → ${last})` : '';
       return `${what} se ha planificado ${appearances} veces${span} y sigue en el plan más reciente: una decisión que nadie está revisando.`;
     },
@@ -3348,7 +4388,9 @@ ${bold('EJEMPLOS')}
               ? `Enrutar y agrupar ${label} (${model})`
               : kind === 'fix-truncation'
                 ? `Arreglar los reintentos por truncado de ${label} (${model})`
-                : `Arreglar la caché de ${label} (${model})`;
+                : kind === 'edit-file'
+                  ? `Editar el fichero de prompt de ${label} (${model})`
+                  : `Arreglar la caché de ${label} (${model})`;
       const verdict =
         outcome === 'arrived' ? 'LLEGÓ' : outcome === 'not-arrived' ? 'NO LLEGÓ' : 'NO SE PUEDE SABER';
       return `${what}: ${verdict}`;
@@ -3358,7 +4400,11 @@ ${bold('EJEMPLOS')}
         ? 'el label no lleva tráfico tasado en este registro: una carga desaparecida no está arreglada, y tampoco rota'
         : reason === 'fields-stopped'
           ? 'los campos que la detección necesita no están en este registro: "no registrado" no puede leerse como "arreglado", así que con --gate esto suspende'
-          : 'el registro guarda tokens, y los tokens no dicen con qué tarifa se facturaron: el Batch API no se puede ver desde aquí',
+          : reason === 'file-not-read'
+            ? 'el fichero no se pudo leer desde aquí, así que no se puede saber si se hizo la edición'
+            : reason === 'file-changed'
+              ? 'el fichero no tiene ni el texto del que partió el plan ni el que prometió: siguió cambiando, y con --gate esto suspende'
+              : 'el registro guarda tokens, y los tokens no dicen con qué tarifa se facturaron: el Batch API no se puede ver desde aquí',
     routeObserved: (dearestModel, onTargetUsd, onOldUsd) =>
       `el modelo más caro del label ahora es ${dearestModel} · ${onTargetUsd} en el destino, ${onOldUsd} todavía en el modelo antiguo`,
     batchUnobservable: () =>
@@ -3369,6 +4415,9 @@ ${bold('EJEMPLOS')}
       outcome === 'arrived'
         ? `la caché ahora se paga sola en esta porción (${deltaUsd} contra la factura sin caché)`
         : `la caché todavía añade ${deltaUsd} a la factura de esta porción`,
+    editObserved: (before, after) =>
+      `el fichero tiene el texto planeado; entrada por llamada ${before} → ${after} tokens, medido`,
+    editNotMade: (path) => `${path} todavía tiene el texto del que partió el plan: la edición no se hizo`,
     attribution: (callsBefore, callsAfter, outBefore, outAfter) =>
       `el mundo también se movió: llamadas ${callsBefore} → ${callsAfter}, salida/llamada ${outBefore} → ${outAfter} tokens, dicho para que el veredicto no se lea como toda la historia`,
     gateFailed: (failures, total) =>

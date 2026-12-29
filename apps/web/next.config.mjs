@@ -93,10 +93,43 @@ const HSTS = {
  * braces on the wire and a real difference to anyone running the app on a name
  * that resolves.
  */
+/**
+ * The browser features this app never uses, switched off for it and for
+ * anything it might ever embed.
+ *
+ * A page that cannot reach the camera cannot be made to, whatever script ends
+ * up running in it, which is the same reasoning as `connect-src`: the
+ * narrowest grant that still runs the app. Only features every Chromium
+ * release recognises are named, because an unknown one is logged as an error
+ * on every load, and the privacy probe rightly treats a noisy console as a
+ * defect. The clipboard is not on the list: the app writes to it, from a
+ * click, on its own origin, which the default already allows.
+ *
+ * Added for the compliance readiness pack (ASVS V14.4, ISO 27001 8.26).
+ */
+const PERMISSIONS_POLICY = {
+  key: 'permissions-policy',
+  value: ['camera', 'microphone', 'geolocation', 'payment', 'usb', 'accelerometer', 'gyroscope', 'magnetometer']
+    .map((feature) => `${feature}=()`)
+    .join(', '),
+};
+
+/**
+ * No other window keeps a handle on this one.
+ *
+ * Without it, a page that opened Trazum (or that Trazum opened) shares a
+ * browsing context group with it and can navigate it or probe it through
+ * `window.opener`. Sign-in is a full-page redirect to GitHub and back, not a
+ * popup, so nothing here needs the handle.
+ */
+const OPENER_POLICY = { key: 'cross-origin-opener-policy', value: 'same-origin' };
+
 const BASELINE = [
   { key: 'x-frame-options', value: 'DENY' },
   { key: 'x-content-type-options', value: 'nosniff' },
   { key: 'referrer-policy', value: 'no-referrer' },
+  PERMISSIONS_POLICY,
+  OPENER_POLICY,
   ...(process.env.NODE_ENV === 'production' ? [HSTS] : []),
 ];
 
@@ -161,7 +194,7 @@ const nextConfig = {
    * tracing and breaks against `standalone` (ENOENT on
    * `.next/next-server.js.nft.json`, found by deploying). Vercel sets
    * `VERCEL=1` in every build, so the flag applies exactly where the
-   * container image is built — Docker, N0, a local standalone preview —
+   * container image is built — Docker, a local standalone preview —
    * and nowhere it fights the platform.
    */
   ...(process.env.VERCEL ? {} : { output: 'standalone' }),
@@ -181,6 +214,23 @@ const nextConfig = {
    * because there is no reason for it to stay.
    */
   poweredByHeader: false,
+
+  /**
+   * How much of a request body Next holds in memory before the middleware and
+   * the route see it. Next's default is 10 MB, buffered for every request,
+   * including ones the route then refuses, and a container with 512 MB went
+   * down in a second under bodies that size (GHSA-xx4w-86jg-r8xr).
+   *
+   * 4 MB, because the largest body a route accepts is a comparison of two
+   * prompts at the 400,000-character cap: 2.4 MB when every character takes
+   * three bytes. A body past the limit is cut off, the JSON no longer parses,
+   * and the route answers 400. Vercel refuses a body above 4.5 MB on its own;
+   * a container needs this and the proxy in
+   * `packaging/nginx/trazum-web.conf`.
+   */
+  experimental: {
+    proxyClientMaxBodySize: '4mb',
+  },
 
   async headers() {
     return [

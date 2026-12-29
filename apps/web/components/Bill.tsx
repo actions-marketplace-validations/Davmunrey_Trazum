@@ -1,18 +1,22 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { billBreakdownRows } from '../lib/bill-breakdown';
 
 import {
   BUNDLED_CATALOGUE,
   applyPricingOverlay,
   openrouterOverlay,
   parsePricingOverlay,
-  TTL_1H_MS,
   UNLABELLED,
   billLevers,
   cacheEconomics,
   cacheHitRate,
   claudeCodeRecords,
+  codexRecords,
+  looksLikeCodexTranscript,
+  geminiCliRecords,
+  looksLikeGeminiCliSession,
   contextPressure,
   coverageDrift,
   driversBetween,
@@ -30,6 +34,8 @@ import {
   looksLikeOpenaiCost,
   looksLikeOpenaiUsage,
   looksLikeOpenrouterActivity,
+  looksLikeBatchResults,
+  batchResultRecords,
   openaiUsageRecords,
   openrouterActivityRecords,
   looksLikeLiteLlm,
@@ -42,6 +48,8 @@ import {
   reviewedForModels,
   STALE_PRICING_DAYS,
   sharesOf,
+  spendByMonth,
+  SHAPE_COMMAND,
   verdictMatchesSlice,
 } from '@trazum/core';
 import type {
@@ -50,6 +58,7 @@ import type {
   DroppedVerdict,
   PricingCatalogue,
   UsageProfileReport,
+  UsageShape,
 } from '@trazum/core';
 
 import { Plan } from './Plan';
@@ -57,10 +66,11 @@ import { PositionCard } from './Position';
 import { track } from './Analytics';
 import { onDemo } from '../lib/demo';
 import { createPlaygroundFiles } from '../lib/playground';
+import { readUsageFile, UsageFileTooLarge } from '../lib/usage-file';
 import { AnimatedContent } from './motion/AnimatedContent';
 import { Button } from '@/components/ui/button';
 import { Note } from '@/components/ui/note';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import type { WebMessages } from '../lib/i18n';
 
@@ -163,6 +173,13 @@ function priceCardFrom(text: string): { catalogue: PricingCatalogue; touched: nu
   return null;
 }
 
+/**
+ * The hours of a UTC day, 0 to 23. The hourly chart draws one bar for each,
+ * with or without spend in it, and the hour is what a bar is: its key, its
+ * title and its place.
+ */
+const HOURS_OF_DAY = Array.from({ length: 24 }, (_, hour) => hour);
+
 export function Bill({ t }: { t: WebMessages }) {
   const [pasted, setPasted] = useState('');
   const [logText, setLogText] = useState<string | null>(null);
@@ -200,9 +217,9 @@ export function Bill({ t }: { t: WebMessages }) {
   // A new card re-prices whatever is already on screen, in place: the same
   // log, the same window, the new rates. The bundled snapshot returns the
   // same way when the card is cleared.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: it runs when the price card changes and on nothing else. The log is read when the reader presses the button, and `analyze` is a new function on every render, so listing what it reads would price the log again on every keystroke.
   useEffect(() => {
     if (logText !== null) analyze(logText, previousText);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [priceCard]);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   /** The time window, as `YYYY-MM-DD` strings; `''` is no bound. */
@@ -238,7 +255,7 @@ export function Bill({ t }: { t: WebMessages }) {
    * the page.
    */
   const analyzeRef = useRef<(text: string, previous: string | null) => void>(() => {});
-  analyzeRef.current = (text, previous) => analyze(text, previous);
+  analyzeRef.current = (text, previous) => replaceDataset(text, previous);
   useEffect(() => {
     return onDemo((action) => {
       if (action.kind !== 'bill-sample') return;
@@ -246,6 +263,13 @@ export function Bill({ t }: { t: WebMessages }) {
       if (sample !== '') analyzeRef.current(sample, null);
     });
   }, []);
+
+  /** A new dataset must not inherit a workload selection from the old log. */
+  function replaceDataset(text: string, previous: string | null) {
+    setDrillLabel(null);
+    // State updates are asynchronous, so pass the cleared selection explicitly.
+    analyze(text, previous, since, until, null);
+  }
 
   function analyze(
     text: string,
@@ -358,9 +382,13 @@ export function Bill({ t }: { t: WebMessages }) {
      * they became, rows the converter left out. Counts only, like every field
      * above; the reasons for a row left out are the dedicated command's.
      */
-    shapes: Array<{ shape: string; files: number; records: number; leftOut: number }>;
+    shapes: Array<{ shape: UsageShape; files: number; records: number; leftOut: number }>;
     /** Provider cost reports dropped here: a bill is not usage, and is named. */
     costReports: number;
+    /** Files read line by line, with their message text set aside, for their size. */
+    inParts: number;
+    /** Files too large to read here at all, by name: not in the bill, and said. */
+    tooLarge: string[];
   } | null>(null);
 
   async function readFile(file: File | undefined) {
@@ -393,12 +421,14 @@ export function Bill({ t }: { t: WebMessages }) {
     let litellmRows = 0;
     let litellmUnnamed = 0;
     let litellmCacheFlagged = 0;
-    const shapes = new Map<string, { files: number; records: number; leftOut: number }>();
+    const shapes = new Map<UsageShape, { files: number; records: number; leftOut: number }>();
     let costReports = 0;
+    let inParts = 0;
+    const tooLarge: string[] = [];
     /* One door, as the CLI's `bill`: the same converter the dedicated command
        uses, the same refusals, and one line per shape saying how many rows it
-       left out. The reasons are one `trazum from-<shape>` away. */
-    const tally = (shape: string, records: number, leftOut: number) => {
+       left out. The reasons are one command away, the one SHAPE_COMMAND names. */
+    const tally = (shape: UsageShape, records: number, leftOut: number) => {
       const row = shapes.get(shape) ?? { files: 0, records: 0, leftOut: 0 };
       row.files += 1;
       row.records += records;
@@ -406,7 +436,18 @@ export function Bill({ t }: { t: WebMessages }) {
       shapes.set(shape, row);
     };
     for (const file of files) {
-      const text = await file.text();
+      let text: string;
+      try {
+        const read = await readUsageFile(file);
+        text = read.text;
+        if (read.inParts) inParts += 1;
+      } catch (error) {
+        if (error instanceof UsageFileTooLarge) {
+          tooLarge.push(file.name);
+          continue;
+        }
+        throw error;
+      }
       // The 1.71 arm: an OpenTelemetry GenAI export, detected by its shape and
       // converted in this tab. Only the token counts cross; prompts, trace ids
       // and every other span attribute stay behind, held by the core suite.
@@ -432,11 +473,15 @@ export function Bill({ t }: { t: WebMessages }) {
       } else if (looksLikeAnthropicUsage(text)) {
         const c = anthropicUsageRecords(text);
         for (const record of c.records) parts.push(JSON.stringify(record));
-        tally('anthropic-usage', c.records.length, c.unnamedModel + c.nonStandardTier);
+        tally('anthropic-usage', c.records.length, c.unnamedModel + c.nonStandardTier + c.fastUnpriced);
       } else if (looksLikeOpenaiUsage(text)) {
         const c = openaiUsageRecords(text);
         for (const record of c.records) parts.push(JSON.stringify(record));
         tally('openai-usage', c.records.length, c.unnamedModel + c.batch + c.nonDefaultTier + c.unsplitRows);
+      } else if (looksLikeBatchResults(text)) {
+        const c = batchResultRecords(text);
+        for (const record of c.records) parts.push(JSON.stringify(record));
+        tally('batch-results', c.records.length, c.unpriceable + c.unparseable);
       } else if (looksLikeOpenrouterActivity(text)) {
         const c = openrouterActivityRecords(text);
         for (const record of c.records) parts.push(JSON.stringify(record));
@@ -453,6 +498,27 @@ export function Bill({ t }: { t: WebMessages }) {
         /* A provider's bill is not usage: named rather than read as a log
            that would then report every line as unreadable. */
         costReports += 1;
+      } else if (looksLikeCodexTranscript(text)) {
+        const c = codexRecords(text);
+        for (const record of c.records) parts.push(JSON.stringify(record));
+        transcripts += 1;
+        convertedCalls += c.records.length;
+        collapsed += c.duplicates;
+        tally('codex', c.records.length, c.missingModel + c.unsupported + c.unparseable);
+      } else if (looksLikeGeminiCliSession(text)) {
+        /* Gemini CLI keeps a folder per project above each chats folder; its
+           name labels the work unless it is the bare SHA-256 older versions
+           used, which names nothing a person would recognise. */
+        const segments = file.webkitRelativePath.split('/');
+        const at = segments.lastIndexOf('chats');
+        const folder = at > 0 ? segments[at - 1] : undefined;
+        const label = folder !== undefined && folder !== '' && !/^[0-9a-f]{64}$/i.test(folder) ? folder : undefined;
+        const c = geminiCliRecords(text, label !== undefined ? { label } : {});
+        for (const record of c.records) parts.push(JSON.stringify(record));
+        transcripts += 1;
+        convertedCalls += c.records.length;
+        collapsed += c.repeats;
+        tally('gemini-cli', c.records.length, c.missingModel + c.unsupported + c.unparseable);
       } else if (looksLikeClaudeCodeTranscript(text)) {
         transcripts += 1;
         // The project directory name is the label — a per-project bill by
@@ -505,7 +571,7 @@ export function Bill({ t }: { t: WebMessages }) {
       }
     }
     setIngest(
-      transcripts > 0 || otelExports > 0 || litellmExports > 0 || shapes.size > 0 || costReports > 0
+      transcripts > 0 || otelExports > 0 || litellmExports > 0 || shapes.size > 0 || costReports > 0 || inParts > 0 || tooLarge.length > 0
         ? {
             transcripts,
             convertedCalls,
@@ -522,12 +588,14 @@ export function Bill({ t }: { t: WebMessages }) {
             litellmCacheFlagged,
             shapes: [...shapes].map(([shape, row]) => ({ shape, ...row })),
             costReports,
+            inParts,
+            tooLarge,
           }
         : null,
     );
     // A drop that was only a price card feeds nothing new to price; the
     // effect above re-prices whatever is already on screen with it.
-    if (parts.length > 0) analyze(parts.join('\n'), previousText);
+    if (parts.length > 0) replaceDataset(parts.join('\n'), previousText);
   }
 
   /**
@@ -582,11 +650,6 @@ export function Bill({ t }: { t: WebMessages }) {
     if (logText !== null) analyze(logText, null);
   }
 
-  const Eyebrow = ({ children }: { children: React.ReactNode }) => (
-    <CardTitle className="text-[13px] font-semibold tracking-[0.08em] text-muted-foreground uppercase">
-      {children}
-    </CardTitle>
-  );
 
   const labelName = (label: string): string => (label === UNLABELLED ? t.bill.unlabelled : label);
 
@@ -599,8 +662,46 @@ export function Bill({ t }: { t: WebMessages }) {
     if (logText !== null) analyze(logText, previousText, since, until, label);
   }
 
+  /**
+   * Bill one calendar month alone: a month row sets the window above to that
+   * month's first and last UTC day, so the window's own rules, its undated
+   * count and its Clear button, govern what follows.
+   */
+  function billMonth(firstDay: string, lastDay: string) {
+    setSince(firstDay);
+    setUntil(lastDay);
+    if (logText !== null) analyze(logText, previousText, firstDay, lastDay);
+  }
+
   return (
     <div className="flex flex-col gap-[18px]">
+      {/*
+        The first thing a new visitor meets: one control that prices the
+        sample month, the same one the tour prices and the Playground's
+        `usage.jsonl` holds, through the same path a paste takes. Somebody who
+        arrived from the landing with no log in hand sees a whole bill before
+        deciding whether to bring their own. Gone once there is a report, like
+        the input it sits above; the tour's demo is the other way to the same
+        sample, and this is not a second copy of it but the visible door to it.
+      */}
+      {analysis === null && (
+        <div
+          data-sample-entry=""
+          className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-2 border-rule-strong bg-layer px-[18px] py-4"
+        >
+          <p className="m-0 max-w-[60ch] text-[15px] leading-relaxed font-medium">{t.bill.sampleLead}</p>
+          <Button
+            type="button"
+            size="lg"
+            onClick={() => {
+              const sample = createPlaygroundFiles().get('usage.jsonl') ?? '';
+              if (sample !== '') replaceDataset(sample, null);
+            }}
+          >
+            {t.bill.sampleAction}
+          </Button>
+        </div>
+      )}
       {/*
         The machinery gets out of the way once it has answered.
 
@@ -612,7 +713,7 @@ export function Bill({ t }: { t: WebMessages }) {
         time. It is a `<details>`, open until there is a report and reachable
         by keyboard forever after: nothing is hidden, it is folded.
       */}
-      <Card className="gap-4 py-[18px]">
+      <Card className="trazum-import gap-4 py-6">
         <details open={analysis === null} className="group">
           <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-[18px] text-[13px] font-semibold tracking-[0.08em] text-muted-foreground uppercase [&::-webkit-details-marker]:hidden">
             {t.bill.inputHeading}
@@ -641,6 +742,7 @@ export function Bill({ t }: { t: WebMessages }) {
           */}
           <Note tone="good">{t.bill.privacy}</Note>
 
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: a drop target, and dropping is a pointer gesture; the same files go in by keyboard through the button inside it */}
           <div
             onDragOver={(event) => event.preventDefault()}
             onDrop={(event) => {
@@ -653,7 +755,7 @@ export function Bill({ t }: { t: WebMessages }) {
                 else void readFile(event.dataTransfer.files[0]);
               });
             }}
-            className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-6 text-sm text-muted-foreground"
+            className="trazum-dropzone flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed px-4 py-7 text-sm text-muted-foreground"
           >
             <span>{t.bill.dropLabel}</span>
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -736,6 +838,13 @@ export function Bill({ t }: { t: WebMessages }) {
                   {t.bill.transcriptSummary(ingest.transcripts, ingest.convertedCalls)}
                 </div>
               )}
+              {/*
+                The CLI's statement says the same. A Pro or Max plan pays the
+                plan, so a figure headed "bill" over transcripts is an API-rate
+                equivalent, and a reader not told so is handed money they never
+                owed.
+              */}
+              {ingest.transcripts > 0 && <div>{t.bill.transcriptApiEquivalent}</div>}
               {ingest.otelExports > 0 && (
                 <div className="font-semibold">
                   {t.bill.otelSummary(ingest.otelExports, ingest.otelSpans)}
@@ -760,10 +869,14 @@ export function Bill({ t }: { t: WebMessages }) {
               )}
               {ingest.shapes.map((row) => (
                 <div key={row.shape} className="font-semibold">
-                  {t.bill.shapeSummary(row.shape, row.files, row.records, row.leftOut)}
+                  {t.bill.shapeSummary(row.shape, row.files, row.records, row.leftOut, SHAPE_COMMAND[row.shape])}
                 </div>
               ))}
               {ingest.costReports > 0 && <div>{t.bill.costReportsDropped(ingest.costReports)}</div>}
+              {ingest.inParts > 0 && <div>{t.bill.readInParts(ingest.inParts)}</div>}
+              {ingest.tooLarge.length > 0 && (
+                <div role="alert" className="font-semibold">{t.bill.tooLargeToRead(ingest.tooLarge.join(', '))}</div>
+              )}
               {ingest.logs > 0 && <div>{t.bill.transcriptAlsoLogs(ingest.logs)}</div>}
               {ingest.collapsed > 0 && <div>{t.bill.transcriptCollapsed(ingest.collapsed)}</div>}
               {ingest.streamed > 0 && <div>{t.bill.transcriptStreamed(ingest.streamed)}</div>}
@@ -782,7 +895,7 @@ export function Bill({ t }: { t: WebMessages }) {
             placeholder='{"model":"claude-sonnet-5","label":"support","session":"a1","usage":{"input_tokens":1200,"output_tokens":300}}'
             className="min-h-28 resize-y bg-muted font-mono text-[13px] leading-relaxed"
           />
-          <Button onClick={() => analyze(pasted, previousText)} disabled={pasted.trim() === ''}>
+          <Button onClick={() => replaceDataset(pasted, previousText)} disabled={pasted.trim() === ''}>
             {t.bill.analyze}
           </Button>
 
@@ -874,6 +987,9 @@ export function Bill({ t }: { t: WebMessages }) {
           labelName={labelName}
           drillLabel={drillLabel}
           onDrill={drillTo}
+          onMonth={billMonth}
+          window={{ since, until }}
+          onWindowClear={() => billMonth('', '')}
           catalogue={catalogue}
           verdict={verdict}
           verdictError={verdictError}
@@ -900,6 +1016,9 @@ function Report({
   labelName,
   drillLabel,
   onDrill,
+  onMonth,
+  window,
+  onWindowClear,
   catalogue,
   verdict,
   verdictError,
@@ -907,6 +1026,16 @@ function Report({
   analysis: Analysis;
   drillLabel: string | null;
   onDrill: (label: string | null) => void;
+  /** Bill one month alone, by setting the window to its first and last day. */
+  onMonth: (firstDay: string, lastDay: string) => void;
+  /**
+   * The window as typed, and the way back to the whole log. Both sit beside
+   * the report's window line because the inputs live in the log card, which
+   * folds once there is a report: a month reached by a click would otherwise
+   * leave no visible way out of it.
+   */
+  window: { since: string; until: string };
+  onWindowClear: () => void;
   /**
    * The dropped routing measurement, or null. Passed down rather than read
    * here because the drop that produced it happens in the tab above, and one
@@ -935,6 +1064,8 @@ function Report({
    * be a wrong number rather than a slow one.
    */
   const [whatIfModel, setWhatIfModel] = useState('');
+  /** Every month rather than the newest twelve, the CLI's cap, once asked. */
+  const [allMonths, setAllMonths] = useState(false);
   const whatIf =
     whatIfModel === '' ? null : repriceProfile(report, whatIfModel, catalogue);
 
@@ -944,7 +1075,7 @@ function Report({
         <Card className="gap-0 py-[18px]">
           <CardContent className="flex flex-col gap-2 px-[18px] text-sm text-muted-foreground">
             <span>{report.unpriced.calls > 0 ? t.bill.nothingPriced : t.bill.empty}</span>
-            <Gaps report={report} t={t} n={n} />
+            <Gaps report={report} t={t} />
           </CardContent>
         </Card>
       </AnimatedContent>
@@ -952,11 +1083,15 @@ function Report({
   }
 
   const shares = sharesOf(total);
-  const parts: Array<[string, number, number, number]> = [
+  const parts: Array<[string, number, number, number | null]> = [
     [t.bill.partInput, total.inputUsd, shares.input, total.inputTokens],
     [t.bill.partCacheRead, total.cacheReadUsd, shares.cacheRead, total.cacheReadTokens],
     [t.bill.partCacheWrite, total.cacheWriteUsd, shares.cacheWrite, total.cacheWriteTokens],
     [t.bill.partOutput, total.outputUsd, shares.output, total.outputTokens],
+    // Billed per search, not per token: the count is in the name, and the tokens cell is empty.
+    ...(total.webSearchRequests > 0
+      ? [[t.bill.partWebSearch(n(total.webSearchRequests)), total.webSearchUsd, shares.webSearch, null] as [string, number, number, null]]
+      : []),
   ];
 
   /**
@@ -977,25 +1112,46 @@ function Report({
     .filter((entry) => entry.economics.verdict === 'lost-money');
   const hiddenLossUsd = lostLabels.reduce((sum, entry) => sum + entry.economics.deltaUsd, 0);
 
-  const eyebrow = (text: string) => (
-    <CardTitle className="text-[13px] font-semibold tracking-[0.08em] text-muted-foreground uppercase">
+  const sectionTitle = (text: string) => (
+    <h3 className="font-display text-xl font-bold leading-tight tracking-[-0.03em]">
       {text}
-    </CardTitle>
+    </h3>
   );
 
   const outputShare = total.outputUsd > 0 ? total.truncatedOutputUsd / total.outputUsd : 0;
 
   return (
     <AnimatedContent>
-      {/*
-        Two columns of unequal content had equal width.
-
-        The left column carries the whole money breakdown — three tables and
-        every caveat under them — and the right carries the caching reading
-        and the levers. At 50/50 the left ran hundreds of pixels past the
-        right and the page ended in a void beside nothing. The ratio belongs
-        to the content, not to the framework's default.
-      */}
+      <section id="bill-summary" aria-labelledby="bill-summary-title" tabIndex={-1} className="scroll-mt-20 lg:scroll-mt-6">
+        <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+          <h2 id="bill-summary-title" className="font-display text-3xl font-bold tracking-[-0.04em]">{t.bill.reportSummary}</h2>
+          <nav aria-label={t.bill.reportNavigation} className="flex flex-wrap gap-1.5">
+            {[
+              ['bill-summary', t.bill.reportSummary],
+              ['bill-opportunities', t.bill.reportOpportunities],
+              ['bill-context', t.bill.reportContext],
+              ['bill-plan', t.bill.reportPlan],
+            ].map(([id, label]) => (
+              <a key={id} href={`#${id}`} className="border-2 border-foreground px-3 py-2 text-xs font-semibold transition-colors hover:bg-primary hover:text-primary-foreground">{label}</a>
+            ))}
+          </nav>
+        </div>
+        <dl className="grid border-2 border-foreground sm:grid-cols-[1.4fr_1fr_1fr]">
+          <div className="bg-primary p-5 text-primary-foreground sm:p-6">
+            <dt className="text-sm font-semibold">{t.bill.reportSpend}</dt>
+            <dd className="mt-2 break-words font-display text-[clamp(32px,4vw,52px)] leading-none font-bold tracking-[-0.04em] tabular-nums">{formatUsd(total.totalUsd)}</dd>
+          </div>
+          <div className="border-t-2 border-foreground p-5 sm:border-t-0 sm:border-l-2 sm:p-6">
+            <dt className="text-sm font-semibold">{t.bill.reportCalls}</dt>
+            <dd className="mt-2 font-display text-3xl leading-none font-bold tracking-[-0.04em] tabular-nums">{n(total.calls + report.unpriced.calls)}</dd>
+          </div>
+          <div className="border-t-2 border-foreground p-5 sm:border-t-0 sm:border-l-2 sm:p-6">
+            <dt className="text-sm font-semibold">{t.bill.reportCoverage}</dt>
+            <dd className="mt-2 font-display text-3xl leading-none font-bold tracking-[-0.04em] tabular-nums">{n(total.calls)} <span className="text-lg">/ {n(total.calls + report.unpriced.calls)}</span></dd>
+          </div>
+        </dl>
+        <p className="mt-3 mb-7 max-w-[85ch] text-xs leading-relaxed text-muted-foreground">{t.bill.reportScope}</p>
+      </section>
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <Card className="gap-4 py-[18px]">
           {/*
@@ -1007,9 +1163,9 @@ function Report({
             to learn where it went. Tabular numerals because it is a figure.
           */}
           <CardHeader className="px-[18px]">
-            <CardTitle className="font-display text-[30px] leading-[1.1] font-semibold tracking-[-0.02em] tabular-nums sm:text-[36px]">
+            <h3 className="font-display text-xl leading-tight font-bold tracking-[-0.03em] tabular-nums">
               {t.bill.headline(total.calls, formatUsd(total.totalUsd))}
-            </CardTitle>
+            </h3>
           </CardHeader>
           <CardContent className="flex flex-col gap-3.5 px-[18px]">
             {/*
@@ -1037,7 +1193,15 @@ function Report({
               figures are a floor on the period, and only this line says so.
             */}
             {report.timeWindow !== null && (
-              <span className="text-[13px] text-muted-foreground">{t.bill.windowLine}</span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
+                <span className="font-mono tabular-nums text-foreground">
+                  {window.since || '…'} → {window.until || '…'}
+                </span>
+                <span>{t.bill.windowLine}</span>
+                <Button type="button" variant="ghost" size="sm" onClick={onWindowClear}>
+                  {t.bill.windowWhole}
+                </Button>
+              </div>
             )}
             {/*
               Looking at one workload alone. Said before the figures it
@@ -1075,6 +1239,73 @@ function Report({
               multiple of the median (a mean would let the spike inflate its
               own yardstick) and the label that drove it.
             */}
+            {/*
+              The bill by calendar month, before the days it is summed from:
+              the summary ahead of the detail, and the question a year of
+              sessions in one total raises first. Each month is a button that
+              bills that month alone through the window above. The newest
+              twelve by default, as in the terminal, and every month on request.
+            */}
+            {(() => {
+              const { months, undated } = spendByMonth(report);
+              if (months.length < 2) return null;
+              const MONTHS_SHOWN = 12;
+              const shown = allMonths ? months : months.slice(-MONTHS_SHOWN);
+              return (
+                <div>
+                  <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <span className="text-[13px] font-semibold">{t.bill.monthHeading}</span>
+                    <span className="text-xs text-muted-foreground">{t.bill.monthHint}</span>
+                  </div>
+                  {months.length > MONTHS_SHOWN && !allMonths && (
+                    <button
+                      type="button"
+                      onClick={() => setAllMonths(true)}
+                      className="mb-1 cursor-pointer text-xs text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground hover:decoration-solid"
+                    >
+                      {t.bill.monthsShowAll(months.length)}
+                    </button>
+                  )}
+                  <table className="w-full text-[13px]">
+                    <thead>
+                      <tr className="text-left text-muted-foreground">
+                        <th className="py-1 pr-2 font-normal" />
+                        <th className="py-1 pr-2 text-right font-normal">{t.bill.spendColumn}</th>
+                        <th className="py-1 pr-2 text-right font-normal">{t.bill.shareColumn}</th>
+                        <th className="py-1 text-right font-normal">{t.bill.callsColumn}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shown.map((month) => (
+                        <tr key={month.month} className="border-t">
+                          <td className="py-1 pr-2">
+                            <button
+                              type="button"
+                              onClick={() => onMonth(month.firstDay, month.lastDay)}
+                              aria-label={t.bill.monthSelect(month.month)}
+                              title={t.bill.monthSelect(month.month)}
+                              className="cursor-pointer tabular-nums underline decoration-dotted underline-offset-2 hover:decoration-solid"
+                            >
+                              {month.month}
+                            </button>
+                          </td>
+                          <td className="py-1 pr-2 text-right font-mono tabular-nums">{formatUsd(month.usd)}</td>
+                          <td className="py-1 pr-2 text-right tabular-nums">
+                            {pct(total.totalUsd > 0 ? month.usd / total.totalUsd : 0)}
+                          </td>
+                          <td className="py-1 text-right font-mono tabular-nums">{n(month.calls)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {undated.calls > 0 && (
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {t.bill.monthsUndated(undated.calls, formatUsd(undated.usd))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {report.spendByDay.length >= 2 && (() => {
               const days = report.spendByDay;
               const max = Math.max(...days.map((d) => d.usd));
@@ -1086,16 +1317,22 @@ function Report({
               if (max <= 0 || medianUsd <= 0) return null;
               return (
                 <div className="flex flex-col gap-1.5">
+                  {/*
+                    Past ~160 days a 2px floor and a 1px gap cannot fit the
+                    card, and a year of Claude Code sessions drew its bars
+                    straight out of it. Long spans drop both and draw an
+                    area; the peak keeps its colour either way.
+                  */}
                   <div
                     role="img"
                     aria-label={t.bill.dayChartLabel(days.length)}
-                    className="flex h-12 items-end gap-px"
+                    className={`flex h-12 items-end overflow-hidden ${days.length > 160 ? '' : 'gap-px'}`}
                   >
                     {days.map((d) => (
                       <div
                         key={d.day}
                         title={`${d.day}: ${formatUsd(d.usd)}`}
-                        className={`min-w-[2px] flex-1 rounded-t-[2px] ${
+                        className={`${days.length > 160 ? 'min-w-0' : 'min-w-[2px] rounded-t-[2px]'} flex-1 ${
                           d.day === peak.day ? 'bg-terracotta' : 'bg-muted-foreground/30'
                         }`}
                         style={{ height: `${Math.max(6, (d.usd / max) * 100)}%` }}
@@ -1154,7 +1391,7 @@ function Report({
                     aria-label={t.bill.hourChartLabel}
                     className="flex h-12 items-end gap-px"
                   >
-                    {Array.from({ length: 24 }, (_, hour) => {
+                    {HOURS_OF_DAY.map((hour) => {
                       const usd = byHour.get(hour) ?? 0;
                       return (
                         <div
@@ -1191,18 +1428,14 @@ function Report({
                     <td className="py-1 pr-2">{name}</td>
                     <td className="py-1 pr-2 text-right font-mono tabular-nums">{formatUsd(usd)}</td>
                     <td className="py-1 pr-2 text-right tabular-nums">{pct(share)}</td>
-                    <td className="py-1 text-right font-mono tabular-nums">{n(tokens)}</td>
+                    <td className="py-1 text-right font-mono tabular-nums">{tokens === null ? '—' : n(tokens)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
             <BreakdownTable
               heading={t.bill.byLabelHeading}
-              rows={report.byLabel.map((e) => ({
-                name: labelName(e.label),
-                breakdown: e.breakdown,
-                key: e.label,
-              }))}
+              rows={billBreakdownRows(report, 'label').map((row) => ({ ...row, name: labelName(row.key) }))}
               totalUsd={total.totalUsd}
               t={t}
               n={n}
@@ -1211,20 +1444,21 @@ function Report({
             />
             <BreakdownTable
               heading={t.bill.byModelHeading}
-              rows={report.byModel.map((e) => ({ name: e.model, breakdown: e.breakdown }))}
+              rows={billBreakdownRows(report, 'model').map((row) => ({ ...row, name: row.key }))}
               totalUsd={total.totalUsd}
               t={t}
               n={n}
               pct={pct}
             />
-            <Gaps report={report} t={t} n={n} />
+            <Gaps report={report} t={t} />
           </CardContent>
         </Card>
 
-        <div className="flex flex-col gap-5">
+        <section id="bill-opportunities" aria-labelledby="bill-opportunities-title" tabIndex={-1} className="flex scroll-mt-20 lg:scroll-mt-6 flex-col gap-5">
+          <h2 id="bill-opportunities-title" className="font-display text-2xl font-bold tracking-[-0.035em]">{t.bill.reportOpportunities}</h2>
           {analysis.previous !== null && (
             <Card className="gap-4 py-[18px]">
-              <CardHeader className="px-[18px]">{eyebrow(t.bill.againstHeading)}</CardHeader>
+              <CardHeader className="px-[18px]">{sectionTitle(t.bill.againstHeading)}</CardHeader>
               <CardContent className="flex flex-col gap-3 px-[18px] text-sm">
                 {analysis.previous.total.calls === 0 ? (
                   <span className="text-muted-foreground">{t.bill.againstNothingPriced}</span>
@@ -1347,7 +1581,7 @@ function Report({
             </Card>
           )}
           <Card className="gap-4 py-[18px]">
-            <CardHeader className="px-[18px]">{eyebrow(t.bill.cacheHeading)}</CardHeader>
+            <CardHeader className="px-[18px]">{sectionTitle(t.bill.cacheHeading)}</CardHeader>
             <CardContent className="flex flex-col gap-2 px-[18px] text-sm">
               {unsettled ? (
                 <div className={NOTE}>
@@ -1404,9 +1638,11 @@ function Report({
                 const gap = gapOf(fit.medianGapMs);
                 const text =
                   fit.verdict === 'expires-before-reuse'
-                    ? fit.medianGapMs > TTL_1H_MS
-                      ? t.bill.ttlExpiresBoth(who, fit.modelName, gap)
-                      : t.bill.ttlExpires(who, fit.modelName, gap)
+                    ? fit.longerTtlMs === null
+                      ? t.bill.ttlExpiresOnly(who, fit.modelName, gap, gapOf(fit.entryTtlMs))
+                      : fit.medianGapMs > fit.longerTtlMs
+                        ? t.bill.ttlExpiresBoth(who, fit.modelName, gap)
+                        : t.bill.ttlExpires(who, fit.modelName, gap)
                     : fit.verdict === 'overlong-ttl'
                       ? t.bill.ttlOverlong(who, fit.modelName, gap, formatUsd(fit.overpayUsd))
                       : fit.verdict === 'unsettled'
@@ -1467,7 +1703,7 @@ function Report({
           </Card>
 
           <Card className="gap-4 py-[18px]">
-            <CardHeader className="px-[18px]">{eyebrow(t.bill.leversHeading)}</CardHeader>
+            <CardHeader className="px-[18px]">{sectionTitle(t.bill.leversHeading)}</CardHeader>
             <CardContent className="flex flex-col gap-3 px-[18px] text-sm">
               {report.byLabel.length === 1 && report.byLabel[0]!.label === UNLABELLED && (
                 <div className={NOTE}>
@@ -1478,7 +1714,7 @@ function Report({
                 <span className="text-muted-foreground">{t.bill.leversNone}</span>
               )}
               {levers.slices.slice(0, MAX_SLICES).map((slice) => (
-                <div key={`${slice.label}\n${slice.model}`} className="rounded-lg border px-3.5 py-3">
+                <div key={`${slice.label}\n${slice.model}`} className="border-t py-4 first:border-t-0 first:pt-0">
                   <div className="font-semibold">
                     {/*
                       combinedUsd, never spentUsd: the share beside it is the
@@ -1578,7 +1814,7 @@ function Report({
               */}
               {verdict !== null &&
                 !levers.slices.some((slice) => verdictMatchesSlice(verdict, slice)) && (
-                  <div className="rounded-lg border px-3.5 py-3 text-[13px] leading-snug text-muted-foreground">
+                  <div className="border-t py-4 text-[13px] leading-snug text-muted-foreground">
                     {t.bill.verdictUnmatched(
                       verdict.label === null ? labelName(UNLABELLED) : verdict.label,
                       verdict.model,
@@ -1609,7 +1845,7 @@ function Report({
             log does not leave the tab to be compared.
           */}
           <Card className="gap-4 py-[18px]">
-            <CardHeader className="px-[18px]">{eyebrow(t.bill.whatIfHeading)}</CardHeader>
+            <CardHeader className="px-[18px]">{sectionTitle(t.bill.whatIfHeading)}</CardHeader>
             <CardContent className="flex flex-col gap-3 px-[18px] text-sm">
               <label className="flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
                 {t.bill.whatIfPick}
@@ -1654,6 +1890,15 @@ function Report({
                         rates, never summed with the move, and hedged: whether
                         the calls can wait is not in the log.
                       */}
+                      {whatIf.tierCeiling !== null && (
+                        <span className="text-[13px] text-terracotta">
+                          {t.bill.whatIfTierCeiling(
+                            whatIf.tierCeiling.slices,
+                            whatIf.target.displayName,
+                            formatUsd(whatIf.tierCeiling.targetFloorUsd),
+                          )}
+                        </span>
+                      )}
                       {whatIf.batchOnTarget !== null && (
                         <span className="text-[13px] text-muted-foreground">
                           {t.bill.whatIfBatchOnTarget(
@@ -1722,14 +1967,19 @@ function Report({
             </CardContent>
           </Card>
 
+        </section>
+      </div>
+      <section id="bill-context" aria-labelledby="bill-context-title" tabIndex={-1} className="mt-10 scroll-mt-20 lg:scroll-mt-6 border-t-2 border-foreground pt-6">
+        <h2 id="bill-context-title" className="mb-5 font-display text-2xl font-bold tracking-[-0.035em]">{t.bill.reportContext}</h2>
+        <div className="grid items-start gap-5 lg:grid-cols-2">
           <Card className="gap-4 py-[18px]">
-            <CardHeader className="px-[18px]">{eyebrow(t.bill.historyHeading)}</CardHeader>
+            <CardHeader className="px-[18px]">{sectionTitle(t.bill.historyHeading)}</CardHeader>
             <CardContent className="flex flex-col gap-3 px-[18px] text-sm">
               {!report.hasSessions && (
                 <span className="text-muted-foreground">{t.bill.historyNoSessions}</span>
               )}
               {report.conversations.slice(0, MAX_SECTIONS).map((growth) => (
-                <div key={`${growth.label}\n${growth.model}`} className="rounded-lg border px-3.5 py-3">
+                <div key={`${growth.label}\n${growth.model}`} className="border-t py-4 first:border-t-0 first:pt-0">
                   <div className="text-[13px]">
                     {t.bill.historyGrowth(
                       labelName(growth.label),
@@ -1737,6 +1987,7 @@ function Report({
                       n(Math.round(growth.minTurnTokens)),
                       n(Math.round(growth.maxTurnTokens)),
                       n(growth.longestSession),
+                      growth.sessions,
                     )}
                   </div>
                   <div className="mt-1 text-[13px] text-muted-foreground">
@@ -1756,7 +2007,7 @@ function Report({
                 case, which is the figure a per-seat price is set from.
               */}
               {report.sessionCosts.slice(0, MAX_SECTIONS).map((shape) => (
-                <div key={`cost:${shape.label}\n${shape.model}`} className="rounded-lg border px-3.5 py-3">
+                <div key={`cost:${shape.label}\n${shape.model}`} className="border-t py-4 first:border-t-0 first:pt-0">
                   <div className="text-[13px]">
                     {t.bill.sessionCost(
                       labelName(shape.label),
@@ -1781,7 +2032,7 @@ function Report({
                 and it is the number a per-conversation budget judges.
               */}
               {report.sessionCosts.length === 0 && report.sessionSpend !== null && (
-                <div className="rounded-lg border px-3.5 py-3">
+                <div className="border-t py-4 first:border-t-0 first:pt-0">
                   <div className="text-[13px]">
                     {t.bill.sessionSpendOnly(
                       report.sessionSpend.sessions,
@@ -1802,7 +2053,7 @@ function Report({
           */}
           {report.inputShapes.length > 0 && (
             <Card className="gap-4 py-[18px]">
-              <CardHeader className="px-[18px]">{eyebrow(t.bill.inputShapeHeading)}</CardHeader>
+              <CardHeader className="px-[18px]">{sectionTitle(t.bill.inputShapeHeading)}</CardHeader>
               <CardContent className="flex flex-col gap-3 px-[18px] text-[13px]">
                 {report.inputShapes.slice(0, MAX_SECTIONS).map((shape) => {
                   const measured =
@@ -1868,7 +2119,7 @@ function Report({
           */}
           {report.repeatedTurns.length > 0 && (
             <Card className="gap-4 py-[18px]">
-              <CardHeader className="px-[18px]">{eyebrow(t.bill.repeatsHeading)}</CardHeader>
+              <CardHeader className="px-[18px]">{sectionTitle(t.bill.repeatsHeading)}</CardHeader>
               <CardContent className="flex flex-col gap-2 px-[18px] text-[13px]">
                 {report.repeatedTurns.slice(0, MAX_SECTIONS).map((row) => (
                   <div
@@ -1895,7 +2146,7 @@ function Report({
             if (pressures.length === 0) return null;
             return (
               <Card className="gap-4 py-[18px]">
-                <CardHeader className="px-[18px]">{eyebrow(t.bill.pressureHeading)}</CardHeader>
+                <CardHeader className="px-[18px]">{sectionTitle(t.bill.pressureHeading)}</CardHeader>
                 <CardContent className="flex flex-col gap-2 px-[18px] text-[13px]">
                   {pressures.slice(0, MAX_SECTIONS).map((row) => (
                     <span
@@ -1925,7 +2176,7 @@ function Report({
             if (moved.length === 0) return null;
             return (
               <Card className="gap-4 py-[18px]">
-                <CardHeader className="px-[18px]">{eyebrow(t.bill.mixDriftHeading)}</CardHeader>
+                <CardHeader className="px-[18px]">{sectionTitle(t.bill.mixDriftHeading)}</CardHeader>
                 <CardContent className="flex flex-col gap-2 px-[18px] text-[13px]">
                   {moved.slice(0, MAX_SECTIONS).map((m) => (
                     <span key={m.model} className="font-semibold text-warn">
@@ -1940,7 +2191,7 @@ function Report({
 
           {report.outputShapes.length > 0 && (
             <Card className="gap-4 py-[18px]">
-              <CardHeader className="px-[18px]">{eyebrow(t.bill.outputHeading)}</CardHeader>
+              <CardHeader className="px-[18px]">{sectionTitle(t.bill.outputHeading)}</CardHeader>
               <CardContent className="flex flex-col gap-2 px-[18px] text-[13px]">
                 {report.outputShapes.slice(0, MAX_SECTIONS).map((shape) => (
                   <span key={`${shape.label}\n${shape.model}`}>
@@ -1976,7 +2227,7 @@ function Report({
           )}
 
           <Card className="gap-4 py-[18px]">
-            <CardHeader className="px-[18px]">{eyebrow(t.bill.truncatedHeading)}</CardHeader>
+            <CardHeader className="px-[18px]">{sectionTitle(t.bill.truncatedHeading)}</CardHeader>
             <CardContent className="flex flex-col gap-2 px-[18px] text-sm">
               {total.stopReasonCalls === 0 ? (
                 <span className="text-muted-foreground">{t.bill.truncatedNotRecorded}</span>
@@ -2018,15 +2269,12 @@ function Report({
             </CardContent>
           </Card>
 
-          {/*
-            The rest of the loop, in the tab. The bill has been readable here
-            since 1.36 and everything done *with* a bill — rank the actions,
-            save the decision, come back and ask whether it worked — lived
-            only in a terminal, which made this a demo of the smallest half.
-          */}
-          <Plan report={report} levers={levers} t={t} />
         </div>
-      </div>
+      </section>
+      <section id="bill-plan" aria-labelledby="bill-plan-title" tabIndex={-1} className="mt-10 scroll-mt-20 lg:scroll-mt-6 border-t-2 border-foreground pt-6">
+        <h2 id="bill-plan-title" className="mb-5 font-display text-2xl font-bold tracking-[-0.035em]">{t.bill.reportPlan}</h2>
+        <Plan report={report} levers={levers} t={t} />
+      </section>
     </AnimatedContent>
   );
 }
@@ -2041,7 +2289,7 @@ function BreakdownTable({
   onSelect,
 }: {
   heading: string;
-  rows: Array<{ name: string; breakdown: { totalUsd: number; calls: number }; key?: string }>;
+  rows: Array<{ name: string; breakdown: { totalUsd: number; calls: number }; priced: boolean; key?: string }>;
   totalUsd: number;
   t: WebMessages;
   n: (value: number) => string;
@@ -2083,9 +2331,9 @@ function BreakdownTable({
                   row.name
                 )}
               </td>
-              <td className="py-1 pr-2 text-right font-mono tabular-nums">{formatUsd(row.breakdown.totalUsd)}</td>
+              <td className="py-1 pr-2 text-right font-mono tabular-nums">{row.priced ? formatUsd(row.breakdown.totalUsd) : t.bill.priceUnknown}</td>
               <td className="py-1 pr-2 text-right tabular-nums">
-                {pct(totalUsd > 0 ? row.breakdown.totalUsd / totalUsd : 0)}
+                {row.priced ? pct(totalUsd > 0 ? row.breakdown.totalUsd / totalUsd : 0) : t.bill.priceUnknown}
               </td>
               <td className="py-1 text-right font-mono tabular-nums">{n(row.breakdown.calls)}</td>
             </tr>
@@ -2102,11 +2350,9 @@ function BreakdownTable({
 function Gaps({
   report,
   t,
-  n,
 }: {
   report: UsageProfileReport;
   t: WebMessages;
-  n: (value: number) => string;
 }) {
   const { skippedLines, unpricedModels, unpriced, fieldCoverage } = report;
   /**
@@ -2155,10 +2401,12 @@ function Gaps({
   );
   const staleDays = reviewAgeDays(reviewed, new Date());
   const stale = staleDays !== null && staleDays > STALE_PRICING_DAYS;
+  const ceilinged = report.byModel.filter((row) => row.breakdown.tierCeilingCalls > 0);
   if (
     unpricedModels.length === 0 &&
     skippedLines.length === 0 &&
     !stale &&
+    ceilinged.length === 0 &&
     missingFields.length === 0
   ) {
     return null;
@@ -2178,6 +2426,15 @@ function Gaps({
   const caveats = [
     stale ? t.bill.pricesStale(reviewed, staleDays) : null,
     unpricedModels.length > 0 ? t.bill.unpriced(unpricedModels.join(', '), unpriced.calls) : null,
+    // A ceiling with its floor: the same sentence the CLI prints, the range rather than the doubt.
+    ceilinged.length > 0
+      ? t.bill.tierCeiling(
+          report.total.tierCeilingCalls,
+          ceilinged.map((row) => row.model).join(', '),
+          formatUsd(report.total.tierCeilingUsd),
+          formatUsd(report.total.tierFloorUsd),
+        )
+      : null,
     skippedLines.length > 0 ? t.bill.skipped(skippedLines.length, shownLines) : null,
   ].filter((line): line is string => line !== null);
   return (
@@ -2192,7 +2449,7 @@ function Gaps({
         </div>
       )}
       {missingFields.length > 0 && (
-        <div className="rounded-lg border px-3.5 py-3 text-[13px] leading-snug text-muted-foreground">
+        <div className="border-t py-4 text-[13px] leading-snug text-muted-foreground">
           <span className="font-semibold text-foreground">{t.bill.coverageHeading}</span>
           <ul className="m-0 mt-1.5 flex list-disc flex-col gap-1 pl-5">
             {missingFields.map((line) => (

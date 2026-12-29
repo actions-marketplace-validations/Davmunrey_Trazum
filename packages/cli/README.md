@@ -1,17 +1,82 @@
 # @trazum/cli
 
-Optimise prompts, enforce token budgets in CI, and price the saving — from your
-terminal.
+Find where your AI usage costs money, choose a change, and check the result.
+Local usage analysis, ranked savings opportunities and verification from your terminal.
 
-**Zero runtime dependencies**, asserted in CI. This tool reads your prompts;
-every dependency would be someone else's code reading them too.
+Part of [Trazum](https://github.com/TrazumAPP/Trazum). Open source, with zero
+third-party runtime dependencies.
 
-Part of [Trazum](https://github.com/Davmunrey/Trazum). For the library, see
-[`@trazum/core`](https://www.npmjs.com/package/@trazum/core).
+## Start with your bill
+
+Requires Node.js 20 or newer. No global install or provider key needed;
+`npx` may download the package from npm.
+
+```bash
+npx @trazum/cli bill
+```
+
+With no path, reads the local sessions of **Claude Code, Codex and Gemini
+CLI**, names each folder before reading it, and groups costs by agent, project
+and model; `--by day|week|month` adds the period you ask for.
+**Subscription sessions are priced at API-equivalent rates, not
+presented as your subscription invoice.** Unknown models remain pricing gaps.
+Local analysis does not upload your files.
+
+Have a supported provider or observability export? Use your own file path:
+
+```bash
+npx @trazum/cli bill ./usage-export.jsonl
+```
+
+[Supported inputs](https://github.com/TrazumAPP/Trazum/blob/main/docs/usage-logs.md) ·
+[Try sample data in your browser](https://trazum.vercel.app/app?tab=playground)
+
+## Choose one change, then check it
+
+For teams paying for API usage, use a **normalized usage log** to rank
+opportunities and save a plan:
+
+```bash
+npx @trazum/cli plan ./usage.jsonl -o plan.json
+```
+
+Review the plan's assumptions and evaluate quality before applying a model or
+prompt change. After collecting later usage for the same workload:
+
+```bash
+npx @trazum/cli verify plan.json --against ./usage-after.jsonl
+```
+
+Verification can report that savings arrived, did not arrive, or cannot be
+determined. Estimates are not guaranteed invoice savings; verification is not
+a quality evaluation.
+
+[Walkthrough and import instructions](https://github.com/TrazumAPP/Trazum/blob/main/docs/quick-start.md) ·
+[Full documentation](https://github.com/TrazumAPP/Trazum/blob/main/docs/README.md)
+
+## Using a subscription?
+
+Inspect conversation growth and review prompt changes to improve token use
+without treating API-equivalent estimates as money saved. Trazum does not
+automatically manage the host agent's context or guarantee additional messages.
+[Subscription efficiency workflow](https://github.com/TrazumAPP/Trazum/blob/main/docs/quick-start.md#subscription-efficiency).
+
+## Filter repetitive tool logs before agent context
+
+The opt-in `trazum filter` workflow compacts repeated display-log lines and
+retains the original locally. It also prints optional concise-output instructions.
+It does not intercept calls automatically or change subscription limits.
+[Setup, recovery and limits](https://github.com/TrazumAPP/Trazum/blob/main/docs/tool-output-filter.md).
+
+## Keep using it
 
 ```bash
 npm install -g @trazum/cli
+trazum bill
 ```
+
+<details>
+<summary>Explore commands, prompt optimisation, configuration and CI</summary>
 
 ## Commands
 
@@ -23,12 +88,16 @@ npm install -g @trazum/cli
 | `trazum baseline [dir]` | what the prompts cost now, recorded to a file you commit |
 | `trazum profile <log\|dir>` | where the money actually went — reads a usage log (or a directory of rotated ones, `.gz` included), not a prompt. `--against` compares to the previous log; `--what-if <model>` prices these exact calls at another rate card; `--label`/`--since`/`--until` drill down; `--max-usd`/`--max-day-usd`/`--max-growth-usd`/`--max-cache-loss-usd` gate the spend; `--json`/`--csv-out`/`--markdown-out` for pipelines and CI |
 | `trazum route <log.jsonl>` | is the cheaper model good enough? — measured, and it asks before spending |
-| `trazum plan <log\|dir>` | the findings as a ranked plan: what to do first, route+batch combined never summed, projections and money already spent totalled apart, every assumption named. `-o` saves it dated for a later verify; `--min-usd` names what it drops |
+| `trazum plan <log\|dir>` | the findings as a ranked plan: what to do first, route+batch combined never summed, projections and money already spent totalled apart, every assumption named. `-o` saves it dated for a later verify; `--min-usd` names what it drops; `--edits` adds the safe rules' edit to each prompt file the config maps a label to, by hash |
 | `trazum verify <plan.json> --against <log>` | did the plan's savings arrive? Three outcomes, never two — arrived, did not, cannot be told — with the world's movement named beside each verdict. `--gate` fails CI on broken promises |
 | `trazum history <dir>` | the long run: series from stored `--json` reports, the climbs and decays no pairwise comparison finds, and plans nobody is executing. Shapes named, nothing forecast |
 | `trazum connect <provider>` | your bill read from the provider's usage API — no export by hand. The credential is borrowed from the environment and never stored; a connected report is restricted on purpose and names the findings a sum cannot support |
 | `trazum store` | what the local store holds and what a prune would take. Re-pulls converge instead of doubling; records it cannot tell apart are kept as two and named; pruning refuses without a retention policy and says what went |
-| `trazum watch` | the spend gates evaluated as the money moves, not three weeks later. Measured crossings only, a day half-measured is not-yet-judgeable rather than passed, a restart neither re-alerts nor calls a blown budget clean |
+| `trazum weekly` | the week written down: the bill for seven days, what moved against the seven before, and the three ranked changes, each a projection that says so beside what was measured. A file, or one line on the desktop with `--notify`; every figure is checked against the bills before it is written |
+| `trazum proactive [status\|on\|off]` | what speaks first, and whether it is on: the status line and its Stop hook, a scheduled `watch`, the MCP server. Offers each one, says which files and which lines, writes only after a yes, and removes exactly what it added. Sends nothing anywhere |
+| `trazum session-guard [status\|install\|uninstall]` | a Claude Code hook that warns once and then stops a session at two dollar figures you set, in API-equivalent cost. No default for either figure or for what to do when the cost cannot be told. Installs and removes only its own lines, and sends nothing anywhere |
+| `trazum waste <transcript.jsonl>` | what a coding-agent session paid for twice, priced from its own counts at the dated catalogue: a file read again, MCP servers loaded and never called, a CLAUDE.md carried every turn. A cost the transcript does not record is named and not priced. Recommends and edits no file; reads counts and paths only |
+| `trazum watch` | the spend gates evaluated as the money moves, not three weeks later. Measured crossings only, a day half-measured is not-yet-judgeable rather than passed, a restart neither re-alerts nor calls a blown budget clean. `--sessions` watches what `bill` reads, no store; `--notify` tells the person at the machine |
 | `trazum serve` | a loopback endpoint answering what a call will cost and whether there is budget, in milliseconds. The measured half and the estimated half stay apart, and the verdict says which it rests on |
 | `trazum doctor [dir]` | the whole workspace: what nothing is watching, and what fixing would be worth |
 | `trazum rank <dir>` | of these forty prompts, which is worth an afternoon |
@@ -38,8 +107,10 @@ npm install -g @trazum/cli
 | `trazum eval <file> --cases <file>` | does the shorter prompt still work |
 | `trazum from-claude-code <dir>` | what my Claude Code sessions cost — reads the transcripts already on disk, the numbers only and never the words |
 | `trazum from-otel <file>` | what the LLM calls in my OpenTelemetry export cost — the GenAI spans any exporter already emits, counts only |
+| `trazum from-ccusage <ccusage.json>` | what the counts ccusage already reports cost at dated prices — ccusage's own figure set beside per model and never used, a day's total billed as a row and never as a call when `bill` reads the ccusage file itself (the log it writes with `-o` is read as any other). It does not run ccusage |
 | `trazum switch <log> --to <model>` | should we move this traffic, and when does moving pay — measured saving, declared migration cost, break-even as division on the past |
 | `trazum ownrate` | what my self-hosted model costs per million tokens — your GPU rate over your measured throughput, derived rather than guessed |
+| `trazum model-pricing <settings>` | price at the contracted rates we already gave Claude Code in `modelPricing` — written as an overlay for `--pricing` |
 | `trazum where [file]` | which prompts hide in my source files, and which model they call |
 | `trazum models` · `trazum rules` | prices; what each rule does |
 
@@ -107,7 +178,7 @@ most misleading thing this tool could tell you.
 
 `--markdown-out <file>` writes the report as GitHub-flavoured markdown, for a
 step summary or a pull request comment. There is also a
-[packaged GitHub Action](https://github.com/Davmunrey/Trazum#cli).
+[packaged GitHub Action](https://github.com/TrazumAPP/Trazum#cli).
 
 ## Where the money actually went
 
@@ -341,3 +412,9 @@ provider calls per case, prints the count before spending anything, and says
 Needs `TRAZUM_LLM_*` configured. Exits 1 on `diverges`.
 
 MIT.
+
+Read a Codex rollout with `trazum from-codex ./rollout.jsonl -o usage.jsonl` or
+`trazum bill ./rollout.jsonl --table`. Paths are explicit; API-equivalent costs
+are not subscription charges. See [format and limits](https://github.com/TrazumAPP/Trazum/blob/main/docs/codex.md).
+
+</details>

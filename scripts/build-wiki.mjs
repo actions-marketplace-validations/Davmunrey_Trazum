@@ -35,8 +35,12 @@
  *
  * **It never pushes.** A wiki lives in a second git repository
  * (`<repo>.wiki.git`) with its own credentials, and a build script that
- * carried a credential is a build script that can leak one. It prints the two
- * commands instead, and whoever owns the repository runs them.
+ * carried a credential is a build script that can leak one. A merge to `main`
+ * that changes `wiki/` publishes it through the `Wiki` workflow, which clones
+ * with the job's own token and runs `scripts/publish-wiki.mjs`, a script that
+ * holds no credential and makes no network call either. For the day that
+ * workflow cannot run, this script still prints the two commands, and whoever
+ * owns the repository runs them.
  *
  * Usage:
  *   node scripts/build-wiki.mjs           # write wiki/
@@ -45,15 +49,16 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { paired } from './wiki-tags.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
 const out = join(root, 'wiki');
 
 /** Where a relative link has to point once the text is served from a wiki. */
-const BLOB = 'https://github.com/Davmunrey/Trazum/blob/main/';
-const RAW = 'https://raw.githubusercontent.com/Davmunrey/Trazum/main/';
-const WIKI = 'https://github.com/Davmunrey/Trazum/wiki/';
+const BLOB = 'https://github.com/TrazumAPP/Trazum/blob/main/';
+const RAW = 'https://raw.githubusercontent.com/TrazumAPP/Trazum/main/';
+const WIKI = 'https://github.com/TrazumAPP/Trazum/wiki/';
 
 const read = (path) => readFileSync(join(root, path), 'utf8');
 
@@ -100,6 +105,7 @@ function absolute(text) {
     .replaceAll(/\]\((?!https?:|mailto:)([^)\s]+)\)/g, (_, target) =>
       target.startsWith('#') ? `](${BLOB}README.md${target})` : `](${BLOB}${target})`);
 }
+
 
 /** The one sentence a reader arriving from a search needs. */
 const provenance = (source) =>
@@ -158,13 +164,19 @@ const PAGES = [
     source: 'README.md',
     heading: '## Analytics and privacy',
   },
+  {
+    name: 'Roadmap',
+    title: 'What comes next',
+    source: 'ROADMAP.md',
+    heading: '## Next',
+  },
 ];
 
 const pageFor = (page) =>
-  `${provenance(page.source)}\n${absolute(sectionOf(read(page.source), page.heading))}\n`;
+  `${provenance(page.source)}\n${paired(absolute(sectionOf(read(page.source), page.heading)))}\n`;
 
 const home = () => {
-  const opening = absolute(sectionOf(read('README.md'), '### Most of your LLM bill is not the prompt. Trazum finds where it is.'));
+  const opening = paired(absolute(sectionOf(read('README.md'), '### Know what your AI agents cost, per project, without your prompts leaving the machine.')));
   const contents = PAGES.map((page) => `- [${page.title}](${WIKI}${page.name})`).join('\n');
   return `${provenance('README.md')}\n# Trazum\n\n${opening}\n\n## Pages\n\n${contents}\n\n`
     + `Everything else lives in the repository: the [README](${BLOB}README.md) and the\n`
@@ -229,8 +241,9 @@ mkdirSync(out, { recursive: true });
 for (const [name, body] of wanted) writeFileSync(join(out, name), body);
 console.error(`Wrote ${wanted.size} pages to wiki/`);
 console.error('');
-console.error('To publish (the wiki is a second repository, and this script holds no credential):');
-console.error('  git clone https://github.com/Davmunrey/Trazum.wiki.git /tmp/trazum-wiki');
+console.error('A merge to main that changes wiki/ publishes it (the Wiki workflow). To publish by hand,');
+console.error('which stays the fallback (the wiki is a second repository, and this script holds no credential):');
+console.error('  git clone https://github.com/TrazumAPP/Trazum.wiki.git /tmp/trazum-wiki');
 console.error('  cp wiki/*.md /tmp/trazum-wiki/ && cd /tmp/trazum-wiki && git add -A && git commit -m "Rebuild from the repository" && git push');
 console.error('');
 console.error('A wiki that has never had a page cannot be cloned. Create one page in the');

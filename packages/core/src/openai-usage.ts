@@ -51,11 +51,21 @@
  * conversion says the question was not asked, because the alternative is a
  * reader assuming it was answered.
  *
- * **A service tier that is not `default`.** The schema does not enumerate
- * the values, so this does not either: any string but `default` is left out,
- * counted, and *named* in the conversion, so the operator sees `flex` or
- * `priority` or whatever the report said rather than a number. Refusing
- * by name is the honest version of not knowing the list.
+ * **A service tier with no table of its own.** OpenAI sells Flex, Fast
+ * (Priority until 2026-07-30) and Ultrafast from tables of their own, and the
+ * catalogue writes each model's row of each one out in `serviceTiers`. A row
+ * at one of those tiers, on a model whose catalogue row has that tier's table,
+ * is carried into the record as `service_tier` and priced from that table,
+ * exactly as a logged response naming the same tier is: the published rate
+ * for the tier that ran, not a multiple of another.
+ *
+ * Anything else is still left out, counted, and *named*: a tier the
+ * catalogue has no table for on that model (GPT-4o has no Flex), and any
+ * value `serviceTierOf` does not know, because the schema does not enumerate
+ * the tiers and so this does not either. Pricing such a row at the standard
+ * rate would put a Flex bill at twice its cost and look right doing it; the
+ * operator sees `flex` or `scale` or whatever the report said, never a
+ * number standing in for it.
  *
  * **Audio and image tokens.** `input_tokens` folds text, audio and image
  * tokens together, and a text rate is not the rate for the other two. A row
@@ -84,6 +94,9 @@
  * absence and no second reading to derive.
  */
 
+import { BUNDLED_CATALOGUE, multipliersFor, serviceTierOf } from './pricing.js';
+import type { PricingCatalogue } from './pricing.js';
+
 /** One project, and the label the operator gives it. Matched exactly. */
 export interface ProjectLabel {
   project: string;
@@ -95,10 +108,30 @@ export interface OpenaiUsageRecord {
   model: string;
   ts: string;
   label?: string;
+  /**
+   * `num_model_requests` when the bucket sums more than one, `null` when the
+   * row does not carry a usable count, and absent when it is exactly one
+   * request, which is then a call like any other. See `UsageRecord.requests`.
+   */
+  requests?: number | null;
+  /**
+   * The report's own tier, as it spelled it, when it is one the catalogue
+   * prices this model from: `parseUsageLine` reads it as a response's
+   * `service_tier` and the call is priced from that tier's table. Absent for
+   * the default tier.
+   */
+  service_tier?: string;
+  /** True when the row ran on the Batch API: billed at the row's batch ratio. */
+  batch?: true;
   usage: {
     prompt_tokens: number;
     completion_tokens: number;
-    prompt_tokens_details?: { cached_tokens: number };
+    /**
+     * Both inside `prompt_tokens`, as OpenAI counts them, and both taken out of
+     * it by `parseUsageLine`. `cache_write_tokens` is the 30-minute write
+     * GPT-5.6 and later bill at 1.25x input.
+     */
+    prompt_tokens_details?: { cached_tokens: number; cache_write_tokens?: number };
   };
 }
 
@@ -112,14 +145,24 @@ export interface OpenaiUsageConversion {
   requests: number;
   /** Results with `model: null`, which nothing can price. */
   unnamedModel: number;
-  /** Results with `batch: true`, billed at a discount no catalogue rate is. */
+  /** Results with `batch: true` on a model with no batch rate, left out. */
   batch: number;
+  /** Results with `batch: true` that became records priced at the row's batch ratio. */
+  batchRows: number;
   /** Whether any result said whether it was batch at all. */
   batchNamed: boolean;
-  /** Results at a service tier other than `default`, left out. */
+  /**
+   * Results at a service tier other than `default` that no table prices, left
+   * out: a tier the model's catalogue row has no table for, or a value
+   * `serviceTierOf` does not know.
+   */
   nonDefaultTier: number;
   /** The tiers those results named, so the refusal has a name. */
   tiersRefused: string[];
+  /** Results at Flex, Fast or Ultrafast that became records priced from that tier's own table. */
+  serviceTierRows: number;
+  /** The tiers those results named, as the report spelled them. */
+  tiersPriced: string[];
   /** Whether any result named a tier at all. */
   tierNamed: boolean;
   /** Results that carried audio or image tokens and were reduced to text. */
@@ -128,6 +171,12 @@ export interface OpenaiUsageConversion {
   nonTextTokens: number;
   /** Cache-write tokens on mixed rows, left out because the schema gives them no modality. */
   cacheWriteUnplaced: number;
+  /**
+   * Tokens written to the 12-hour cache. No price for that write is published
+   * anywhere this table can read, so they stay in the prompt total and are
+   * priced as plain input, a floor, and named rather than guessed at.
+   */
+  cacheWrite12hTokens: number;
   /** Mixed rows the report gave no text split for, refused whole. */
   unsplitRows: number;
   /** `has_more`: this is one page and the bill from it is understated. */
@@ -166,7 +215,16 @@ const NON_TEXT = [
  */
 export function openaiUsageRecords(
   text: string,
-  options: { label?: string; labelByProject?: readonly ProjectLabel[] } = {},
+  options: {
+    label?: string;
+    labelByProject?: readonly ProjectLabel[];
+    /**
+     * Where a tier's table is looked for. The bundled catalogue unless a
+     * caller prices with another; a row whose model this catalogue has no
+     * table for at that tier is refused, never priced at the standard rate.
+     */
+    catalogue?: PricingCatalogue;
+  } = {},
 ): OpenaiUsageConversion {
   const empty: OpenaiUsageConversion = {
     records: [],
@@ -175,13 +233,17 @@ export function openaiUsageRecords(
     requests: 0,
     unnamedModel: 0,
     batch: 0,
+    batchRows: 0,
     batchNamed: false,
     nonDefaultTier: 0,
     tiersRefused: [],
+    serviceTierRows: 0,
+    tiersPriced: [],
     tierNamed: false,
     mixedRows: 0,
     nonTextTokens: 0,
     cacheWriteUnplaced: 0,
+    cacheWrite12hTokens: 0,
     unsplitRows: 0,
     truncated: false,
     labelledByProject: 0,
@@ -201,18 +263,23 @@ export function openaiUsageRecords(
 
   const rules = options.labelByProject;
   const records: OpenaiUsageRecord[] = [];
+  const catalogue = options.catalogue ?? BUNDLED_CATALOGUE;
   const tiersRefused = new Set<string>();
+  const tiersPriced = new Set<string>();
   let buckets = 0;
   let rows = 0;
   let requests = 0;
   let unnamedModel = 0;
   let batch = 0;
   let batchNamed = false;
+  let batchRows = 0;
   let nonDefaultTier = 0;
+  let serviceTierRows = 0;
   let tierNamed = false;
   let mixedRows = 0;
   let nonTextTokens = 0;
   let cacheWriteUnplaced = 0;
+  let cacheWrite12hTokens = 0;
   let unsplitRows = 0;
   let labelledByProject = 0;
   let unruledProject = 0;
@@ -234,20 +301,43 @@ export function openaiUsageRecords(
       if (result === null) continue;
       requests += count(result.num_model_requests);
 
+      /*
+        A batch job is billed at the row's batch ratio, half the standard rate,
+        which the pricing page publishes as its own table and `price-drift.mjs`
+        checks weekly. A batch row on a model with no batch rate is left out.
+      */
+      let batchRow = false;
       if (typeof result.batch === 'boolean') {
         batchNamed = true;
         if (result.batch) {
-          batch += 1;
-          continue;
+          const row = typeof result.model === 'string' ? catalogue.byId.get(result.model) : undefined;
+          if (row === undefined || multipliersFor(row).batch === null) {
+            batch += 1;
+            continue;
+          }
+          batchRow = true;
         }
       }
 
+      let serviceTier: string | undefined;
       if (typeof result.service_tier === 'string') {
         tierNamed = true;
-        if (result.service_tier !== 'default') {
-          nonDefaultTier += 1;
-          tiersRefused.add(result.service_tier);
-          continue;
+        if (result.service_tier !== 'default' && !(batchRow && result.service_tier === 'batch')) {
+          /*
+            Priced only from a table that exists for this model at this tier.
+            The response path falls back to the standard rate for a tier with
+            no table, because a response is one call the provider really ran;
+            a report row is the sum of many, and a Flex row priced at the
+            standard rate is twice its cost.
+          */
+          const named = serviceTierOf(result.service_tier);
+          const row = typeof result.model === 'string' ? catalogue.byId.get(result.model) : undefined;
+          if (named === undefined || row?.serviceTiers?.[named] === undefined) {
+            nonDefaultTier += 1;
+            tiersRefused.add(result.service_tier);
+            continue;
+          }
+          serviceTier = result.service_tier;
         }
       }
 
@@ -279,10 +369,18 @@ export function openaiUsageRecords(
       const nonText = NON_TEXT.reduce((sum, field) => sum + count(result[field]), 0);
       let prompt: number;
       let cached: number;
+      let written = 0;
       let completion: number;
       if (nonText === 0) {
         prompt = count(result.input_tokens);
         cached = count(result.input_cached_tokens);
+        /*
+          `input_tokens` is uncached + cached + both writes, by the schema's own
+          example. The 30-minute write has a price and goes where the parser
+          prices it; the 12-hour write has none here and stays in the total.
+        */
+        written = count(result.input_cache_write_tokens);
+        cacheWrite12hTokens += count(result.input_cache_write_12h_tokens);
         completion = count(result.output_tokens);
       } else {
         const split =
@@ -306,13 +404,28 @@ export function openaiUsageRecords(
         model: result.model,
         ts,
         ...(label === undefined ? {} : { label }),
+        ...requestsField(result.num_model_requests),
+        ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
+        ...(batchRow ? { batch: true as const } : {}),
         usage: {
           prompt_tokens: prompt,
           completion_tokens: completion,
-          ...(cached > 0 ? { prompt_tokens_details: { cached_tokens: cached } } : {}),
+          ...(cached > 0 || written > 0
+            ? {
+                prompt_tokens_details: {
+                  cached_tokens: cached,
+                  ...(written > 0 ? { cache_write_tokens: written } : {}),
+                },
+              }
+            : {}),
         },
       });
       rows += 1;
+      if (batchRow) batchRows += 1;
+      if (serviceTier !== undefined) {
+        serviceTierRows += 1;
+        tiersPriced.add(serviceTier);
+      }
     }
   }
 
@@ -324,12 +437,16 @@ export function openaiUsageRecords(
     unnamedModel,
     batch,
     batchNamed,
+    batchRows,
     nonDefaultTier,
     tiersRefused: [...tiersRefused],
+    serviceTierRows,
+    tiersPriced: [...tiersPriced],
     tierNamed,
     mixedRows,
     nonTextTokens,
     cacheWriteUnplaced,
+    cacheWrite12hTokens,
     unsplitRows,
     truncated: report.has_more === true,
     labelledByProject,
@@ -350,4 +467,10 @@ export function looksLikeOpenaiUsage(text: string, prefixBytes = 8192): boolean 
   const head = text.slice(0, prefixBytes);
   if (head.includes('"organization.usage.completions.result"')) return true;
   return head.includes('"num_model_requests"') && head.includes('"start_time"');
+}
+
+/** A bucket's request count as `UsageRecord.requests` reads it: one is a call. */
+function requestsField(value: unknown): { requests?: number | null } {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) return { requests: null };
+  return value === 1 ? {} : { requests: value };
 }

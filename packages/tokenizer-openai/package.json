@@ -1,17 +1,17 @@
 {
   "name": "@trazum/tokenizer-openai",
-  "version": "2.4.1",
+  "version": "3.0.6",
   "description": "OpenAI's own tokenizer as an optional counter for Trazum: exact counts for the models it knows, and a refusal for every model it does not.",
   "license": "MIT",
   "author": "David Mu\u00f1oz Rey",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Davmunrey/Trazum.git",
+    "url": "git+https://github.com/TrazumAPP/Trazum.git",
     "directory": "packages/tokenizer-openai"
   },
   "homepage": "https://trazum.vercel.app",
   "bugs": {
-    "url": "https://github.com/Davmunrey/Trazum/issues"
+    "url": "https://github.com/TrazumAPP/Trazum/issues"
   },
   "keywords": [
     "tokenizer",
@@ -49,7 +49,7 @@
     "js-tiktoken": "^1.0.21"
   },
   "devDependencies": {
-    "@types/node": "^26.5.1",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   },
   "engines": {

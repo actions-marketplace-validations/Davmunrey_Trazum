@@ -1,0 +1,60 @@
+name: PR readiness
+
+# Three rules every pull request keeps, checked by scripts/pr-readiness.mjs:
+# it names the issue it resolves, that issue was accepted by a maintainer,
+# and it adds its changelog entry as a file in changes/ and edits no entry in
+# CHANGELOG.md. The ruleset in .github/rulesets/main-branch.json requires this
+# job by its name.
+#
+# What this is not. On a pull request GitHub runs the workflow and the script
+# as the pull request has them, so a pull request can rewrite both. This
+# catches what somebody forgot. What stands between an outside pull request
+# and `main` is a person reading its diff, before its workflows are approved
+# to run and again before it is merged.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+# One at a time for each pull request, in order, and a run in progress
+# finishes. Cancelling it left a cancelled `PR readiness` check on #699 when
+# the description was edited seconds after the pull request was opened, and
+# the guide comment reported a required check as failing while nothing was
+# (#703). The job reads and takes seconds, so the run that was going to be
+# replaced costs nothing to finish, and the one that judges the description as
+# it now stands still comes last.
+concurrency:
+  group: pr-readiness-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  readiness:
+    name: PR readiness
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # To read the labels of the issue the description names, and to tell an
+      # issue from a pull request. Nothing is written.
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the linked issue and where the changelog line landed
+        env:
+          # The description is untrusted text: it reaches the script as data,
+          # through the environment, and is never interpolated into `run:`.
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Read by name in the script, to ask for the linked issue's labels.
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pr-readiness.mjs

@@ -9,13 +9,13 @@ import {
   modelFrom,
   multipliersFor,
 } from './pricing.js';
-import type { PricingCatalogue } from './pricing.js';
+import type { PricingCatalogue, PromptSize } from './pricing.js';
 import { formatUsd } from './savings.js';
 import { analyzeExamples, findContradictions, findMovableSchema,
   findRestatedFormat } from './structure.js';
 import { bandGoverns, estimateTokens } from './tokenizer.js';
 import { bandFor } from './band.js';
-import type { Advisory, ModelPricing, TokenCounter, UsageProfile } from './types.js';
+import type { Advisory, Capability, ModelPricing, TokenCounter, UsageProfile } from './types.js';
 
 function countSignals(haystack: string, signals: readonly string[]): number {
   let count = 0;
@@ -23,9 +23,16 @@ function countSignals(haystack: string, signals: readonly string[]): number {
   return count;
 }
 
+/**
+ * What `recommendTier` answers: a capability a model can carry, in the
+ * catalogue's own vocabulary. The heuristic has three answers, so `frontier`
+ * and `unknown` are never among them.
+ */
+type RecommendedCapability = Extract<Capability, 'small' | 'mid' | 'large'>;
+
 /** What `recommendTierDetailed` saw, not only what it concluded. */
 export interface TierRecommendation {
-  tier: ModelPricing['tier'];
+  capability: RecommendedCapability;
   complexSignals: number;
   simpleSignals: number;
   /**
@@ -33,7 +40,7 @@ export interface TierRecommendation {
    * heuristic has no business preferring either.
    *
    * The score subtracts one side from the other, so three complex signals
-   * against three simple ones cancels to zero and returns `sonnet` — the same
+   * against three simple ones cancels to zero and returns `mid` — the same
    * answer as a prompt with **no signals at all**. Those are opposite
    * situations reported identically: one is "nothing here suggests a tier", the
    * other is "this prompt contradicts itself about which tier it needs", and
@@ -49,7 +56,7 @@ export interface TierRecommendation {
 }
 
 /**
- * Estimates the capability tier the prompt needs, and says what it saw.
+ * Estimates the capability the prompt needs, and says what it saw.
  *
  * This is a keyword-and-size heuristic, not a judgement about answer quality.
  * Treat it as a hypothesis to validate with your own evaluations before
@@ -67,9 +74,9 @@ export function recommendTierDetailed(prompt: string, tokens: number): TierRecom
 
   if (/```|~~~/.test(prompt)) score += 1;
 
-  const tier = score >= 3 ? 'opus' : score >= 0 ? 'sonnet' : 'haiku';
+  const capability: RecommendedCapability = score >= 3 ? 'large' : score >= 0 ? 'mid' : 'small';
   return {
-    tier,
+    capability,
     complexSignals,
     simpleSignals,
     conflicted:
@@ -78,37 +85,42 @@ export function recommendTierDetailed(prompt: string, tokens: number): TierRecom
 }
 
 /**
- * The tier alone, unchanged.
+ * The capability alone: `small`, `mid` or `large`, the names a model's
+ * `capability` carries. Until 3.0.0 it answered `haiku`, `sonnet` or `opus`.
  *
- * Kept because it is public API and the 1.x line does not change shapes.
  * Callers that need to know whether the answer is trustworthy reach for
  * `recommendTierDetailed`.
  */
-export function recommendTier(prompt: string, tokens: number): ModelPricing['tier'] {
-  return recommendTierDetailed(prompt, tokens).tier;
+export function recommendTier(prompt: string, tokens: number): RecommendedCapability {
+  return recommendTierDetailed(prompt, tokens).capability;
 }
 
-const TIER_ORDER: Record<ModelPricing['tier'], number> = {
+/**
+ * Capabilities in order, so a suggestion can be compared with the model in use.
+ *
+ * Keyed by `capability`, the one scale a model and a recommendation share.
+ */
+const CAPABILITY_ORDER: Record<Capability, number> = {
   /**
    * Below every real tier, so no tier is ever "less capable than unknown".
    *
    * The value carries the intent rather than the guard below carrying it alone.
    * Set the other way — above everything — the comparison
-   * `TIER_ORDER[suggested] < TIER_ORDER['unknown']` is true for every prompt,
+   * `CAPABILITY_ORDER[suggested] < CAPABILITY_ORDER['unknown']` is true for every prompt,
    * and the only thing left standing between that and a recommendation is an
    * unrelated provider filter. Mutation testing found exactly that: deleting
    * the guard changed no test result, because a second accident was covering
    * for it. Two accidents in a row is not a design.
    */
   unknown: Number.NEGATIVE_INFINITY,
-  haiku: 0,
-  sonnet: 1,
-  opus: 2,
+  small: 0,
+  mid: 1,
+  large: 2,
   frontier: 3,
 };
 
 /**
- * Cheapest model of a capability tier, using today's effective input price.
+ * Cheapest model of a capability, using today's effective input price.
  *
  * **Within the same provider**, which is a product decision rather than an
  * implementation detail. Dropping from Opus to Sonnet is a one-line change;
@@ -120,15 +132,16 @@ const TIER_ORDER: Record<ModelPricing['tier'], number> = {
  * A model with no provider recorded only matches others with none, so an overlay
  * that adds a bare model cannot pull a switch out of thin air.
  */
-function cheapestInTier(
-  tier: ModelPricing['tier'],
+function cheapestInCapability(
+  capability: Capability,
   on: Date,
   pricing: PricingCatalogue,
   provider: string | undefined,
+  size: PromptSize = {},
 ): ModelPricing | undefined {
   const candidates = pricing.models.filter(
     (m) =>
-      m.tier === tier &&
+      m.capability === capability &&
       m.provider === provider &&
       // Not generally available, or refused outright by the provider:
       // recommending a model the reader cannot call is worse than
@@ -136,8 +149,9 @@ function cheapestInTier(
       isOffered(m),
   );
   if (candidates.length === 0) return undefined;
+  /* Ranked at this prompt's size: a model priced by length costs what this prompt would. */
   return candidates.reduce((best, m) =>
-    effectivePricing(m, on).inputPerMTok < effectivePricing(best, on).inputPerMTok ? m : best,
+    effectivePricing(m, on, size).inputPerMTok < effectivePricing(best, on, size).inputPerMTok ? m : best,
   );
 }
 
@@ -163,7 +177,12 @@ export function buildAdvisories(
 
   const advisories: Advisory[] = [];
   const model = modelFrom(pricing, usage.model);
-  const { inputPerMTok, outputPerMTok, promoApplied } = effectivePricing(model, on);
+  /*
+   * The prompt is in hand, so a model priced by prompt length is priced at
+   * this prompt's length rather than at its dearer band.
+   */
+  const size: PromptSize = { inputTokens: tokensAfter };
+  const { inputPerMTok, outputPerMTok, promoApplied } = effectivePricing(model, on, size);
   // Per model, not global. A cache read is ~10% of input on Anthropic and about
   // half on OpenAI; one constant for both overstates an OpenAI caching saving
   // fivefold, which is an invented saving rather than an imprecise one.
@@ -457,14 +476,14 @@ export function buildAdvisories(
 
   // --- Recommended model ---
   const recommendation = recommendTierDetailed(optimizedPrompt, tokensAfter);
-  const suggestedTier = recommendation.tier;
+  const suggestedCapability = recommendation.capability;
 
   /**
    * When the prompt argues with itself about which tier it needs, say so and
    * recommend nothing.
    *
    * The score subtracts one side from the other, so a prompt demanding depth
-   * and brevity in equal measure cancels to zero and lands on `sonnet` — the
+   * and brevity in equal measure cancels to zero and lands on `mid` — the
    * identical answer to a prompt with no signals at all. Reporting two opposite
    * situations with one number is the failure; the fix is not a better score,
    * it is declining to pretend there is one.
@@ -495,16 +514,20 @@ export function buildAdvisories(
    * stop reading the prompt.
    *
    * **Deliberately redundant**, and the one surviving mutant in this change.
-   * `TIER_ORDER.unknown` is `-Infinity`, so the comparison is already false and
+   * `CAPABILITY_ORDER.unknown` is `-Infinity`, so the comparison is already false and
    * deleting this clause changes no behaviour and no test. It stays because the
    * two express the same rule in different places: an ordering that forgets it
    * and a condition that forgets it both have to happen before a model of
    * unrecorded capability is told it is overpowered.
    */
-  if (!recommendation.conflicted && model.tier !== 'unknown' && TIER_ORDER[suggestedTier] < TIER_ORDER[model.tier]) {
-    const candidate = cheapestInTier(suggestedTier, on, pricing, model.provider);
+  if (
+    !recommendation.conflicted &&
+    model.capability !== 'unknown' &&
+    CAPABILITY_ORDER[suggestedCapability] < CAPABILITY_ORDER[model.capability]
+  ) {
+    const candidate = cheapestInCapability(suggestedCapability, on, pricing, model.provider, size);
     if (candidate) {
-      const candidatePricing = effectivePricing(candidate, on);
+      const candidatePricing = effectivePricing(candidate, on, size);
       /**
        * The candidate's own batch multiplier, not a constant.
        *
@@ -513,11 +536,12 @@ export function buildAdvisories(
        * exactly the reason stated there: a discount that is not per model is an
        * invented saving rather than an imprecise one.
        *
-       * Three models in the catalogue carry `batch: null` — kimi-k2,
-       * deepseek-v3 and grok-4 — which means no batch API at all. Halving their
-       * cost offered money that cannot be bought at any price, made the
-       * downgrade look twice as good as it is, and could turn a saving that was
-       * negative into one this advisory reports.
+       * A model with `batch: null` has no batch API at all: every DeepSeek
+       * model, Kimi K3 and most of xAI's. Halving its cost offered money that
+       * cannot be bought at any price, made the downgrade look twice as good as
+       * it is, and could turn a saving that was negative into one this advisory
+       * reports. Where a batch API exists its discount is the model's own: half
+       * on most, 40% off on Kimi K2.7 Code and K2.6, 20% off on Grok 4.3.
        */
       const candidateBatch = usage.batchEligible ? (multipliersFor(candidate).batch ?? 1) : 1;
       const candidateMonthly =
@@ -532,7 +556,7 @@ export function buildAdvisories(
           severity: 'opportunity',
           ...t.advisories.modelDowngrade({
             modelName: model.displayName,
-            tier: suggestedTier,
+            capability: suggestedCapability,
             candidateName: candidate.displayName,
             currentUsd: formatUsd(monthlyInputUsd + monthlyOutputUsd),
             candidateUsd: formatUsd(candidateMonthly),

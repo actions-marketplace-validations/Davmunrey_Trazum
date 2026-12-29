@@ -63,12 +63,23 @@ const METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
  * mistake this repository has now made three times: an unbounded slice makes
  * every later function's text count as this one's, so a guard passes because
  * some *other* handler in the file does the right thing.
+ *
+ * Two forms: `export async function POST(` and, in a route that logs refused
+ * input, `export const POST = logsRefusedInput(handlePost);` with the body in
+ * `async function handlePost(`. The second form puts several handlers next to
+ * each other with no `export` between them, so a body ends at the next
+ * top-level declaration of any kind, not only the next export.
  */
 function handlerBody(source, method) {
-  const start = source.indexOf(`export async function ${method}(`);
-  if (start === -1) return null;
+  let start = source.indexOf(`export async function ${method}(`);
+  if (start === -1) {
+    const wrapped = source.match(new RegExp(`^export const ${method} = \\w+\\((\\w+)\\);$`, 'm'));
+    if (!wrapped) return null;
+    start = source.search(new RegExp(`^async function ${wrapped[1]}\\(`, 'm'));
+    if (start === -1) return null;
+  }
   const rest = source.slice(start + 1);
-  const end = rest.indexOf('\nexport ');
+  const end = rest.search(/\n(?=export |async function |function |const |let |type |interface |class )/);
   return end === -1 ? rest : rest.slice(0, end);
 }
 
@@ -309,6 +320,22 @@ describe('the headers a page cannot set itself', () => {
     assert.ok(referrer, 'nothing declares a Referrer-Policy');
     assert.equal(referrer.source, '/:path*');
     assert.equal(referrer.headers.find((h) => h.key === 'referrer-policy').value, 'no-referrer');
+  });
+
+  it('every page switches off the browser features it never uses, and keeps no opener', async () => {
+    const all = await rules();
+    const permissions = ruleFor(all, 'permissions-policy');
+    assert.ok(permissions, 'nothing declares a Permissions-Policy');
+    assert.equal(permissions.source, '/:path*');
+    const value = permissions.headers.find((h) => h.key === 'permissions-policy').value;
+    for (const feature of ['camera', 'microphone', 'geolocation', 'payment', 'usb']) {
+      assert.match(value, new RegExp(`(^|, )${feature}=\\(\\)`), `${feature} is not denied`);
+    }
+    // The app writes to the clipboard from a click; denying it would break the copy buttons.
+    assert.doesNotMatch(value, /clipboard/);
+    const opener = ruleFor(all, 'cross-origin-opener-policy');
+    assert.ok(opener, 'nothing declares a Cross-Origin-Opener-Policy');
+    assert.equal(opener.headers.find((h) => h.key === 'cross-origin-opener-policy').value, 'same-origin');
   });
 
   it('the share page tells crawlers to stay out, in a header and not only a tag', async () => {

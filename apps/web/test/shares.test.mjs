@@ -236,23 +236,69 @@ describe('creating a link is a deliberate publication', () => {
     assert.equal(response.status, 409);
     assert.equal((await store.shares.listShares(alice.user.id, new Date())).length, limits.MAX_SHARES_PER_OWNER);
   });
+
+  it('does not count links that have expired, and deletes their text', async () => {
+    const store = await getStore();
+    const yesterday = new Date(Date.now() - 86_400_000);
+    const lapsed = [];
+    for (let i = 0; i < limits.MAX_SHARES_PER_OWNER; i++) {
+      const token = api.mintShareToken();
+      lapsed.push(token);
+      await store.shares.createShare({
+        token,
+        ownerId: mallory.user.id,
+        ownerLogin: 'mallory',
+        beforeText: BEFORE,
+        afterText: AFTER,
+        settings: { level: 'safe', optimizeBoth: false, disableRules: [], model: 'm', callsPerMonth: 1, avgOutputTokens: 1, cacheHitRate: 0, batchEligible: false },
+        now: new Date(yesterday.getTime() - 1000),
+        expiresAt: yesterday,
+      });
+    }
+
+    // A hundred links, all lapsed: the hundred and first is a new link, not a 409.
+    const response = await sharesRoute.POST(
+      req(`${ORIGIN}/api/shares`, post({ before: BEFORE, after: AFTER }, mallory.cookie)),
+    );
+    assert.equal(response.status, 201);
+    // And the lapsed ones are gone, not merely hidden: asked for as of their
+    // own lifetime, they no longer exist.
+    for (const token of lapsed.slice(0, 3)) {
+      assert.equal(await store.shares.findShare(token, new Date(yesterday.getTime() - 500)), null);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
 
 describe('the settings a link replays come from a whitelist', () => {
-  it('keeps only the keys it declares', async () => {
+  it('refuses a key it does not declare, naming it, and keeps only the ones it does', async () => {
+    // Whatever is stored is handed back to the core on every future view, so a
+    // key that is not a setting is refused at the door, not quietly dropped.
+    for (const [settings, name] of [
+      [{ level: 'aggressive', somethingElse: 'nope' }, 'settings.somethingElse'],
+      [{ callsPerMonth: 'lots' }, 'settings.callsPerMonth'],
+    ]) {
+      const response = await sharesRoute.POST(
+        req(`${ORIGIN}/api/shares`, post({ before: BEFORE, after: AFTER, settings }, alice.cookie)),
+      );
+      assert.equal(response.status, 400, JSON.stringify(settings));
+      assert.match((await response.json()).error, new RegExp(`"${name.replace('.', '\\.')}"`));
+    }
+
+    // `__proto__` as JSON writes it: an own key of the parsed object, which a
+    // merge would have walked straight into the prototype.
+    const polluted = await sharesRoute.POST(
+      req(`${ORIGIN}/api/shares`, {
+        ...post(null, alice.cookie),
+        body: `{"before": ${JSON.stringify(BEFORE)}, "after": ${JSON.stringify(AFTER)}, "settings": {"__proto__": {"polluted": true}}}`,
+      }),
+    );
+    assert.equal(polluted.status, 400);
+    assert.equal({}.polluted, undefined);
+
     await share(alice.cookie, {
-      settings: {
-        level: 'aggressive',
-        optimizeBoth: true,
-        model: 'claude-opus-5',
-        callsPerMonth: 5000,
-        // Not a field. Must not survive into the stored object, because whatever
-        // is stored is handed back to the core on every future view.
-        __proto__: { polluted: true },
-        somethingElse: 'nope',
-      },
+      settings: { level: 'aggressive', optimizeBoth: true, model: 'claude-opus-5', callsPerMonth: 5000 },
     });
 
     const store = await getStore();
@@ -293,10 +339,14 @@ describe('the settings a link replays come from a whitelist', () => {
     assert.equal(parsed.value.avgOutputTokens, 1_000_000);
   });
 
-  it('reads level as safe for anything that is not the literal word', async () => {
-    for (const level of ['aggressive ', 'AGGRESSIVE', true, 1, null]) {
-      assert.equal(api.parseSettings({ level }).value.level, 'safe', String(level));
+  it('refuses a level that is not one of the two words, and reads one left out as safe', async () => {
+    // It used to read anything else as `safe`, so `"AGGRESSIVE"` published a
+    // link that replayed a comparison the sharer did not ask for.
+    for (const level of ['aggressive ', 'AGGRESSIVE', true, 1]) {
+      assert.match(api.parseSettings({ level }).error, /"level"/, String(level));
     }
+    assert.equal(api.parseSettings({ level: null }).value.level, 'safe');
+    assert.equal(api.parseSettings({}).value.level, 'safe');
     assert.equal(api.parseSettings({ level: 'aggressive' }).value.level, 'aggressive');
   });
 });
@@ -581,5 +631,52 @@ describe('the schema matches the driver', () => {
     for (const statement of source.split(';').filter((s) => /create (table|index)/i.test(s))) {
       assert.match(statement, /if not exists/i);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe('the shared page remembers numbers, never a prompt (lib/shares/summary.ts)', () => {
+  const source = readFileSync(new URL('../app/c/[token]/page.tsx', import.meta.url), 'utf8');
+  const page = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
+
+  it('keeps no text of either prompt in what it remembers', async () => {
+    const { comparePrompts } = await import('@trazum/core');
+    const { summaryOf } = await import('../lib/shares/summary.ts');
+    const before = 'Please kindly summarise the ZEBRAQUARTZ report in order to help the team.';
+    const after = 'Summarise the OCELOTMAGMA report.';
+    const summary = summaryOf(comparePrompts(before, after, { level: 'safe', locale: 'en' }));
+    const kept = JSON.stringify(summary);
+    for (const word of ['ZEBRAQUARTZ', 'OCELOTMAGMA', 'kindly']) assert.ok(!kept.includes(word), `the summary kept "${word}"`);
+    assert.deepEqual(Object.keys(summary).sort(), ['deltaPct', 'monthlyDeltaUsd', 'rules', 'tokenDelta', 'tokensAfter', 'tokensBefore']);
+    assert.deepEqual(Object.keys(summary.rules), ['newlyFiring']);
+  });
+
+  it('asks the store on every view, before the memo, so revocation is immediate', () => {
+    const lookup = page.indexOf('findShare(token');
+    const memo = page.indexOf('shareSummaries(');
+    assert.ok(lookup > 0 && memo > lookup, 'the memo is asked before the store');
+  });
+
+  it('remembers per token and per language', () => {
+    assert.match(page, /shareSummaries\(`\$\{token\}:\$\{locale\}`, now,/);
+  });
+
+  it('charges a miss to the viewer\'s engine budget before it computes, and says to wait when it is spent', () => {
+    const memo = page.indexOf('shareSummaries(');
+    const charge = page.indexOf('engineBudget({ headers: requestHeaders }, now, share.beforeText.length + share.afterText.length)');
+    const engine = page.indexOf('comparePrompts(share.beforeText');
+    assert.ok(charge > memo, 'the budget is charged outside the memo, so a hit would be charged too');
+    assert.ok(engine > charge, 'the engine runs before the budget is charged');
+    assert.match(page, /throw new EngineBusy\(\)/);
+    assert.match(page, /if \(!\(error instanceof EngineBusy\)\) throw error;/);
+    assert.match(page, /\{t\.api\.rateLimited\}/);
+  });
+
+  it('remembers for ten minutes, a bounded number of tokens', () => {
+    const summary = readFileSync(new URL('../lib/shares/summary.ts', import.meta.url), 'utf8');
+    assert.match(summary, /createBadgeMemo<ShareSummary>\(\{ ttlMs: SHARE_SUMMARY_WINDOW_MS, max: MAX_SHARE_SUMMARIES \}\)/);
+    assert.match(summary, /export const SHARE_SUMMARY_WINDOW_MS = 10 \* 60_000;/);
+    assert.match(summary, /export const MAX_SHARE_SUMMARIES = 500;/);
   });
 });

@@ -11,6 +11,10 @@ const count = (value: number): string => value.toLocaleString('en-US');
  * agreement by hand while a dozen did not. A helper rather than a dozen ternaries,
  * so the next message written gets it for free.
  */
+/** What one row of a ccusage report of this kind is the total of. */
+const ccusageUnit = (report: 'daily' | 'weekly' | 'monthly' | 'session'): string =>
+  report === 'daily' ? 'day' : report === 'weekly' ? 'week' : report === 'monthly' ? 'month' : 'session';
+
 const plural = (value: number, one: string, many = `${one}s`): string =>
   `${count(value)} ${value === 1 ? one : many}`;
 
@@ -30,7 +34,61 @@ export const en: CliMessages = {
   locale: 'en',
   numberLocale: 'en-US',
 
-  help: (d, bold) => `${bold('trazum')}, cut the cost of your prompts without losing what they ask for.
+  commandHelpMore: 'Every command, the config file, prices and examples: trazum --help',
+  taskFilter: {
+    taskHelp: (maxChars) => `Usage:
+  trazum task analyze --id <id> --type <type> --criterion <text>
+    --claude-code <file> [--codex <file>] [--claude-code <file> ...]
+    [--outcome accepted|rejected|unknown --assessor <label>]
+    [--policy baseline|repeat-review-v1] [-o <new-report.json>]
+  trazum task policy <report.json> [-o <new-policy.md>]
+  trazum task apply <report.json> --instructions <existing-file>
+  trazum task revert --instructions <existing-file>
+  trazum task compare <before.json> <after.json> [-o <new-comparison.json>]
+  trazum task evaluate --plan <plan.json> <before.json> <after.json>
+    [<before.json> <after.json> ...] [-o <new-evaluation.json>]
+
+Analyze explicit, complete task sources from Claude Code and Codex locally.
+Repeat the source flags to include sessions from both harnesses. No home scan,
+network access, provider call, hook installation or command execution occurs.
+Up to 16 sources and ${maxChars} characters combined. Do not split one
+session across sources or import the same session more than once.
+Reports and comparisons are JSON by default (--json is also accepted).
+Outcome and assessor are caller declarations, never inferred from usage.
+Policy application adds a small, optional managed block to the file you choose.
+Review the diff and run a comparable task yourself before comparing reports.
+Revert removes only the exact unchanged block. Close other editors while applying
+or reverting. Existing output reports are never overwritten; new files use 0600.
+Evaluate weighs matched pairs, baseline then policy, against the bar in the plan:
+minimum pairs, minimum fall in tokens per accepted task, largest acceptable fall
+in acceptance rate. Write the plan before the runs. A pair that does not match is
+kept in the output with its reasons and left out of the totals.
+Repeated tool results may be intentional. A paired comparison is an observation,
+not proof of causal savings, task quality or remaining subscription allowance.
+`,
+    filterHelp: `Usage:
+  trazum filter compact --recovery-dir <private-directory> [--stats]
+  trazum filter restore <sha256> --recovery-dir <private-directory>
+  trazum filter instructions                          print optional output guidance
+
+Experimental, opt-in display filter. Only consecutive repeated log lines are
+compacted. Errors and unique lines are kept. Not for source files or data pipes.
+Use Bash pipefail to preserve the producing command's failure status.
+Original logs may contain sensitive data: --recovery-dir explicitly opts into local
+retention. Delete that directory when the originals are no longer needed.
+Token counts are estimates, not billing or subscription-quota measurements.
+--stats writes one JSON record to stderr, without log content or recovery paths.
+`,
+    // The source text is this language.
+    say: (message) => message,
+  },
+  help: (d, bold) => `${bold('trazum')}, what your AI agents and API calls cost, read from logs on this machine.
+
+${bold('START HERE')}
+  trazum bill                 Every Claude Code, Codex and Gemini CLI session on
+                              this machine, by agent, project and model
+  trazum bill <log|dir>       Any usage log or provider export it recognises
+  trazum bill --by month      The same bill, month by month (or day, week)
 
 ${bold('USAGE')}
   trazum init [dir] [--dry-run | --yes]
@@ -46,7 +104,7 @@ ${bold('USAGE')}
   trazum history <dir-of-stored-reports> [options]
   trazum connect <provider> [options]
   trazum store [--prune] [options]
-  trazum watch [--once | --interval 15m] [options]
+  trazum watch [--once | --interval 15m] [--sessions] [--notify] [options]
   trazum serve [--port <n> | --socket <path>]
   trazum diff <before> <after> [options]
   trazum diff --all <dir> <dir> [options]
@@ -59,25 +117,35 @@ ${bold('USAGE')}
   trazum schema <contract>
   trazum rollup <document...|dir> [--json] [--html-out <file>]
   trazum position <usage.jsonl>
-  trazum receipt <usage.jsonl|dir> [--stamp] [-o <file>]
-  trazum bill <file|dir> [--label <name>] [--stamp] [-o <file>]
+  trazum receipt <usage.jsonl> [--stamp] [--since <when>] [--until <when>] [-o <file>]
+  trazum bill [<file|dir>...] [--label <name>] [--no-label-from-project] [--receipt|--table] [--stamp] [-o <file>]
+              [--since <when>] [--until <when>] [--by day|week|month] [--pdf-out|--html-out|--markdown-out|--csv-out|--otlp-out|--prom-out <file>]
+              [--agent <name>] [--timezone <zone>] [--git-range <range> [--delivery]]
+  trazum weekly [<file|dir>...] [--until <when>] [--label <name>] [--notify] [-o <file>]
   trazum from-claude-code <file|dir> [--label <name>] [-o <file>]
+  trazum from-codex <file|dir> [--label <name>] [-o <file>]
+  trazum from-gemini-cli <file|dir> [--label <name>] [-o <file>]
   trazum from-otel <file|dir> [--label-from-service] [-o <file>]
   trazum from-litellm <file|dir> [-o <file>]
   trazum from-anthropic <usage.json> [--label <name>] [--label-by-workspace <file>] [-o <file>]
   trazum from-openai <usage.json> [--label <name>] [--label-by-project <file>] [-o <file>]
   trazum from-openrouter <activity.json> [--label <name>] [--label-by-workspace <file>] [-o <file>]
+  trazum from-ccusage <ccusage.json> [--label <name>] [--label-by-project <file>] [-o <file>]
   trazum reconcile <receipt.json> --against <cost.json> [-o <file>]
   trazum from-helicone <file|dir> [-o <file>]
   trazum from-langsmith <file|dir> [-o <file>]
   trazum switch <usage.jsonl> --to <model> [--migration-usd <n>] [--cases <n>]
   trazum ownrate --gpu-usd-hour <n> --tokens-per-second <n> [--utilization <0-1>]
+  trazum model-pricing <managed-settings.json> --reviewed <YYYY-MM-DD> [-o <file>]
   trazum pulse [--max-stale-hours <n>]
+  trazum proactive [status|on|off] [--only <item,...>] [--dry-run | --yes] [--json]
+  trazum session-guard [status|install|uninstall] --warn <usd> --stop <usd> --on-cannot-tell <fail-open|fail-closed> [--dry-run | --yes]
+  trazum waste <transcript.jsonl> [--min-reads <n>] [--claude-md <file>] [--mcp-servers <a,b>] [--json]
   trazum bench [--workload <id>] [--record <file>] [--against <file> --max-ratio <n>] [--json]
   trazum write [--answers <file>] [--json] [-o <file>]
   trazum models
   trazum rules [--measure <dir>] [--level <safe|aggressive>]
-  trazum gateway <provider> --on-cannot-tell <fail-open|fail-closed>
+  trazum gateway <provider> --on-cannot-tell <fail-open|fail-closed> [--metrics-port <n>]
   trazum experiment <log> --a <label> --b <label> --min-outcomes <n>
   trazum quality <log> --label <name> --at <iso> [--gate]
   trazum semantic <prompt> [--yes]
@@ -86,6 +154,8 @@ ${bold('USAGE')}
   trazum owners <log>
   trazum ladder <log>
   trazum feedback
+  trazum filter compact|restore|instructions [--recovery-dir <directory>]
+  trazum task analyze|policy|apply|revert|compare [--help]
   trazum --version
 
 ${bold('OPTIONS FOR init')}
@@ -176,6 +246,16 @@ ${bold('OPTIONS FOR ownrate')}
   into trazum.config.json, so the model you run yourself becomes a
   first-class row in every report, priced by you and marked as such.
 
+${bold('OPTIONS FOR model-pricing')}
+  --reviewed <YYYY-MM-DD>     When the rates were last checked against the
+                              contract. Required.
+  -o, --out <file>            Write the overlay there instead of stdout.
+
+  The contracted rates your organisation gave Claude Code in its
+  modelPricing managed setting, as an overlay for --pricing, so Trazum's
+  figures match the ones Claude Code shows. What the table cannot say,
+  batch and fast mode, keeps the catalogue's figure and is named per model.
+
 ${bold('OPTIONS FOR reconcile')}
   --against <file>            The provider's cost report: Anthropic's
                               GET /v1/organizations/cost_report or OpenAI's
@@ -225,17 +305,90 @@ ${bold('OPTIONS FOR from-openai')}
 ${bold('OPTIONS FOR bill')}
   --label <name>              The project this usage belongs to, for the
                               shapes that take one.
+  --since <when>              Bill only the calls in this period: a UTC day
+  --until <when>              (2026-10-01), a full ISO 8601 timestamp, a
+                              relative window (30d, 24h) or "now". A bare day
+                              means the whole of it. Calls with no timestamp
+                              cannot be placed and are left out, counted on
+                              the receipt as a gap, never dropped silently.
+  --by <day|week|month>       Split the statement by UTC day, ISO week (Monday
+                              to Sunday) or month. Without it, a bill spanning
+                              two months or more is split by month.
+  --timezone <zone>           Cut those days, and a bare --since/--until day, in
+                              this IANA zone (Europe/Madrid) instead of UTC. The
+                              statement says which. Not with --otlp-out,
+                              --prom-out, --markdown-out, --html-out, --pdf-out or a
+                              --csv-shape other than slice: they cut days in UTC.
+  --agent <name>              Bill only one coding agent's records: claude-code,
+                              codex or gemini-cli. A plain log or a provider
+                              export belongs to no agent and is left out, counted.
+  --git-range <range>         Instead of a bill, say what was recorded in this
+                              repository's Claude Code sessions between the
+                              earliest author time and the latest commit time of
+                              the range (main..HEAD), run from the repository.
+                              Only sessions that began and ended inside the span
+                              are in the figure; sessions that crossed an edge are
+                              named and counted apart. It is everything spent in
+                              this repository then, not the cost of the change.
+                              Not with --since, --until, --label or an output.
+  --delivery                  With --git-range, also say what local git shows
+                              landed in the same range (commits, pull requests
+                              named by number in a subject, days with a commit)
+                              and divide the figure by each. Counts only: no
+                              name, message or hash is read out. An average over
+                              the span, not what any commit or pull request cost.
+  --otlp-out <file>           Also write the bill as OpenTelemetry metrics (OTLP/HTTP
+                              JSON): per closed UTC day, cost, tokens and calls by
+                              project, model and agent, and what could not be priced
+                              as its own metric. Every cost point says it is
+                              api-equivalent, not what a plan paid. Today, and a day
+                              the --since/--until window cuts, are not points: the
+                              resource says which and what they held. Trazum writes
+                              the file; your pipeline sends it.
+  --prom-out <file>           Also write the same metrics in the Prometheus text
+                              format, for the node exporter's textfile collector:
+                              one series per closed UTC day (its trazum_day label),
+                              no timestamps, nothing pushed.
   --stamp                     Stamp the receipt with the time it was written.
   -o, --out <file>            Write the receipt there instead of stdout.
 
+  With no path, reads every coding agent's own session folders it finds:
+  Claude Code (~/.claude/projects), Codex ($CODEX_HOME/sessions and
+  archived_sessions) and Gemini CLI (~/.gemini/tmp/*/chats), each named on
+  stderr, and adds a By agent table once more than one spent money.
+
   One door. Reads a file or a directory, tells each file's shape from its own
-  text - a Claude Code transcript, OTel spans, a LiteLLM, Helicone or LangSmith
+  text - a Claude Code, Codex or Gemini CLI session, OTel spans, a LiteLLM, Helicone or LangSmith
   export, an Anthropic, OpenAI or OpenRouter report, or a plain usage log -
   converts it with the same converter the dedicated command uses, prices it,
   and ends on the receipt. A file no shape claims is named, not guessed; a
   file two shapes claim is named as ambiguous and left alone; a provider's
   cost report is pointed at reconcile. Each file's line says how many rows
   were left out, and the dedicated from-<shape> command says why.
+
+${bold('OPTIONS FOR weekly')}
+  --until <when>              Where the week ends: a UTC day (2026-11-19, the
+                              whole of it), a timestamp, a relative window or
+                              "now", the default. The week is the seven days
+                              before it, and the week before that is what it
+                              is compared with.
+  --label <name>              The project this usage belongs to, for the
+                              shapes that take one.
+  --notify                    Also show a desktop notification with one line of
+                              it, the bill and its movement, through what the
+                              platform has (as watch --notify does). Said, not
+                              fatal, where there is none.
+  -o, --out <file>            Write the summary there instead of stdout.
+
+  The week in Markdown: the bill, what moved against the week before, and the
+  three changes worth making first. Reads what bill reads, and with no path
+  the coding agents' own session folders. Both weeks are measured, from the
+  same logs and the same price list. The changes are projections and say so,
+  each beside what its workload cost this week; trazum verify is what
+  measures them afterwards. Every dollar amount and percentage is checked
+  against the two weeks' bills before anything is written, and a summary with
+  one that is not there is refused. It sends nothing anywhere: the file is
+  the output, and the GitHub Action is what posts it.
 
 ${bold('OPTIONS FOR from-openrouter')}
   --label <name>              The project this usage belongs to.
@@ -251,6 +404,25 @@ ${bold('OPTIONS FOR from-openrouter')}
   once. What OpenRouter charged is printed beside Trazum's figure and never
   merged into it. Reasoning tokens are counted and not added, because the
   schema does not say whether the completion count already holds them.
+
+${bold('OPTIONS FOR from-ccusage')}
+  --label <name>              The project this usage belongs to.
+  --label-by-project <file>   One label per project as ccusage names it, as a
+                              JSON array of {"project": "…", "label": "name"}.
+                              Exact match; --label is the fallback. ccusage
+                              names projects in claude daily --instances and
+                              in claude session.
+  -o, --out <file>            Write the usage log there instead of stdout.
+
+  The JSON ccusage --json writes (its daily, weekly, monthly and session
+  reports, focused on Claude Code or across every agent it found), read as a
+  usage log: one record for each model on each row, priced from the catalogue.
+  What ccusage charged for the same counts is printed beside, model by model,
+  and never used to price. A row is a day's, week's, month's or session's
+  total, not a call. A project's name, which is a path, is written out only as
+  the label you give it. It reads the file it is given: it does not run
+  ccusage. bill reads the same file and counts its rows as rows; the log
+  written here is read as any other, and its records are counted as calls.
 
 ${bold('OPTIONS FOR from-helicone')}
   -o, --out <file>            Write the usage log there instead of stdout.
@@ -298,6 +470,26 @@ ${bold('OPTIONS FOR from-otel')}
   verdicts read "cannot tell" rather than a guessed one. Non-LLM spans are
   counted and skipped, said on stderr.
 
+${bold('OPTIONS FOR from-codex')}
+  --label <name>              Stamp every record with one label.
+  -o, --out <file>            Write normalized usage instead of stdout.
+
+  Read an explicit Codex rollout file or directory, locally. Corroborated
+  counters only: replayed snapshots collapse, ambiguous usage is excluded.
+  Conversion gaps are reported on stderr. Prices are API equivalents,
+  never your subscription invoice. Prompt content is discarded.
+
+${bold('OPTIONS FOR from-gemini-cli')}
+  --label <name>              Stamp every record with one label.
+  -o, --out <file>            Write normalized usage instead of stdout.
+
+  Read Gemini CLI session files (~/.gemini/tmp/<project>/chats, .jsonl, and
+  the older single-document .json), locally. One record per reply that
+  carried token counts; a reply the recorder rewrote is read once. Reasoning
+  tokens are priced as output and tool results fed back as input, as Google
+  bills them. Prices are API equivalents, not a free-tier or plan invoice.
+  Prompts, replies, thoughts and tool content are discarded.
+
 ${bold('OPTIONS FOR from-claude-code')}
   --label <name>              Stamp every record with one label.
   --label-from-project        Label each record with its transcript's project
@@ -334,6 +526,10 @@ ${bold('OPTIONS FOR receipt')}
                               output. The summary always goes to standard
                               error, so a redirect writes a document and not a
                               document with a summary stapled to the front.
+  --since <when>              The period the receipt covers, as bill takes it:
+  --until <when>              a UTC day, a timestamp, 30d or "now". Calls with
+                              no timestamp are left out and named as an
+                              undated-excluded gap.
   --pricing <file>            Price it with your own card instead of the
                               bundled catalogue.
   --pricing-live              Price it against live rates via OpenRouter.
@@ -363,6 +559,73 @@ ${bold('OPTIONS FOR pulse')}
   Never gates on a first run that never happened: that has no cadence to be
   late against, and never on how far the measurements reach, which is a
   provider reporting on its own schedule rather than a job that failed.
+
+${bold('OPTIONS FOR proactive')}
+  status                      What speaks first, on or off: the status line and
+                              its Stop hook, a scheduled watch, the MCP server.
+                              One line each. It is the default and writes nothing.
+  on                          Offer each one that is off, say which files it
+                              would touch and every line it would add, and write
+                              only after a yes for that item.
+  off                         Remove exactly the lines it added. Nothing else in
+                              those files changes.
+  --only <item,...>           Limit it to statusline, watch or mcp.
+  --dry-run                   Print every file and every line, write nothing.
+                              This is what it does until somebody says yes: not
+                              a terminal and no --yes means a dry run.
+  --yes                       Say yes to every item, without asking.
+  --json                      The report as data. See docs/json-output.md.
+
+  The three things Trazum can say without being asked, each off until somebody
+  wires it by hand. It edits ~/.claude/settings.json, your crontab, and the MCP
+  config of the project it runs in (.mcp.json, .cursor/mcp.json), and nothing
+  else. A file it cannot parse, or a symbolic link, is left alone and named. A
+  status line that is already configured is never replaced. It sends nothing
+  anywhere: all three read files already on this machine.
+
+  It never invents a budget and never fills the store. A watch with no store or
+  no spend limit is "not ready", with the command or the key that would make it
+  ready.
+
+${bold('OPTIONS FOR session-guard')}
+  status                      Whether the hook is in ~/.claude/settings.json, and
+                              at which figures. The default; writes nothing.
+  install                     Add the hook to the UserPromptSubmit and PreToolUse
+                              events. Says the file and every line first, and
+                              writes only after a yes.
+  uninstall                   Remove exactly the hook it added.
+  check                       What the hook runs: reads the session's transcript,
+                              prices it at the bundled catalogue and warns once,
+                              stops (exit code 2) or stays silent. Not for typing.
+  --warn <usd>                Warn once per session at this API-equivalent cost.
+  --stop <usd>                Stop the session at this cost. Must exceed --warn.
+  --on-cannot-tell <policy>   fail-open or fail-closed: what happens when the
+                              cost cannot be told (no transcript, a model with
+                              no price). It never counts the cost as zero.
+  --dry-run, --yes            As for proactive.
+
+  There is no default for the thresholds or the policy: leave one out and the
+  command refuses by name. Every figure is API-equivalent cost, what the usage
+  would cost at the provider's list API prices, not what you were charged.
+  Nothing leaves this machine.
+
+${bold('OPTIONS FOR waste')}
+  <transcript.jsonl>          A Claude Code session's transcript. Its subagents'
+                              transcripts, in the folder beside it, are read too.
+  --min-reads <n>             List a file only if it was read at least n times
+                              (2 or more; default 3). It chooses what is listed,
+                              not what is counted.
+  --claude-md <file>          The CLAUDE.md to size. Without it, the CLAUDE.md in
+                              the directory the session ran in, if there is one.
+                              Only its size in bytes is read, never its content.
+  --mcp-servers <a,b>         The MCP servers that were loaded, when the
+                              transcript does not say. Names only.
+
+  It names a cost and prices it at the bundled catalogue, from this session's
+  own counts: a file read again, an MCP server loaded and never called, a
+  CLAUDE.md carried on every turn. It recommends and edits no file. A cost it
+  cannot compute from what the transcript records is named and not priced.
+  Every figure is API-equivalent cost, not what you were charged.
 
 ${bold('OPTIONS FOR bench')}
   --workload <id>             Run one standard workload instead of all of them.
@@ -406,6 +669,25 @@ ${bold('OPTIONS FOR rules')}
   "Inert" is always said about the corpus. A rule that finds nothing in these
   files has not been shown to find nothing anywhere.
 
+${bold('OPTIONS FOR task')}
+  --id <id> --type <type>      Identify a task and its comparable task type.
+  --criterion <text>          Declare the acceptance criterion before a change.
+  --claude-code <file>        Add an explicit Claude Code task transcript; repeatable.
+  --codex <file>              Add an explicit Codex task transcript; repeatable.
+  --outcome <value>           accepted, rejected or unknown (default unknown).
+  --assessor <label>          Required for a declared accepted or rejected outcome.
+  --policy <id>              baseline (default) or repeat-review-v1.
+  --instructions <file>       Existing local instruction file for apply or revert.
+  -o, --out <new-file>        Create a private report or policy; never overwrite.
+  --json                     Reports and comparisons are already JSON by default.
+  Run task --help for analyze, policy, apply, revert and compare syntax.
+  Sources total at most 400,000 characters. Task success is never inferred.
+
+${bold('OPTIONS FOR filter')}
+  --recovery-dir <directory> Private recovery directory; required for compact/restore.
+  --stats                   Compact only: emit net estimated savings as JSON on stderr.
+  Run trazum filter --help for the opt-in stdin log-filter workflow.
+
 ${bold('OPTIONS FOR feedback')}
   (none)
 
@@ -422,6 +704,10 @@ ${bold('OPTIONS FOR gateway')}
                               What happens when the gateway cannot judge a call:
                               no budget, nothing measured, an unpriced model.
   --port <n> | --socket <p>   Where to listen. Loopback only, always.
+  --metrics-port <n>          Serve what the gateway has counted since it
+                              started, in Prometheus text, at GET /metrics on
+                              this second loopback port. Off unless given. Counts
+                              and list-rate cost only, never a prompt.
   --log <usage.jsonl>         The usage log the limits policy is measured
                               against, read once at start, same flag as
                               serve's, same reason: label and session spend
@@ -652,6 +938,16 @@ ${bold('OPTIONS FOR check')}
                               loud; a list with nothing checkable passes. Budgets apply
                               per file as always; the baseline needs the whole repository
                               and is skipped, and says so.
+  --base <ref>                Also price each changed prompt on that commit and here:
+                              tokens, and its input cost a month at the calls a month
+                              "volumes" states for its label, or a call when none is
+                              stated. Each figure names its price and the day that
+                              price was read. The commit is read from this clone with
+                              git and never fetched; one that is not here is said.
+  --max-monthly-increase-usd <usd>
+                              With --base: fail when the prompts with a stated volume
+                              cost more than this many dollars a month more than on
+                              the base. Off unless given.
 
   Built for CI: exits with code 1 when the prompt busts the budget, so a
   template that grows unchecked breaks the build instead of the bill.
@@ -747,6 +1043,11 @@ ${bold('OPTIONS FOR profile')}
                               file, the one to email to whoever pays the bill.
                               Same figures as --json, caveats rendered as
                               prominently as the totals they qualify.
+  --pdf-out <file>            Also write the report as a PDF, for whoever
+                              signs off the bill and reads attachments rather
+                              than terminals. The HTML report's figures and
+                              caveats, a footer on every page, no font
+                              embedded, a few kilobytes. bill takes it too.
   --csv-shape <shape>         Which table --csv-out writes: slice (default),
                               day, hour, or model-day (one row per day and
                               model, charts the mix moving). One row shape
@@ -773,6 +1074,12 @@ ${bold('OPTIONS FOR profile')}
 ${bold('OPTIONS FOR plan')}
   --min-usd <n>               Leave out actions worth less than n dollars. How
                               many were left out is stated, never silent.
+  --edits                     Add an edit to each prompt file "labels" in
+                              trazum.config.json maps a label to: the safe
+                              rules' text, recorded by hash, written nowhere.
+                              Only files git tracks. No saving is projected.
+  --reorder                   With --edits: move stable blocks ahead of the
+                              first placeholder before trimming.
   -o, --out <file>            Save the plan as dated JSON: the file
                               "trazum verify" will later hold it to.
   --markdown-out <file>       Also write the plan as Markdown, for a CI job
@@ -826,6 +1133,18 @@ ${bold('OPTIONS FOR watch')}
                               because URLs end up in logs and shell history.
   --payload <file>            Evaluate a usage payload you already have,
                               instead of the store.
+  --sessions                  Watch the sessions Claude Code, Codex and Gemini
+                              CLI keep on this machine, the ones \`bill\` reads
+                              with no path, instead of the store. Needs no
+                              setup. Say \`--sessions\` again on every run: it
+                              keeps its own record of what was reported.
+  --notify                    Also show a desktop notification for what newly
+                              crossed: osascript on macOS, notify-send on
+                              Linux, a PowerShell toast on Windows, nothing
+                              installed. It carries the sentence printed here
+                              and nothing more. Off unless asked for; where the
+                              machine has none it says so and the other
+                              transports carry on.
   --json                      The cycle as data: crossings, abstentions, gap.
 
   Evaluates the spend gates from your config, maxUsd, maxDayUsd,
@@ -1001,6 +1320,9 @@ ${bold('CONFIG FILE')}
     labels    { "support-rag": "prompts/support.txt" }: which prompt file each
               usage-log label sends, so "trazum profile" can read the file and
               say why a failing cache fails
+    volumes   { "support-rag": 30000 }: calls a month for a label "labels"
+              maps, so "check --base" can price that prompt a month at a
+              time. A prompt with none is priced per call, and said
     spend     { "maxUsd": 200, "byLabel": { "chat": 40 } }: money budgets for
               "trazum profile", in dollars. A budgeted label with no calls in
               the log is reported as not measured, never as a pass
@@ -1131,6 +1453,14 @@ ${bold('EXAMPLES')}
       'that path is a directory, and this command reads a file. Name the file inside it, or use a command that walks a folder.',
     fileNotReadable: (path) =>
       `${path}: no permission to read it. Check the file's owner and mode, then run this again.`,
+    logIsDirectory: (path) =>
+      `${path} is a directory, and this command reads one usage log. trazum bill ${path} reads every usage log and coding-agent session under it.`,
+    logIsOtherShape: (path, shape, command, billPath) =>
+      `${path} is ${shape} data, not a usage log, so this command would find no calls in it. trazum bill ${billPath} reads it as it is${command === null ? '.' : `, and trazum ${command} ${path} -o usage.jsonl writes a usage log this command reads.`}`,
+    logIsAmbiguous: (path, shapes) =>
+      `${path} is not a usage log, and more than one shape claims it (${shapes}). Convert it with the from- command for the one it is, then point this command at the usage log that writes.`,
+    logIsCostReport: (path) =>
+      `${path} is a provider's cost report, a bill rather than usage, so this command would find no calls in it. Set it beside a receipt with trazum reconcile.`,
     livePricingFailed: (url: string, detail: string) =>
       `Could not load live prices from ${url}: ${detail}. The bundled prices are still there. Drop --pricing-live to use them.`,
     optionNeedsValue: (name) => `Option --${name} needs a value.`,
@@ -1186,6 +1516,9 @@ ${bold('EXAMPLES')}
       'rank tables are twenty-two megabytes and @trazum/core depends on nothing.\n' +
       `  npm install ${packageName}\n` +
       'Or drop --exact-tokens for the estimate, which says how far out it is.',
+    exactTokensNoEncoding: (model, packageName, known) =>
+      `--exact-tokens cannot count ${model} exactly: ${packageName} is installed and holds no rank table for it (it holds ${known}). ` +
+      'Counting it with the nearest table would put the word exact on a guess. Drop --exact-tokens for the estimate, which says how far out it is.',
     checkNeedsMaxTokens: () => 'trazum check needs --max-tokens <n>.',
     evalNeedsCases: () => 'trazum eval needs --cases <file>.',
     unknownExportFormat: (received, allowed) =>
@@ -1195,6 +1528,10 @@ ${bold('EXAMPLES')}
       `Unknown option --${name}. This command accepts: ${allowed}.`,
     unknownFlagDidYouMean: (name, suggestion) =>
       `Unknown option --${name}. Did you mean --${suggestion}?`,
+    extraPositional: (command, limit, given, first) =>
+      `${command} reads ${limit === 1 ? 'one path' : `${limit} paths`} and was given ${given}, so ${first} and`
+      + ' anything after it would be ignored. A shell glob expands to many paths: pass the directory'
+      + ` instead (trazum ${command} logs/), or run once per file.`,
     diffNeedsTwoFiles: () => 'trazum diff needs two files: trazum diff <before> <after>.',
     cannotNegate: (name) => `--no-${name} makes no sense: --${name} takes a value.`,
     noPromptsFound: (directory, extensions) =>
@@ -1278,7 +1615,7 @@ ${bold('EXAMPLES')}
         : `Not scaled to a month: ${days} days is under the week a scaling needs, and being shorter than one weekly cycle multiplies whichever part of the cycle it caught. These figures cover exactly the period measured.`,
     perMonthSaving: (saving, pct) => `saving ${saving}/month (${pct}%)`,
     beyondShortening: () => 'Beyond shortening the prompt',
-    biggestLever: () => 'Start here:',
+    biggestLever: () => 'Start here',
     biggestLeverDetail: (title, amount, times) =>
       // The title keeps its case: lowercasing it turned "Claude Opus 5" into
       // "claude opus 5", which is a product name mangled to fit a sentence.
@@ -1288,7 +1625,7 @@ ${bold('EXAMPLES')}
     diff: () => 'Diff',
     tokensOnlyHeading: (host) => `What this buys on ${host}`,
     tokensOnlyWhy: (host) =>
-      `${host} bills by subscription, so there is no bill to reduce and no monthly figure to print.`,
+      `${host} identifies the tool, not your payment mode. Tokens are shown by default; invoice savings are unknown.`,
     tokensOnlyAsked: () => 'Costs hidden because you asked for tokens only.',
     // `tokens` arrives already formatted for the locale, so the singular is
     // decided on the string rather than on a number that is no longer here.
@@ -1347,6 +1684,7 @@ ${bold('EXAMPLES')}
     diffTooLarge: (lines, max) =>
       `  Diff skipped: ${lines} lines is past the ${max}-line limit, and aligning them would cost more memory than the answer is worth.`,
     wroteTo: (path) => `Optimised prompt written to ${path}`,
+    reportWritten: (path) => `Report written to ${path}.`,
   },
 
   init: {
@@ -1682,6 +2020,9 @@ ${bold('EXAMPLES')}
     },
     pointYourSdk: (where) =>
       `Point your SDK's base URL at ${where} and change nothing else. It speaks the provider's own wire format, so no code changes and no new client.`,
+    badMetricsPort: (given) => `--metrics-port is "${given}". Give a whole number from 0 to 65535: the loopback port Prometheus scrapes.`,
+    metrics: (where) =>
+      `Counts for Prometheus at ${where}/metrics, since this process started: calls, tokens, list-rate cost, refusals and what could not be measured. Nothing is pushed, and no prompt is in it.`,
     credential: () =>
       'Your credential is forwarded untouched and never read, never stored, never logged and never put in a URL. Trazum holds no key here and cannot make a call of its own through this.',
     neverSubstitutes: () =>
@@ -1842,6 +2183,39 @@ ${bold('EXAMPLES')}
       `Nothing above says whether the candidate can do the work. That is an evaluation, not arithmetic: ${routeCommand}`,
   },
 
+  modelPricing: {
+    noFile: () =>
+      'Name the settings file that holds modelPricing: trazum model-pricing <managed-settings.json> --reviewed YYYY-MM-DD',
+    noReviewed: () =>
+      '--reviewed YYYY-MM-DD is required: the date somebody last checked these rates against the contract. An overlay of unknown age is worse than the bundled catalogue, whose age every report prints.',
+    notFound: (file) => `${file} is not a file.`,
+    tooLarge: (file, bytes) => `${file} is larger than ${bytes} bytes, which is more than a settings file holds.`,
+    notJson: (file, detail) => `${file} is not JSON: ${detail}`,
+    skipped: (key, reason, detail) => {
+      switch (reason) {
+        case 'invalid':
+          return `"${key}" is left out: ${detail}. Claude Code drops it too, and keeps the rest.`;
+        case 'zero':
+          return `"${key}" is left out: it holds a rate of zero, and Trazum prices nothing at zero. Calls to it stay at list price here.`;
+        case 'unknown-model':
+          return `"${key}" is not a model the catalogue knows, so nothing is priced from it. If it is a provider or gateway id for a Claude model, add that model's row under the catalogue id.`;
+        case 'duplicate':
+          return `"${key}" is left out: it is the same model as "${detail}", whose row is used. Trazum cannot price one model two ways.`;
+      }
+    },
+    empty: () => 'Nothing in the table reaches a model Trazum prices, so no overlay was written.',
+    summary: (fromRows, fromMultiplier, multiplier) =>
+      `${fromRows} model(s) at the rates in your table${multiplier === undefined ? '' : `, times ${multiplier}`}` +
+      (fromMultiplier > 0 ? `; ${fromMultiplier} other Claude model(s) at list price times ${multiplier}.` : '.'),
+    batch: (models) =>
+      `Batch: the table has no batch rate, so ${models} model(s) keep the catalogue's batch discount on the new input rate.`,
+    fastKept: (models) =>
+      `Fast mode: an overlay cannot carry a fast-mode rate, so these keep the published one, without your table or multiplier: ${models}. Claude Code applies them to fast turns.`,
+    usOnly: (models) =>
+      `US-only inference: no surcharge on a row, as Claude Code applies it: ${models}.`,
+    written: (file, models) => `Wrote an overlay of ${models} model(s) to ${file}. Use it with --pricing ${file}.`,
+  },
+
   ownrate: {
     missing: () =>
       'Both numbers are yours to declare: trazum ownrate --gpu-usd-hour <n> --tokens-per-second <n> [--utilization <0-1>]',
@@ -1860,10 +2234,45 @@ ${bold('EXAMPLES')}
       `${lines} line(s), ${usd} priced. Every figure carries the rate behind it and the date that rate was reviewed.`,
     unpriced: (models, calls) =>
       `${models} model(s) the catalogue does not price, covering ${calls} call(s): named in the receipt's gaps, and kept out of the total rather than costed at zero.`,
+    unpricedRecords: (models, records) =>
+      `${models} model(s) the catalogue does not price, covering ${records} record(s): named in the receipt's gaps, and kept out of the total rather than costed at zero.`,
     unread: (count) => `${count} line(s) of the log could not be read, and the receipt says so.`,
     noClock: () =>
       'The log carries no clock, so the receipt is unbounded in time and states that rather than inventing a period.',
+    undatedExcluded: (calls) =>
+      `${count(calls)} ${calls === 1 ? 'call carries' : 'calls carry'} no timestamp and cannot be placed in this period, so ${calls === 1 ? 'it is' : 'they are'} not in this bill: the total is a floor on the period.`,
+    webSearch: (requests, usd) =>
+      `${count(requests)} web ${requests === 1 ? 'search' : 'searches'}, billed per search on top of the tokens: ${usd} of the total.`,
+    unpricedWebSearch: (requests, models) =>
+      `${count(requests)} web ${requests === 1 ? 'search' : 'searches'} on ${models}, whose price list publishes no per-search fee: left out of the total, which is a floor on ${requests === 1 ? 'it' : 'them'}.`,
     nothingToBill: () => 'Nothing in this log could be priced, so the receipt has no lines.',
+  },
+
+  fromCodex: {
+    noPath: () => 'from-codex needs an explicit rollout file or directory: trazum from-codex ./sessions',
+    notFound: (path) => `Cannot read ${path}`,
+    noFiles: (path) => `No JSONL rollout files in ${path}`,
+    noUsage: () => 'No attributable Codex usage. Inspect the named gaps; no zero-cost log was written.',
+    summary: (files, records, duplicates) => `${files} Codex file(s), ${records} corroborated usage record(s), ${duplicates} repeated snapshot(s) collapsed.`,
+    gaps: (missingModel, unsupported, unparseable) => `Codex gaps: ${missingModel} without model context, ${unsupported} unsupported or uncorroborated snapshots, ${unparseable} unreadable lines. These are not zero-cost calls.`,
+    caveat: () => 'Codex telemetry is priced at catalogue API rates, not your subscription invoice. Restored totals, counter resets and ambiguous deltas are excluded, not guessed.',
+    written: (file) => `Wrote normalized usage to ${file}`,
+  },
+
+  fromGeminiCli: {
+    noPath: () => 'from-gemini-cli needs a session file or a directory: trazum from-gemini-cli ~/.gemini/tmp',
+    notFound: (path) => `Cannot read ${path}`,
+    noFiles: (path) => `No Gemini CLI session files (.jsonl or .json) in ${path}`,
+    noUsage: () => 'No Gemini CLI reply carried token counts. Inspect the named gaps; no zero-cost log was written.',
+    summary: (files, records, repeats) =>
+      `${files} Gemini CLI file(s), ${records} reply record(s) with token counts, ${repeats} rewritten line(s) read once.`,
+    gaps: (missingModel, unsupported, unparseable) =>
+      `Gemini CLI gaps: ${missingModel} reply(ies) without a model, ${unsupported} with impossible token counts, ${unparseable} unreadable line(s). These are not zero-cost calls.`,
+    remainder: (replies) =>
+      `${replies} Gemini CLI reply(ies) from an older recorder kept a total larger than its parts; the remainder is priced as output, the dearer side, rather than dropped.`,
+    caveat: () =>
+      'Gemini CLI sessions are priced at catalogue API rates. On a free tier or a Code Assist plan that is an equivalent, not what you paid. Reasoning tokens are priced as output and tool results fed back as input, as Google bills them.',
+    written: (file) => `Wrote normalized usage to ${file}`,
   },
 
   fromOtel: {
@@ -1890,10 +2299,12 @@ ${bold('EXAMPLES')}
       `${file}: not the JSON a cost report endpoint returns, Anthropic's or OpenAI's. Pass the response body whole.`,
     summary: (computed, billed, difference) =>
       `Trazum computed $${computed.toFixed(2)}; the provider billed $${billed.toFixed(2)}. Difference: $${difference.toFixed(2)}.`,
-    notTokens: (usd) =>
-      `$${usd.toFixed(2)} of that is billed for something no token rate covers: web search, code execution, session usage. Trazum prices tokens and never claimed to cover these.`,
-    batch: (usd) =>
-      `$${usd.toFixed(2)} of it is batch-tier, which from-anthropic leaves out rather than price at a catalogue rate.`,
+    notTokens: (billed, computed) =>
+      `$${billed.toFixed(2)} was billed for something other than tokens: web search, code execution, session usage. Trazum's figure holds $${computed.toFixed(2)} of web searches and nothing else of these, so $${(billed - computed).toFixed(2)} of the difference is charges it never claimed to cover.`,
+    batch: (billed, computed) =>
+      `$${billed.toFixed(2)} was billed at the batch tier; Trazum's figure holds $${computed.toFixed(2)} of batch calls, priced at each model's batch rate. The $${(billed - computed).toFixed(2)} between them is taken out of the difference.`,
+    splitUnknown: () =>
+      'This receipt does not say what its batch calls and web searches cost (no receipt before 2.7.5 does), so the provider\'s whole batch and non-token charges were taken out as if Trazum priced none of them. A receipt made by 2.7.4 did price batch calls, and then the remainder is understated by them: run trazum receipt again and reconcile that.',
     remainder: (usd) =>
       `$${usd.toFixed(2)} is left over, and it is the only figure here worth arguing about: the same standard-tier tokens priced two ways, or usage your log never saw. A negative one means Trazum priced more than you were charged, which is a stale rate in the direction that costs you money.`,
     notAttributable: () =>
@@ -1924,11 +2335,27 @@ ${bold('EXAMPLES')}
     unnamedModel: (count) =>
       `${count} row(s) named no model and are not in the output: the report was not grouped by model, so nothing on the row says what answered. Add group_by[]=model to the request.`,
     nonStandardTier: (count) =>
-      `${count} row(s) were billed at a tier a catalogue rate is not the rate for (batch, priority, flex) and are not in the output. Pricing them from the standard rate would overstate the bill and look right doing it.`,
+      `${count} row(s) were billed at a tier no published rate here prices (priority, flex, or batch on a model with no batch rate) and are not in the output. Pricing them from the standard rate would be a guess nobody can check.`,
+    batchPriced: (count) =>
+      `${count} row(s) ran on the Batch API and are priced at the model's batch rate, half the standard one, as the pricing page publishes it.`,
     tierUnknown: () =>
       'The report never named a service tier, so a batch row and a standard row are indistinguishable here. Everything was read as standard. Add group_by[]=service_tier if any of this usage is batched.',
+    fastPriced: (count) =>
+      `${count} row(s) ran in fast mode and are priced from the model's own fast rate, as a logged response with usage.speed "fast" would be.`,
+    fastUnpriced: (count, models) =>
+      `${count} row(s) ran in fast mode on a model Trazum has no fast rate for (${models}) and are not in the output. The standard rate is well under fast mode's, so pricing them at it would understate the bill.`,
+    speedUnknown: (count) =>
+      `The report never named a speed, and ${count} row(s) are on a model with a fast mode, which bills at a higher rate. They were read as standard. Add group_by[]=speed if any of this usage ran fast.`,
+    usOnly: (count) =>
+      `${count} row(s) ran with inference_geo "us" and are priced at the published 1.1x that US-only inference bills on Claude 4.6 and later.`,
+    usOnlyFloor: (count) =>
+      `${count} row(s) ran with inference_geo "us" on a model Trazum has no US-only multiplier for. They are priced at the global rate, so their figure is a floor.`,
+    geoUnknown: (count) =>
+      `The report never named an inference geography, and ${count} row(s) are on a model that bills US-only inference at 1.1x. They were read as global. Add group_by[]=inference_geo if any workspace pins inference to the US.`,
     webSearch: (count) =>
-      `${count} web search request(s) are in this report and in no line of the output: server tools are billed per request, not per token, so no token rate reaches them.`,
+      `${count} web search(es) ride on their rows and are billed per search, $10 per 1,000 on Claude, on top of the tokens.`,
+    webSearchLeftOut: (count) =>
+      `${count} web search(es) were on rows left out above, so they are in no bill either.`,
     truncated: () =>
       'The report says has_more: true. This is one page of several and a bill built from it is understated. Follow next_page until has_more is false, and convert each page.',
     unparseable: () =>
@@ -1957,15 +2384,21 @@ ${bold('EXAMPLES')}
     unnamedModel: (count) =>
       `${count} row(s) named no model and are not in the output: the report was not grouped by model, so nothing on the row says what answered. Add group_by[]=model to the request.`,
     batch: (count) =>
-      `${count} row(s) were batch jobs and are not in the output: batch is billed at a discount, and pricing it from a catalogue rate would overstate the bill and look right doing it.`,
+      `${count} row(s) were batch jobs on a model Trazum has no batch rate for, and are not in the output: batch is billed at a discount, and pricing it from the standard rate would overstate the bill and look right doing it.`,
+    batchPriced: (count) =>
+      `${count} row(s) were batch jobs and are priced at the model's batch rate, half the standard one, as the pricing page publishes it.`,
     batchUnknown: () =>
       'The report never said whether anything was batch, so a batch row and a standard row are indistinguishable here. Everything was read as standard. Add group_by[]=batch if any of this usage is batched.',
     nonDefaultTier: (count, tiers) =>
-      `${count} row(s) were at a service tier a catalogue rate is not the rate for (${tiers}) and are not in the output. The schema does not list the tiers, so they are named rather than guessed at.`,
+      `${count} row(s) were at a service tier Trazum has no table for on that model (${tiers}) and are not in the output. The standard rate is not that tier's rate, and the schema does not list the tiers, so they are named rather than guessed at.`,
+    serviceTierPriced: (count, tiers) =>
+      `${count} row(s) ran at another service tier (${tiers}) and are priced from that tier's own table, as a logged response naming it would be.`,
     tierUnknown: () =>
       'The report never named a service tier. Everything was read as the default tier. Add group_by[]=service_tier if any of this usage runs on another.',
     mixed: (rows, tokens, cacheWrites) =>
       `${rows} row(s) carried audio or image tokens, which a text rate is not the rate for. Each was reduced to its text part; ${tokens} audio and image token(s) are in no line of the output${cacheWrites > 0 ? `, and ${cacheWrites} cache-write token(s) on those rows were left out too, because the report gives them no modality` : ''}.`,
+    cacheWrite12h: (tokens) =>
+      `${tokens} token(s) were written to the 12-hour cache. No price for that write is published where Trazum can read it, so they stay in the prompt total at the plain input rate: those tokens' figure is a floor.`,
     unsplit: (count) =>
       `${count} row(s) carried audio or image tokens and no text split to reduce them by, and are not in the output. Pricing them at a text rate would be a guess.`,
     truncated: () =>
@@ -1987,11 +2420,80 @@ ${bold('EXAMPLES')}
   },
 
   bill: {
-    noPath: () => 'bill needs a file or a directory to read: trazum bill ~/.claude/projects',
+    noPath: (tried) =>
+      `bill needs a file or a directory to read, and found no Claude Code, Codex or Gemini CLI sessions at ${tried}. Name one: trazum bill ~/.claude/projects, or trazum bill usage.jsonl.`,
+    defaultPathFor: (agent, dir) => `No path given, so reading ${agent}'s own folder: ${dir}`,
+    labelledByProject: (files) =>
+      `${files} session file(s) labelled by their project folder. --label sets one label instead, --no-label-from-project leaves them unlabelled.`,
+    unknownMore: (count) => `${count} more file(s) no shape claims, not guessed at and not in the bill.`,
+    sessionSideFiles: (count) =>
+      `${count} file(s) Claude Code keeps inside its sessions' folders (subagent metadata, workflow journals, long tool output) are not usage, and were passed over.`,
+    shapeSummary: (shape, files, records, leftOut, command) =>
+      `${files} file(s): ${shape}${records === null ? ', read as they are' : `, ${records} record(s)`}${leftOut > 0 ? `, ${leftOut} row(s) left out${command === null ? '.' : `. trazum ${command} on a file says why.`}` : '.'}`,
+    statementHeading: () => 'Your bill',
+    statementTotal: (usd, calls) => `${usd} across ${calls.toLocaleString('en-US')} priced call(s)`,
+    statementTotalRows: (usd, rows) =>
+      `${usd} across ${rows.toLocaleString('en-US')} priced row(s) of a ccusage report, each a period's total for one model and not a call`,
+    statementTotalMixed: (usd, records) =>
+      `${usd} across ${records.toLocaleString('en-US')} priced record(s), calls and ccusage rows together`,
+    statementMixedRows: () =>
+      'Some of these records are rows of a ccusage report, each a day\'s, week\'s, month\'s or session\'s total for one model, so the counts here add calls and rows. ccusage does not count requests.',
+    colProject: () => 'project',
+    colWorkload: () => 'workload',
+    colModel: () => 'model',
+    colAgent: () => 'agent',
+    colPeriod: (unit) => unit,
+    earlierPeriods: (count, unit) => `… and ${count} earlier ${unit}(s)`,
+    periodsUndated: (calls, usd, unit) =>
+      `${usd} from ${calls} call(s) with no timestamp is in the total and in no ${unit}.`,
+    periodHint: (since, until, unit) => `One ${unit} on its own: --since ${since} --until ${until}.`,
+    badBy: (value) => `--by takes day, week or month, not "${value}".`,
+    badAgent: (value, known) => `--agent does not know "${value}". The agents it names are ${known}.`,
+    agentNoRecords: (name, known) =>
+      `--agent ${name} found no record of that agent among what was read. The agents it names are ${known}; a plain log or a provider export belongs to none of them.`,
+    agentOnly: (name, kept, leftOut) =>
+      `--agent: only ${name}'s ${kept} record(s) are billed; ${leftOut} record(s) of other agents or sources are left out.`,
+    badTimezone: (value) => `--timezone does not know "${value}". Name an IANA time zone such as Europe/Madrid or America/New_York.`,
+    timezoneConflict: (flag) =>
+      `--timezone cuts the statement's days in that zone, and ${flag} cuts its days in UTC, so the two would print days that disagree. Leave one of them off.`,
+    zoneLine: (zone) => `Days are cut in ${zone}, not UTC: a bare --since/--until day is a day there, and so is every row above.`,
+    periodHintZone: (zone) => `Add --timezone ${zone} to bill it on the same days.`,
+    zoneReceiptNote: (zone) =>
+      `--timezone ${zone}: the receipt holds instants and no day, so the zone only decides what a bare --since/--until day means.`,
+    colCalls: () => 'calls',
+    colRows: () => 'rows',
+    colRecords: () => 'records',
+    colShare: () => 'share',
+    moreRows: (count) => `… and ${count} more`,
+    colMonth: () => 'month',
+    earlierMonths: (count) => `… and ${count} earlier month(s)`,
+    monthsUndated: (calls, usd) =>
+      `${usd} from ${calls} call(s) with no timestamp is in the total and in no month.`,
+    monthHint: (since, until) => `One month on its own: --since ${since} --until ${until}.`,
+    statementUnpriced: (models, calls) =>
+      `Not in the total: ${calls} call(s) to ${models}, which the catalogue does not price. Named, never counted as $0.`,
+    statementUnpricedRecords: (models, records) =>
+      `Not in the total: ${records} record(s) on ${models}, which the catalogue does not price. Named, never counted as $0, and never priced at ccusage's figure.`,
+    ccusageWindowed: () =>
+      "ccusage's own figures cover the whole report, not the period asked for, so they are not set beside this bill. trazum from-ccusage on the file sets them beside the catalogue's, model by model.",
+    ccusageTimezone: () =>
+      "--timezone cuts the bill's days in that zone, and a row of a ccusage report is already the total of a whole day, week, month or session, with its days cut by ccusage in the zone it ran in, which its JSON does not say. Moved to another zone, a whole row would land on another day or month. Run ccusage with its own --timezone and bill its file without this flag.",
+    ccusageSideFile: (flag) =>
+      `${flag} counts what it bills as calls and splits it by day, and a row of a ccusage report is a period's total, not a call: written from one, it would print a day's or a month's total as one call on one day. So it is not written for a ccusage report. The statement (--table) bills it, and so does the receipt (--receipt), whose calls fields count records.`,
+    ccusageWindowCuts: (rows, startUnknown, report) =>
+      `--since/--until falls inside ${rows} row(s) of this ccusage ${report} report. Each row is the total of a whole ${ccusageUnit(report)} and does not say how it was spread across it, so part of one cannot be billed, and billing all of it or none of it would pass for the period asked. Put --since and --until on the rows' edges, or bill a finer report (ccusage daily --json).${startUnknown > 0 ? ` ${startUnknown} of them are sessions whose report names only their last activity, so whether they began before the edge cannot be told; ccusage claude session --json names the first activity too.` : ''}`,
+    ccusageByCuts: (unit, rows, startUnknown, report) =>
+      `--by ${unit} would split ${rows} row(s) of this ccusage ${report} report across ${unit}s. Each row is the total of a whole ${ccusageUnit(report)} and does not say how it was spread across it, so it cannot be put on one ${unit}. Bill it by a unit its rows fit inside, or bill a finer report (ccusage daily --json).${startUnknown > 0 ? ` ${startUnknown} of them are sessions whose report names only their last activity, so the ${unit} they began in cannot be told.` : ''}`,
+    ccusageMonthsCut: (rows) =>
+      `Not split by month: ${rows} row(s) of the ccusage report run across a month's edge, or are sessions whose start is not known, and a row does not say how it was spread across its span.`,
+    statementUnread: (lines) => `${lines} line(s) could not be read as usage and are not in the total.`,
+    statementNext: () =>
+      'The receipt as data: --receipt, or -o receipt.json. The document for whoever pays: --pdf-out bill.pdf.',
+    statementNextReceipt: () => 'The receipt as data: --receipt, or -o receipt.json.',
     notFound: (path) => `${path}: not found`,
-    noFiles: (path) => `${path}: no .json, .jsonl or .ndjson files under it.`,
-    file: (path, shape, records, leftOut) =>
-      `${path}: ${shape}${records === null ? ', read as it is' : `, ${records} record(s)`}${leftOut > 0 ? `, ${leftOut} row(s) left out. Run trazum from-${shape} on it for the reasons.` : '.'}`,
+    noFiles: (path) => `${path}: no .json, .jsonl, .ndjson or .log files under it, plain or gzipped.`,
+    file: (path, shape, records, leftOut, command) =>
+      `${path}: ${shape}${records === null ? ', read as it is' : `, ${records} record(s)`}${leftOut > 0 ? `, ${leftOut} row(s) left out${command === null ? '.' : `. Run trazum ${command} on it for the reasons.`}` : '.'}`,
     unknown: (path) =>
       `${path}: no shape this tool reads claims it, so it was not guessed at and is not in the bill.`,
     ambiguous: (path, shapes) =>
@@ -2000,9 +2502,67 @@ ${bold('EXAMPLES')}
       `${path}: a provider's cost report, which is a bill rather than usage. Set it beside a receipt with trazum reconcile.`,
     nothingRead: () => 'Nothing here was a usage source this tool reads, so there is nothing to bill.',
     sources: (read, seen) => `${read} of ${seen} file(s) read as usage.`,
+    sendNeedsReceipt: () =>
+      '--send posts the receipt, so it needs --receipt: bill --receipt --send <url>. Nothing else is ever sent.',
+    badSendTarget: (reason, keyVariable) =>
+      reason === 'credentials-in-url'
+        ? '--send: that URL carries credentials. URLs end up in logs, shell history and error messages, so it is refused. The key goes in the environment variable ' + keyVariable + ', and is sent as a bearer header.'
+        : reason === 'insecure-scheme'
+          ? '--send: the URL must be https, except on loopback. A receipt carries your spend figures, and sending them in the clear across a network is a leak you did not ask for.'
+          : reason === 'bad-key'
+            ? `--send: ${keyVariable} holds spaces, control characters or non-ASCII bytes, which cannot be sent as a bearer token. Its value is not shown.`
+            : '--send: that is not a URL this tool can parse.',
+    sendDelivered: (where, status) => `Sent the receipt to ${where} (HTTP ${status}). Nothing else was sent.`,
+    sendFailed: (where, status) =>
+      status === null
+        ? `The receipt was not delivered to ${where}. It is written here as usual; this run exits 3 because the send failed. The error is below, without the request headers.`
+        : `${where} answered HTTP ${status}, so the receipt was not delivered. It is written here as usual; this run exits 3 because the send failed. The response body is below, without the request headers.`,
     pricingLiveHint: (count) =>
-      `${count} unpriced model id(s) are OpenRouter slugs, which the bundled catalogue does not carry. Run again with --pricing-live to price them from OpenRouter's own list.`,
+      `${count} unpriced model id(s) carry a provider prefix, the way OpenRouter and LiteLLM name models, and the bundled catalogue does not carry those. Run again with --pricing-live to price OpenRouter's slugs from its own list.`,
+    apiEquivalent: () =>
+      'Agent sessions (Claude Code, Codex, Gemini CLI) are priced at catalogue API rates. On a subscription you paid the plan, not this API-equivalent estimate; missing telemetry and custom rates can change the result.',
+    partnerUnpriced: (ids) =>
+      `Claude models as Amazon Bedrock or Vertex AI name them: ${ids}. Those platforms set their own prices, which this catalogue does not carry, so the calls stay unpriced rather than billed at Anthropic's. To price them, give each id its own row in a --pricing overlay with the rates from the platform's own page.`,
+    partnerModel: (platform, model) =>
+      `${platform === 'bedrock' ? 'Amazon Bedrock' : 'Vertex AI'}, ${model ?? 'a model this catalogue does not know'}`,
+    prefixedKnown: (ids) =>
+      `${ids}: the model after the slash is priced here under its own name. The prefix is not stripped for you, because the same model through a router can bill differently. If those calls went straight to the provider, log the model without the prefix.`,
+    windowMatchesNothing: (from, to) =>
+      `No call falls inside this period. What was read covers ${from} → ${to}. A period with nothing in it is not a $0 bill: check the dates, or leave --since/--until off to bill everything.`,
+    windowMatchesNothingRows: (from, to, mixed) =>
+      `${mixed ? 'No call and no row of the ccusage report' : 'No row of the ccusage report'} falls inside this period. What was read covers ${from} → ${to}. A period with nothing in it is not a $0 bill: check the dates, or leave --since/--until off to bill everything.`,
     written: (file) => `Wrote ${file}.`,
+    rangeConflict: (flag) =>
+      `--git-range sets the period itself, from the commits, and prints its own statement: it cannot be combined with ${flag}.`,
+    rangeNoGit: () => "could not run git, which --git-range reads the commits' times from.",
+    rangeNoRepository: () => 'This directory is not inside a git repository, so --git-range has no repository to read.',
+    rangeBad: (range) => `git does not know the range "${range}". Name one such as main..HEAD.`,
+    rangeEmpty: (range) => `The range "${range}" holds no commit, so it has no span to sum.`,
+    rangeHeading: (range) => `Recorded in this repository's sessions while ${range} was written`,
+    rangeWindow: (from, to, commits) =>
+      `Span: ${from} to ${to}, from the author and commit times of ${commits} commit(s).`,
+    rangeInside: (usd, calls, sessions) =>
+      `${usd} across ${calls.toLocaleString('en-US')} priced call(s) in ${sessions.toLocaleString('en-US')} session(s) that began and ended inside the span.`,
+    rangeNothingInside: () => 'No session of this project began and ended inside the span.',
+    rangeStraddleHeading: (count) =>
+      `${count} session(s) began before the span or went on after it. Counted apart, not in the figure above:`,
+    rangeStraddleRow: (session, from, to, insideUsd, insideCalls, outsideUsd, outsideCalls) =>
+      `  ${session}  ${from} to ${to}: ${insideUsd} (${insideCalls} call(s)) inside the span, ${outsideUsd} (${outsideCalls} call(s)) outside it.`,
+    rangeNoStraddle: () => 'No session crossed either edge of the span.',
+    rangeMeaning: () =>
+      'This is everything recorded in this repository during that span. It is not the cost of the change: other work in the same repository is in it, and work for the change done anywhere else is not.',
+    rangeLeftOut: (outsideCalls, otherProjects, otherSources, undated) =>
+      `Left out: ${outsideCalls} call(s) of sessions wholly outside the span, ${otherProjects} record(s) of other projects, ${otherSources} record(s) from sources with no project folder to match (Codex, Gemini CLI, logs), ${undated} call(s) with no timestamp.`,
+    rangeUnpriced: (calls) =>
+      `Not in the figure: ${calls} call(s) to models the catalogue does not price. Named, never counted as $0.`,
+    deliveryNeedsRange: () => '--delivery sets the spend of a range of commits beside what git shows landed in it, so it needs --git-range.',
+    rangeDelivered: (commits, merges, pullRequests, days) =>
+      `Landed in the same range, from local git: ${commits.toLocaleString('en-US')} commit(s), ${merges.toLocaleString('en-US')} of them merge commits; ${pullRequests.toLocaleString('en-US')} pull request(s) named by number in a subject; ${days.toLocaleString('en-US')} UTC day(s) with a commit. A pull request merged by rebase names no number, so that count can be low.`,
+    rangeDividedBy: (perCommit, perPullRequest, perDay) =>
+      `The figure above divided by each count: ${perCommit ?? 'no figure'} per commit, ${perPullRequest ?? 'no figure (no pull request is named)'} per pull request, ${perDay ?? 'no figure'} per day. Two numbers over one span, not what any commit, pull request or day cost.`,
+    rangeDividedNothing: () => 'No session began and ended inside the span, so there is no figure to divide by these counts.',
+    rangeNoProject: () =>
+      "No session read belongs to this repository's project folder. Claude Code names that folder after the repository's absolute path, so read the folder that holds it (trazum bill ~/.claude/projects --git-range main..HEAD) from the repository's own root. A session started in a subdirectory or a worktree sits in a folder of another name and is not matched.",
   },
 
   fromOpenrouter: {
@@ -2033,6 +2593,70 @@ ${bold('EXAMPLES')}
     rulesEmpty: (file) =>
       `${file}: no rules in it. You passed --label-by-workspace to narrow something, and an empty file would silently narrow nothing.`,
     written: (file) => `Wrote ${file}.`,
+  },
+
+  fromCcusage: {
+    noPath: () =>
+      'from-ccusage needs the JSON ccusage wrote: ccusage daily --json > ccusage.json, then trazum from-ccusage ccusage.json. It does not run ccusage.',
+    notFound: (path) => `${path}: not found`,
+    unparseable: () =>
+      'That is not a report ccusage --json writes: no daily, weekly, monthly, session or projects rows in it. Pass the whole file ccusage printed.',
+    written: (file) => `Wrote ${file}.`,
+    summary: (report, rows, records) =>
+      `${rows} ${report === 'session' ? 'session' : report === 'daily' ? 'day' : report === 'weekly' ? 'week' : 'month'} row(s) read from ccusage's ${report} report, ${records} record(s) written, one for each model on each row. A row is a total, not a call: ccusage's report does not count requests, so every record says requests: null.`,
+    unified: (agents) =>
+      `The report is ccusage's across every agent it found (${agents === '' ? 'none named' : agents}). Its rows were read as they are, and a model is priced by its own name whichever agent ran it.`,
+    sectionsLeftAside: (report, others) =>
+      `The file also holds ccusage's ${others} report(s). Only the ${report} one was read: they are the same usage cut another way, and adding them would count it twice.`,
+    sessionsAcrossDays: (count) =>
+      `${count} session row(s) ran across more than one UTC day. Each is dated at its last activity, so a day or a month splits on it where it ended; ccusage's daily report is the one to bill days by.`,
+    unnamedModel: (count) =>
+      `${count} model breakdown(s) named no model and are not in the output: nothing on them says what answered.`,
+    unreadable: (count) =>
+      `${count} model breakdown(s) carried a token count that is not a whole number and are not in the output.`,
+    noBreakdown: (count) =>
+      `${count} row(s) carried tokens and no modelBreakdowns, so nothing says which model they belong to. They are not in the output.`,
+    undated: (count) =>
+      `${count} row(s) carried no day, week, month or last activity that could be read and are not in the output.`,
+    fastUnpriced: (count, models) =>
+      `${count} breakdown(s) ran in fast mode (${models}) on a model the catalogue has no fast rate for. Left out rather than priced at the standard rate, which would put them well under their cost.`,
+    unsplitTokens: (tokens) =>
+      `${tokens} token(s) are in ccusage's totalTokens and in none of the four counts, so their kind is not known. Counted here and not priced.`,
+    writeTtlUnsplit: (count) =>
+      `${count} record(s) carry cache writes with no cacheCreation1hTokens, so their lifetime is not known and the 5-minute rate is assumed. The bill says which.`,
+    labelledByProject: (count) => `${count} row(s) took their label from the project mapping.`,
+    unruledProject: (count) =>
+      `${count} row(s) named a project no rule names. They keep --label if you gave one and are unlabelled if you did not; the project's name is not written out.`,
+    projectNotGrouped: () =>
+      'A project mapping was given and no row named a project, so the split you asked for was not made. ccusage names projects in claude daily --instances and in claude session.',
+    notCarried: () =>
+      "ccusage's report does not carry US-only inference or web searches, which Claude Code's own sessions record and Anthropic bills. Priced from this report, those are a floor; trazum bill on the sessions themselves has them.",
+    logCountsCalls: () =>
+      "The log written here is read by every command as any other usage log: its records are priced as rows that sum requests, and counted as calls, the way the rows of Anthropic's usage report are. Nothing refuses --timezone, --since, --until or --by on it either, so they can move a row to another day or cut it at a window's edge. trazum bill on the ccusage file itself counts them as rows and refuses what would move or cut one.",
+    comparisonHeading: () => "ccusage's figure and the catalogue's, for the same counts:",
+    colModel: () => 'model, as ccusage names it',
+    colCcusage: () => 'ccusage',
+    colTrazum: (reviewed) => (reviewed === '' ? 'Trazum catalogue' : `Trazum catalogue, read ${reviewed}`),
+    colDifference: () => 'difference',
+    noFigure: () => 'no figure',
+    unpriced: () => 'not priced',
+    same: () => 'same',
+    ceiling: (model, ceiling, floor) =>
+      `${model}: ${ceiling} is the dearer of two rates. Its rows sum requests and the model is priced by each request's prompt length, which a total does not give; at the cheaper rate the same tokens come to ${floor}, and ccusage, which read each request, priced them one by one.`,
+    trazumUnpriced: (models) =>
+      `${models}: not in the catalogue, because no provider page that was read prices it. Left out of the bill and named, never priced at ccusage's figure.`,
+    ccusageUnpriced: (models) => `${models}: ccusage says it had no price for some of these rows.`,
+    allAgree: (models, reviewed) =>
+      `ccusage's figure and the catalogue's${reviewed === '' ? '' : ` (read ${reviewed})`} agree on all ${models} model(s) in the report.`,
+    othersAgree: (models) => `The other ${models} model(s) agree.`,
+    sources: () =>
+      "ccusage's figures are ccusage's own, from the prices it carries or fetches: LiteLLM's file first, then its own table and models.dev's, and any override in your ccusage config. The catalogue's are read from each provider's page on the date shown, and are the ones a bill of this file prints. ccusage's are set beside them and never used to price.",
+    rulesUnreadable: (file) =>
+      `${file}: not readable as a project mapping. It is a JSON array of {"project": "<the project as ccusage names it>", "label": "name"}.`,
+    ruleBad: (file, at) =>
+      `${file}: entry ${at} is not a rule. Each needs a "project" and a "label", both non-empty strings.`,
+    rulesEmpty: (file) =>
+      `${file}: no rules in it. You passed --label-by-project to narrow something, and an empty file would silently narrow nothing.`,
   },
 
   fromHelicone: {
@@ -2102,7 +2726,7 @@ ${bold('EXAMPLES')}
     collapsed: (lines) => `${lines} extra line(s) of already-counted calls collapsed: one API call is written as one line per content block, and counting each line would overbill.`,
     streamed: (count) => `${count} call(s) were written while still streaming; the final line's counts stood.`,
     disagreements: (count) => `${count} call(s) had lines that disagreed beyond streaming growth: a count shrank, or another field changed. The last line stood, but that is a finding: worth a look at the transcript.`,
-    noRequestId: (count) => `${count} call(s) carried no request id, so nothing could be collapsed against them; each is priced as recorded.`,
+    noRequestId: (count) => `${count} call(s) carried neither a request id nor a message id, so nothing could be collapsed against them; each is priced as recorded.`,
     synthetic: (count) => `${count} turn(s) Claude Code wrote itself (model "<synthetic>") are not in the output: no provider ever billed them, so they are not calls.`,
     labelled: () => 'Labelled by project folder. Pass --no-label-from-project to leave the label off, or --label <name> to set one.',
     skipped: (other, unparseable, withoutUsage) => `Passed over: ${other} non-assistant line(s) (the transcript's other business), ${unparseable} unparseable, ${withoutUsage} assistant line(s) without usage.`,
@@ -2159,6 +2783,220 @@ ${bold('EXAMPLES')}
       'Measured from this log alone, priced record by record. The store\'s provider-billed monthly standing is a different measurement, "trazum store" prints it, and the two are never merged into one figure.',
     noLog: () => 'position needs a usage log: trazum position usage.jsonl',
   },
+  weekly: {
+    heading: (firstDay, lastDay) => `Trazum, the week of ${firstDay} to ${lastDay}`,
+    billHeading: () => 'The bill',
+    billTotal: (usd, calls) => `**${usd}** over ${calls} ${calls === '1' ? 'call' : 'calls'}, measured from the logs and priced with the catalogue's own rates.`,
+    noCalls: (firstDay, lastDay) =>
+      `No call in the logs falls between ${firstDay} and ${lastDay}, so there is no bill to state for it. That is not a bill of nothing: either nothing ran, or what ran was not written to a log this was given.`,
+    colModel: () => 'Model',
+    colCalls: () => 'Calls',
+    colUsd: () => 'USD',
+    moreModels: (count) => `${count} more models, smaller than these.`,
+    unpriced: (models, calls) =>
+      `Calls on models the catalogue cannot price: ${calls} (${models}). They are not in the bill above, which is therefore a floor.`,
+    undated: (count) =>
+      `Calls with no timestamp: ${count}. They cannot be placed in any week and are left out, not guessed into this one.`,
+    movedHeading: (firstDay, lastDay) => `Against the week before (${firstDay} to ${lastDay})`,
+    noWeekBefore: () =>
+      'No call in the logs falls in the week before, so there is nothing to compare with. A percentage of nothing is not printed.',
+    ccusageRows: () =>
+      'weekly bills the seven days before --until and counts calls, and a row of a ccusage report is the total of a whole day, week, month or session, not a call: the week would cut rows at its edges and count them as calls. So weekly does not read a ccusage report. trazum bill on the file bills it.',
+    moved: (delta, pct, now, before, calls) =>
+      `The bill moved ${delta}${pct === null ? '' : ` (${pct})`} against the week before: ${now} now, ${before} then, over ${calls} ${calls === '1' ? 'call' : 'calls'}. Both are measured.`,
+    unchanged: (now, before) => `The week cost the same as the week before: ${now} now, ${before} then. Both are measured.`,
+    moversHeading: () => 'What moved most, by model:',
+    mover: (model, before, now, delta) => `${model}: ${before} then, ${now} now (${delta})`,
+    changesHeading: () => 'Three changes to make first',
+    noChanges: () =>
+      "Nothing in this week's calls gives a change to propose: no cheaper model that fits, no batchable call, no settled cache loss and no truncation retry.",
+    projected: (usd) => `${usd} projected saving on this week's calls. Projected, not measured: it has not happened.`,
+    stake: (usd) => `${usd} already spent on this problem this week. Measured, not projected.`,
+    measuredBefore: (usd, calls) => `Measured before the change: this workload on this model cost ${usd} over ${calls} ${calls === '1' ? 'call' : 'calls'} this week.`,
+    moreChanges: (count) => `${count} more changes are in the plan and are smaller than these.`,
+    verifyHow: () =>
+      'How each will be checked: `trazum plan <log> --out plan.json` before changing anything, then `trazum verify plan.json --against <the newer log>` after. It says for each action whether the change arrived, did not arrive, or cannot be told, and what the bill did. Until then a projected saving is a projection.',
+    footer: () =>
+      'Written by `trazum weekly` from logs on the machine that ran it. Nothing was sent anywhere to produce it, and no model was called.',
+    strayFigures: (figures) =>
+      `The summary was not written: it holds ${figures}, which is in neither week's bill. A figure nobody can find in the bill is not printed.`,
+    wrote: (path) => `Weekly summary written to ${path}.`,
+    notifyUnavailable: (command) => `--notify asked for a desktop notification, and this machine has no ${command}, so none was sent. The summary is written all the same.`,
+    notifyFailed: (command, why) => `--notify: ${command} refused (${why}), so no notification was shown. The summary is written all the same.`,
+    headline: (usd, calls, delta, pct) =>
+      `Trazum, this week: ${usd} over ${calls} ${calls === '1' ? 'call' : 'calls'}${delta === null ? '' : `, ${delta}${pct === null ? '' : ` (${pct})`} against the week before`}.`,
+  },
+  proactive: {
+    heading: () => 'Trazum, speaking first',
+    item: { statusline: 'status line', watch: 'watch', mcp: 'MCP server' },
+    verdict: { on: 'on', off: 'off', 'not-ready': 'not ready', 'not-available': 'not available', 'could-not-tell': 'could not tell' },
+    reason: {
+      'statusline.on': (p) => `The status line and its Stop hook are in ${p.file}.`,
+      'statusline.off': (p) => `Not in ${p.file}. Turning it on adds a status line, and a Stop hook that refreshes it after each turn.`,
+      'statusline.partial': (p) =>
+        `${p.file} has part of it: the ${p.missing === 'hook' ? 'Stop hook' : 'status line'} is missing. Turning it on adds that part.`,
+      'statusline.stale': (p) => `The entries in ${p.file} point at a script or a CLI that is no longer there. Turning it on repairs them.`,
+      'statusline.windows': () => 'The status line is a bash script, and there is no Windows form of it yet.',
+      'statusline.noClaude': (p) => `${p.dir} does not exist: Claude Code has not run on this machine, so there is no settings file to add to.`,
+      'statusline.foreign': (p) =>
+        `${p.file} already has a status line (${p.command}). It is left alone. To switch by hand, follow plugin/README.md.`,
+      'watch.on': (p) => `Scheduled in your crontab for ${p.project} (${p.schedule}), reading the store and the budget there.`,
+      'watch.off': (p) => `Not scheduled for ${p.project}. Turning it on adds one crontab line that runs "trazum watch --once" there every hour.`,
+      'watch.stale': (p) => `The crontab line for ${p.project} points at a CLI that is no longer there. Turning it on repairs it.`,
+      'watch.windows': () => 'Scheduling here is cron, and Windows has none. docs/running.md has the Task Scheduler line to run by hand.',
+      'watch.noCrontab': () => 'There is no crontab program on this machine, so nothing can be scheduled here.',
+      'watch.crontabError': (p) => `"crontab -l" failed: ${p.why}`,
+      'watch.configError': (p) => `trazum.config.json could not be read: ${p.why}`,
+      'watch.noStore': () => 'The store has nothing in it. Fill it first with "trazum connect <provider> --store".',
+      'watch.noBudget': (p) =>
+        `A budget is a policy, so none is written for you.${p.measured === '' ? '' : ` The store holds ${p.measured} measured.`} Set spend.maxUsd, spend.maxDayUsd or spend.maxCacheLossUsd in trazum.config.json to a limit you choose.`,
+      'watch.noStoreNoBudget': () =>
+        'Needs a store with something in it ("trazum connect <provider> --store") and a limit you choose (spend.maxUsd, spend.maxDayUsd or spend.maxCacheLossUsd in trazum.config.json).',
+      'watch.scheduledNotReady': (p) =>
+        `Scheduled for ${p.project}, but every run refuses until the store has something in it and trazum.config.json has a spend limit. It is not watching yet.`,
+      'watch.otherProjects': (p) => `${p.count} more managed crontab line(s) for other projects stay as they are. Run this in each of those projects to remove them.`,
+      'mcp.on': (p) => `The trazum server is in ${p.files}.`,
+      'mcp.off': (p) => `Turning it on adds the trazum server to ${p.files}.`,
+      'mcp.noClient': (p) => `No .mcp.json and no .cursor folder in ${p.dir}, so there is no client config here to add to.`,
+      'mcp.noClientClaude': (p) =>
+        `No .mcp.json in ${p.dir}. Claude Code takes the server through its plugin; run these yourself: claude plugin marketplace add TrazumAPP/Trazum, then claude plugin install trazum@trazum.`,
+      'mcp.other': (p) => `${p.file} already has a trazum entry that is not the one this writes. Left alone.`,
+      'mcp.changed': (p) => `${p.file} has a trazum entry this command added and somebody has changed since. Left alone.`,
+      'mcp.notAdded': (p) => `${p.file} already has exactly this entry, put there by hand. It stays when this is turned off.`,
+      'cli.unstable': (p) =>
+        `The CLI at ${p.path} will not be there tomorrow: a one-off npx run, or the file is gone. Install it where it stays (npm install -g @trazum/cli) and run this again.`,
+      'cli.unsafe': (p) => `The path ${p.path} has a quote, a percent sign or a newline in it, and cannot be written safely into a shell line or a crontab.`,
+      'cli.notExecutable': (p) =>
+        `The CLI at ${p.path} is not executable, and the Stop hook starts it by its path: the status line would never have a figure. Make it executable (chmod +x) or install the CLI (npm install -g @trazum/cli), and run this again.`,
+      'file.unparseable': (p) => `${p.file} could not be parsed as JSON (${p.why}). Left alone.`,
+      'file.symlink': (p) => `${p.file} is a symbolic link. Left alone: edit the file it points to by hand.`,
+      'file.shape': (p) => `${p.file} has a ${p.key} that is not the kind of value expected. Left alone.`,
+      'file.notExact': (p) =>
+        `${p.file} is JSON, but writing it back would change a value, a key or an escape in it (a duplicate key, for one). Left alone, so that nothing else in it changes.`,
+      'file.reformat': (p) => `${p.file} lays out some lines differently from what this writes (inline arrays, say). Its spacing and line breaks are normalised when it is written; every key and value stays.`,
+      'file.unreadable': (p) => `${p.file} could not be read: ${p.why}.`,
+      'file.outside': (p) => `${p.file} resolves outside the directory it belongs to. Left alone.`,
+      'write.not-allowed': (p) => `Refused to write ${p.file}: it is not one of the files this command may touch (${p.allowed}).`,
+      'write.symlink': (p) => `Refused to write ${p.file}: it is a symbolic link.`,
+      'write.outside': (p) => `Refused to write ${p.file}: it resolves outside the directory it belongs to.`,
+      'write.changed': (p) => `${p.file} changed while this ran. Nothing was written to it. Run it again.`,
+      'write.unreadable': (p) => `${p.file} could not be read again just before writing, so nothing was written to it. Run it again.`,
+      'write.partial': (p) =>
+        `A write failed part way, and what had already been written could not be put back: ${p.files}. Nothing records these as written by this command, so look at them by hand.`,
+      'write.failed': (p) => `Could not write: ${p.why}.`,
+      'statusline.scriptChanged': (p) =>
+        `The file at ${p.script} is not the script this command wrote: it was changed, or it is somebody's own. It is left as it is, and nothing is written over it. Move it away and run this again to install the status line.`,
+    },
+    unknownAction: (given) => `Unknown action "${given}". Use: trazum proactive [status|on|off].`,
+    unknownItem: (given, allowed) => `Unknown item "${given}" in --only. The items are: ${allowed}.`,
+    wouldTurnOn: (item) => `${item}: would write`,
+    wouldTurnOff: (item) => `${item}: would remove`,
+    nothingToChange: (item) => `${item}: nothing to change.`,
+    dryRunAsked: () => 'Dry run: nothing was written.',
+    dryRunNoTerminal: () =>
+      'This is not a terminal and --yes was not given, so it is a dry run: nothing was written. Run it in a terminal to be asked about each item, or pass --yes to say yes to all of them.',
+    askOn: (item, files) => `Write the ${item} (${files})? [y/N] `,
+    askOff: (item, files) => `Remove the ${item} (${files})? [y/N] `,
+    didTurnOn: (item) => `${item}: wrote`,
+    didTurnOff: (item) => `${item}: removed`,
+    declined: (item) => `${item}: not written, you said no.`,
+    failed: (item, reason) => `${item}: not written. ${reason}`,
+    backupNote: (suffix) =>
+      `The first time a file you own changes, a copy of it is kept beside it as <name>${suffix}. It is never replaced.`,
+    crontab: () => 'your crontab',
+  },
+
+  sessionGuard: {
+    unknownAction: (given) => `Unknown action "${given}". Use: trazum session-guard [status|install|uninstall].`,
+    refusedMissing: (flags) =>
+      `Not set: ${flags}. There is no default for the two dollar thresholds or for what to do when the cost cannot be told: each is your decision, and a guard that picked one would have made it for you. Example: trazum session-guard install --warn 5 --stop 15 --on-cannot-tell fail-open`,
+    refusedAmount: (flag, given) => `${flag} needs an amount in US dollars greater than zero, and "${given}" is not one.`,
+    refusedPolicy: (given, allowed) => `--on-cannot-tell is "${given}". It has to be one of: ${allowed}. fail-open lets the work go on when the cost cannot be told, and fail-closed stops it.`,
+    refusedWarnNotBelowStop: () => '--warn has to be less than --stop, or the warning could never be seen before the stop.',
+    refusedFlag: (flag) =>
+      `${flag} is not accepted here. The guard prices the session at the catalogue bundled with this version and reads only files already on this machine.`,
+    warn: (usd, warnUsd, stopUsd, atLeast) =>
+      `Trazum: this session has reached ${atLeast ? 'at least ' : ''}${usd} in API-equivalent cost. Your warning figure is ${warnUsd} and it stops at ${stopUsd}. API-equivalent is what this usage would cost at the provider's list API prices, not what you were charged.${atLeast ? ' Some calls are on a model Trazum has no price for, so the true figure is higher.' : ''} This is said once per session.`,
+    block: (usd, stopUsd, atLeast) =>
+      `Trazum: stopped. This session has reached ${atLeast ? 'at least ' : ''}${usd} in API-equivalent cost, at or over your stop figure of ${stopUsd}. API-equivalent is what this usage would cost at the provider's list API prices, not what you were charged. To go on, raise the figure: trazum session-guard install --warn <usd> --stop <usd> --on-cannot-tell <fail-open|fail-closed>.`,
+    cannotTellOpen: (why) =>
+      `Trazum could not tell what this session costs: ${why}. Your policy is fail-open, so the work goes on and this guard stops nothing. It did not count the cost as zero. This is said once per session.`,
+    cannotTellClosed: (why) =>
+      `Trazum: stopped, because it could not tell what this session costs: ${why}. Your policy is fail-closed. It did not count the cost as zero. To go on, fix the cause, or change the policy with trazum session-guard install.`,
+    cause: {
+      'no-transcript': () => 'Claude Code gave no transcript to read',
+      unreadable: () => 'the transcript could not be read',
+      unparseable: () => 'the transcript has lines and none of them could be read as usage',
+      skipped: () => 'part of the transcript could not be read as a usage record',
+    },
+    unpriced: (models) => `the catalogue has no price for ${models}`,
+    settingsShape: (file, key) => `${file} has a "${key}" that is not the shape Claude Code reads, so it is left alone.`,
+    wouldInstall: () => 'session guard: would write',
+    wouldUninstall: () => 'session guard: would remove',
+    askInstall: (file) => `Write the session guard hook (${file})? [y/N] `,
+    askUninstall: (file) => `Remove the session guard hook (${file})? [y/N] `,
+    didInstall: (file) => `session guard: wrote ${file}`,
+    didUninstall: (file) => `session guard: removed from ${file}`,
+    declined: () => 'session guard: not written, you said no.',
+    nothingToUninstall: () => 'session guard: nothing to remove.',
+    alreadyInstalled: (file) => `session guard: already as asked in ${file}, nothing to change.`,
+    dryRun: () => 'Dry run: nothing was written.',
+    dryRunNoTerminal: () =>
+      'This is not a terminal and --yes was not given, so it is a dry run: nothing was written. Run it in a terminal to be asked, or pass --yes.',
+    failed: (reason) => `session guard: not written. ${reason}`,
+    statusOn: (file, warnUsd, stopUsd, policy) =>
+      `on in ${file}: warns at ${warnUsd}, stops at ${stopUsd} of API-equivalent cost, and when the cost cannot be told it is ${policy}.`,
+    statusOff: (file) => `off: no session guard hook in ${file}.`,
+    statusPartial: (file) => `partly on: ${file} has the hook on one of the two events and not the other. Run install again to complete it.`,
+    apiEquivalent: () => "Every figure is API-equivalent cost: the usage at the provider's list API prices, not what you were charged.",
+    windows: () => 'The session guard hook is written as a shell command and is not available on Windows.',
+    noClaude: (dir) => `${dir} is not there, so Claude Code does not look installed for this user. Nothing was written.`,
+  },
+
+  waste: {
+    refusedFlag: (flag) =>
+      `${flag} is not accepted here. waste prices at the catalogue bundled with this version and reads only files already on this machine.`,
+    noPath: () => 'Name the session transcript to read. Example: trazum waste <session>.jsonl',
+    notFound: (path) => `${path} is not a file.`,
+    unreadable: (path) => `${path}, or a transcript of its subagents, could not be read.`,
+    minReadsBad: (given) => `--min-reads needs a whole number of 2 or more, and "${given}" is not one: a file read once has not been read again.`,
+    cannotTell: () =>
+      'Cannot tell: the transcript could not be paired with its usage line for line, and pairing a tool call with the wrong prompt would price the wrong thing. Nothing was computed. Run trazum from-claude-code on it to see what it reads as.',
+    heading: (calls, threads) => `Waste in this session: ${plural(calls, 'call')} in ${plural(threads, 'thread')}`,
+    apiEquivalent: (reviewed) =>
+      `Every figure is API-equivalent cost at the bundled catalogue, last reviewed ${reviewed}: not what you were charged. A saving is a lower bound worked out from this session's own counts.`,
+    unpriced: (models) => `No price in the catalogue for ${models}: those calls are left out of every figure, so each is a floor.`,
+    readsHeading: () => 'The same file read again',
+    readsNone: (minReads) => `No file was read ${minReads} or more times with nothing changing it in between.`,
+    readLine: (reads, repeats, measured, tokens, usd) =>
+      `read ${reads} times, ${plural(repeats, 'repeat')} of the same range with no edit between. ${
+        usd === null
+          ? 'Not priced: the calls that repeated it also made other tool calls, so the growth cannot be split.'
+          : `${measured} measured, ${tokens.toLocaleString('en-US')} tokens added to the context and carried on every later call: ${usd}.`
+      }`,
+    readsOmitted: (count) => `${plural(count, 'more file')} read again and not listed (under --min-reads, or past the 20 listed).`,
+    readsTotal: (usd, measured, repeats) =>
+      `Together: ${usd} for the ${measured} of ${repeats} repeats that could be measured.`,
+    readsUnmeasured: (repeats) => `${plural(repeats, 'repeat')} found and none could be priced from the counts.`,
+    mcpHeading: () => 'MCP servers loaded and never called',
+    mcpNoList: () =>
+      'Cannot tell which servers were loaded: this transcript records no list. Name them with --mcp-servers <a,b> and it will say which were never called.',
+    mcpAllCalled: (loaded) => `${plural(loaded, 'server')} loaded, and every one was called at least once.`,
+    mcpSummary: (loaded, called, source) =>
+      `${plural(loaded, 'server')} loaded${source === 'flag' ? ' (as you named them)' : ''}, ${called} called.`,
+    mcpUnused: (server, tools) => `${server}: never called${tools === null ? '' : `, ${plural(tools, 'tool')} loaded`}`,
+    mcpNotPriced: () =>
+      "Not priced: what a server's tool definitions cost is not in the transcript, and where tools are deferred their definitions are not sent until asked for. A number here would be invented.",
+    claudeHeading: () => 'A CLAUDE.md carried on every turn',
+    claudeNone: (path) =>
+      path === ''
+        ? 'No CLAUDE.md to size: the transcript names no directory. Pass --claude-md <file>.'
+        : `No CLAUDE.md at ${path}. Pass --claude-md <file> to size another.`,
+    claudeLine: (bytes, tokens, calls, usd, low, high, bandPct) =>
+      `${plural(bytes, 'byte')}, about ${tokens.toLocaleString('en-US')} tokens, on ${plural(calls, 'call')} of the main thread: ${usd} (${low} to ${high}). Estimated: the transcript does not record its size, so tokens are bytes over the estimator's divisor, within its published band of ${bandPct}%. Only the file's size was read.`,
+    nothingChanged: () => 'Nothing was changed. This command recommends and edits no file.',
+  },
+
   pulse: {
     heading: () => 'Did the things that are supposed to run, run?',
     kind: (kind) => {
@@ -2190,6 +3028,7 @@ ${bold('EXAMPLES')}
     noSessions: () => 'No record carried a session, so conversation growth and per-conversation costs are not in this report.',
     byLabelHeading: () => 'By workload',
     byModelHeading: () => 'By model',
+    byMonthHeading: () => 'By month',
     findingsHeading: () => 'What would move this bill',
     colLabel: () => 'workload',
     colModel: () => 'model',
@@ -2205,6 +3044,11 @@ ${bold('EXAMPLES')}
     footer: () =>
       'Generated by trazum from a usage log, offline. Every figure derives from that log and the pricing table the run named; nothing here was sent anywhere to be computed.',
     written: (path) => `HTML report written to ${path}.`,
+  },
+
+  pdf: {
+    page: (current, total) => `page ${current} of ${total}`,
+    written: (path) => `PDF report written to ${path}.`,
   },
 
   schema: {
@@ -2244,8 +3088,8 @@ ${bold('EXAMPLES')}
 
   where: {
     hostHeading: () => 'Running inside',
-    subscription: (host) =>
-      `${host} bills by subscription, not by the token. A monthly saving below is arithmetic about tokens, not money you get back, what you gain is context window and rate-limit headroom.`,
+    billingUnknown: (host) =>
+      `${host} identifies the execution host only. Payment mode is unknown; token prices do not establish invoice savings.`,
     noTarget: () => 'Pass a source file to see which provider its prompts are sent to.',
     sourceHeading: (path) => `Prompts in ${path} go to`,
     conflict: () => 'Cannot tell: the file names more than one provider.',
@@ -2605,6 +3449,47 @@ ${bold('EXAMPLES')}
     exactCountsCost: (files) =>
       `Counting ${files} ${files === 1 ? 'file' : 'files'} through the API, one call each. This takes a moment.`,
   },
+  againstBase: {
+    heading: (ref, sha) => `Against the base, ${ref} at ${sha}`,
+    columnTokens: () => 'Tokens, base → head',
+    columnCalls: () => 'Calls a month',
+    columnBase: () => 'Base',
+    columnHead: () => 'Head',
+    columnPrice: () => 'Price',
+    notStated: () => 'not stated',
+    perMonth: (usd) => `${usd} a month`,
+    perCall: (usd) => `${usd} a call`,
+    price: (perMTok, model, provider, readOn) =>
+      `${perMTok} per million input tokens, ${model}, ${provider} prices read ${readOn}`,
+    priceOverlay: (perMTok, model, readOn) =>
+      `${perMTok} per million input tokens, ${model}, local price overlay dated ${readOn}`,
+    promo: (until) => `promotional price until ${until}`,
+    totals: (base, head, change) =>
+      `The prompts with a stated volume: ${base} a month on the base, ${head} on the head (${change}).`,
+    perCallNote: (count) =>
+      `${count} changed ${count === 1 ? 'prompt has' : 'prompts have'} no stated volume, so ${count === 1 ? 'its cost is' : 'their cost is'} per call only. To price a month, map the prompt file under "labels" and state its calls a month under "volumes" in trazum.config.json.`,
+    inputOnly: () =>
+      'Input tokens at the input price, both sides at the same prices. Output is left out: a prompt edit does not set how much the model writes back.',
+    modelDefault: (model) =>
+      `Priced on Trazum's default model, ${model}, because the config sets no usage.model. Set it to price the model the prompts are sent to.`,
+    unchanged: (count) => `${count} ${count === 1 ? 'prompt is' : 'prompts are'} the same on both sides.`,
+    nothingChanged: () => 'No prompt here changed against the base.',
+    gateWithin: (change, limit) => `The monthly increase, ${change}, is within the limit of ${limit}.`,
+    gateBreached: (change, limit) => `The monthly increase, ${change}, is over the limit of ${limit}.`,
+    gateNotJudged: (count) =>
+      `The limit judges the prompts with a stated volume only: ${count} changed ${count === 1 ? 'prompt was' : 'prompts were'} not judged.`,
+    unavailable: (why, ref) =>
+      why === 'no-commit'
+        ? `The base, ${ref}, is not in this checkout, so nothing was compared. Nothing is fetched to find it. On GitHub Actions, give actions/checkout fetch-depth: 0.`
+        : why === 'not-a-repository'
+          ? `This is not a git repository, so there is no base to compare ${ref} with.`
+          : `git could not be run, so the base, ${ref}, was not read.`,
+    gateUnavailable: (limit) =>
+      `The monthly increase limit of ${limit} judged nothing, because the base could not be read, and a gate that judged nothing fails.`,
+    gateNeedsBase: () =>
+      '--max-monthly-increase-usd limits what a change adds to the monthly cost against a base, so it needs --base <ref>.',
+    noStdin: () => '--base reads the base side of a file from git, and standard input has no base side. Name the file.',
+  },
   profile: {
     noTarget: () =>
       'Point this at a usage log: trazum profile usage.jsonl, one JSON object per line, each with a "model" and the "usage" object the API returned. Add "label" (which workload), "session" (which conversation) and "ts" (when) while you are there: without them every call looks alike, and the largest findings this command makes, conversation growth, and whether the cache TTL fits how fast your turns come, cannot be made at all. Recording it is four lines in your own code, it never contains prompt text, and the session key is grouped by and never printed.',
@@ -2616,6 +3501,9 @@ ${bold('EXAMPLES')}
     partCacheRead: () => 'Cache reads',
     partCacheWrite: () => 'Cache writes',
     partOutput: () => 'Output',
+    partWebSearch: () => 'Web search',
+    partSearches: (name, usd, pct, searches) =>
+      `${name.padEnd(13)}${usd.padStart(11)}  ${pct.padStart(5)}   ${plural(searches, 'search', 'searches')}`,
     byLabelHeading: () => 'By label',
     byModelHeading: () => 'By model',
     row: (name, usd, pct, calls) => `${usd.padStart(11)}  ${pct.padStart(5)}   ${name}  (${calls})`,
@@ -2653,15 +3541,17 @@ ${bold('EXAMPLES')}
     leverSlice: (label, model, usd, pct) =>
       `${label} on ${model}, up to ${usd} of this bill (${pct})`,
     leverRoute: (candidate, usd) => `route it to ${candidate}, ${usd}`,
-    leverRouteVerify: (candidate) =>
+    leverRouteVerify: () =>
       `Whether that holds is an evaluation question, not an arithmetic one, and nothing here has seen a single answer. Measure it: trazum route <log> --prompt-file <prompt> --cases <cases> --yes`,
     leverBatch: (usd) => `send it through the Batch API, ${usd}`,
     leverCalls: (calls, spent) => `${calls}, ${spent} spent`,
     leverPromptCeiling: (usd, pct) =>
       `For comparison: shortening the prompt text can touch ${usd} at the very most, ${pct} of this bill, and only if you deleted every input token. The real figure is far below that, because most of those tokens are retrieved context, conversation history and tool results that no prompt file contains.`,
     historyHeading: () => 'What re-sending the conversation costs',
-    historyGrowth: (label, model, first, last, turns) =>
-      `${label} on ${model}: input ranges from ${first} tokens on the smallest turn to ${last} on the largest, over conversations of up to ${turns} turns.`,
+    historyGrowth: (label, model, first, last, turns, conversations) =>
+      conversations > 1
+        ? `${label} on ${model}: across ${count(conversations)} conversations, the smallest turn averages ${first} tokens and the largest ${last}, over conversations of up to ${turns} turns.`
+        : `${label} on ${model}: input ranges from ${first} tokens on the smallest turn to ${last} on the largest, over ${turns} turns.`,
     historyCeiling: (usd, pct, flat, spent) =>
       `If every turn had been the size of its smallest one, that input would have cost ${flat} instead of ${spent}, so at most ${usd} of this bill is conversation growth (${pct}). It is a ceiling and not a saving: some of that is the user's own new messages, which nothing can truncate away, and this reads counts rather than content so it cannot tell the two apart. What moves it is capping the history you replay, or summarising it.`,
     truncatedWaste: (calls, usd, pct) =>
@@ -2739,14 +3629,18 @@ ${bold('EXAMPLES')}
       'Nothing here clears 1% of the bill: these calls are already on the cheapest model of their family, or their provider has no batch API. That is a real answer, not an empty section.',
     assumedWriteTtl: (calls) =>
       `${count(calls)} ${calls === 1 ? 'call did' : 'calls did'} not say which cache-write TTL was used, so the cheaper 5-minute rate was assumed. A 1-hour entry costs 2x input rather than 1.25x, so this total is a floor for those calls. Record the "cache_creation" object the API returns to remove the assumption.`,
+    tierCeiling: (rows, models, ceiling, floor) =>
+      `${count(rows)} ${rows === 1 ? 'row' : 'rows'} on ${models} ${rows === 1 ? 'sums' : 'sum'} requests without giving any one prompt's length, and that model is priced by prompt length, so ${rows === 1 ? 'it is' : 'they are'} billed at the dearer rate: ${ceiling} of this total. At the cheaper rate the same tokens come to ${floor}; the true figure is between the two. A log with one line per call settles it.`,
     spanLine: (from, to, days) =>
-      `This log covers ${from} → ${to} (${days} days). The span is stated, never extrapolated: the monthly arithmetic is yours to do, and now it is valid.`,
+      `This log covers ${from} → ${to} (${days} days): stated, never extrapolated. Scale it to a month yourself, now that you know what it covers.`,
     spanPartial: (withTs, total) =>
       `Only ${withTs} of ${total} calls carry a timestamp; the span describes those.`,
     ttlFitExpires: (label, model, gap) =>
       `${label} on ${model}: turns arrive a median of ${gap} apart and the 5-minute entry is gone by then, writes expire before the next turn reads them, which from the bill is a cache that only writes. The 1-hour TTL costs 2x input to write and would survive these gaps; the other honest option is caching switched off here.`,
     ttlFitExpiresBoth: (label, model, gap) =>
       `${label} on ${model}: turns arrive a median of ${gap} apart, and no cache entry lives that long, even the 1-hour TTL is gone by the next turn. Caching cannot work at this pace; turn it off here and stop paying the write premium.`,
+    ttlFitExpiresOnly: (label, model, gap, ttl) =>
+      `${label} on ${model}: turns arrive a median of ${gap} apart, and this model's cache entry lives ${ttl}, with no longer one to buy. Writes expire before the next turn reads them, so caching cannot work at this pace; turn it off here and stop paying the write premium.`,
     ttlFitOverlong: (label, model, gap, usd) =>
       `${label} on ${model}: turns arrive a median of ${gap} apart, comfortably inside the 5-minute window, and these writes pay the 1-hour rate, 2x input against 1.25x, for endurance the gaps never use. The same writes at the 5-minute TTL are ${usd} cheaper on this log, and that figure is exact: the same tokens at the other published rate.`,
     ttlFitUnsettledGap: (label, model, gap) =>
@@ -2801,7 +3695,7 @@ ${bold('EXAMPLES')}
     floorUndated: (calls) =>
       `${count(calls)} ${calls === 1 ? 'call carries' : 'calls carry'} no timestamp and fell outside the window`,
     sessionCost: (label, model, sessions, median, medianTurns, p95, max) =>
-      `${label} on ${model}: across ${sessions} conversations, the median one costs ${median} over ${medianTurns} turns, 95% come in under ${p95}, and the most expensive was ${max}. Exact billed counts, per conversation: the figure a per-seat price or a quota is set from. A conversation that started before this log or continues after it is counted only for the turns recorded here.`,
+      `${label} on ${model}: across ${sessions} sessions, the median one costs ${median} over ${medianTurns} turns, 95% come in under ${p95}, and the most expensive was ${max}. Exact billed counts, per session with its subagents: the figure a per-seat price or a quota is set from. A session that started before this log or continues after it is counted only for the turns recorded here.`,
     labelBudgetOk: (label, usd, max) => `Within budget: ${label} spent ${usd} against ${max}.`,
     labelBudgetFailed: (label, usd, max) =>
       `FAILED, ${label} spent ${usd} against its budget of ${max} in trazum.config.json.`,
@@ -2823,6 +3717,8 @@ ${bold('EXAMPLES')}
     whatIfCheaper: () =>
       'Verify before you move anything: trazum route measures one prompt against both models on your own examples.',
     whatIfDearer: () => 'That direction costs more. The arithmetic is here so the number is not a guess.',
+    whatIfTierCeiling: (slices, target, floor) =>
+      `${target} is priced by prompt length, and ${count(slices)} ${slices === 1 ? 'slice holds' : 'slices hold'} a call over its line, so ${slices === 1 ? 'it is' : 'they are'} priced at the dearer band: the figure above is a ceiling. With every call under the line it would be ${floor}.`,
     whatIfBatchOnTarget: (batched, moved) =>
       `If those calls can also wait, the target's Batch API takes the moved bill from ${moved} to ${batched}, the discount applies to the target's rates, not the ones you left. Whether they can wait is not in the log; that half of the decision is yours.`,
     whatIfCacheBeyond: (largest, min, noCache) =>
@@ -2840,6 +3736,10 @@ ${bold('EXAMPLES')}
       `--what-if does not know "${value}". Priced models: ${available}. Add it with --pricing if you have its rates.`,
     badGzip: (file, detail) =>
       `${file} is gzipped and would not decompress: ${detail}. Reading the rest and saying nothing would report a bill missing whatever that file held, so this stops instead. Check the file, or move it out of the directory.`,
+    readInParts: (file, megabytes, slimmed) =>
+      `${file}: ${megabytes} MB, too large to hold whole, so it was read line by line; the message text in ${slimmed} line(s) was set aside. Token counts and models are read as usual: text is never what a call is billed by here.`,
+    tooLargeToRead: (file, megabytes) =>
+      `${file} is ${megabytes} MB, and even with its message text set aside it is more than one read can hold. Split it into smaller files (for example \`split -l 500000\`) and pass the pieces.`,
     dryRunHeading: () => 'What this log can answer, no bill was produced',
     dryRunParsed: (parsed, skipped) =>
       `${parsed} records parse; ${skipped} lines could not be read. A dry run prices nothing: the point is what the gates you are about to wire would stand on.`,
@@ -2951,12 +3851,12 @@ ${bold('EXAMPLES')}
       `95% of the answers that finished fit within ${p95} output tokens, so a cap around there would stop cutting them off. Measured on these calls, promised for nothing.`,
     readFiles: (files, directory) =>
       `Read ${count(files)} log files from ${directory}, in name order, as one bill. Every figure below covers all of them.`,
-    noLogsInDirectory: (directory, extensions) =>
-      `No usage logs in "${directory}". Looked for files ending in ${extensions}. A directory with nothing readable in it is an error rather than an empty report, which would read as "you spent nothing".`,
+    noLogsInDirectory: (directory, extensions, folders) =>
+      `No usage logs in "${directory}". Looked for files ending in ${extensions}. A directory with nothing readable in it is an error rather than an empty report, which would read as "you spent nothing".${folders ? ` It holds folders, which this command does not go into: trazum bill "${directory}" reads every usage log and coding-agent session under it.` : ''}`,
     sessionCostTail: (ratio) =>
-      `The 95th percentile is ${ratio}x the median there: most conversations are cheap and a few are not, which is a tail a quota can catch. Where median and p95 sit close together the workload is simply expensive and there is no tail to hunt.`,
+      `The 95th percentile is ${ratio}x the median there: most sessions are cheap and a few are not, which is a tail a quota can catch. Where median and p95 sit close together the workload is simply expensive and there is no tail to hunt.`,
     sessionSpendOnly: (sessions, max) =>
-      `${sessions} ${sessions === '1' ? 'conversation' : 'conversations'} in this log; the most expensive cost ${max}. Too few per workload for a percentile: a maximum is a fact at any count, and it is the figure --max-session-usd judges.`,
+      `${sessions} ${sessions === '1' ? 'session' : 'sessions'} in this log, subagents included; the most expensive cost ${max}. Too few per workload for a percentile: a maximum is a fact at any count, and it is the figure --max-session-usd judges.`,
     waiveActive: (gate, reason, until, daysLeft) =>
       `WAIVED: the ${gate} failure above is on the record and silenced until ${until} (${daysLeft} days left): "${reason}". The bill still counts it; only the exit code is quiet, and the day the waiver expires this gate fails again.`,
     waiveExpired: (gate, until, reason) =>
@@ -3015,7 +3915,7 @@ ${bold('EXAMPLES')}
     sinceAfterUntil: () =>
       '--since is at or after --until, so the window contains no time at all. Check the two dates.',
     badWhen: (flag, value) =>
-      `--${flag} could not read "${value}". It takes a UTC day (2026-08-14) or a full ISO 8601 timestamp (2026-08-14T09:30:00Z).`,
+      `--${flag} could not read "${value}". It takes a UTC day (2026-08-14), a full ISO 8601 timestamp (2026-08-14T09:30:00Z), a relative window (7d, 24h) or "now".`,
     singleTurnCeiling: (label, model, single, sessions, usd) =>
       `${label} on ${model}: ${single} of ${sessions} conversations ended after their first turn, and their cache writes, ${usd}, paid for reuse their own conversation never made. Another conversation sharing the same prefix within the TTL could have read them; the log cannot see whose write a read hit, so that figure is a ceiling on the waste, not a bill.`,
     singleTurnConfirmed: (label, model, single, sessions, usd) =>
@@ -3044,10 +3944,13 @@ ${bold('EXAMPLES')}
               ? 'Route and batch'
               : kind === 'fix-truncation'
                 ? 'Fix the truncation retries on'
-                : 'Look at the cache on';
+                : kind === 'edit-file'
+                  ? 'Edit the prompt file of'
+                  : 'Look at the cache on';
       return `${verb} ${label} (${model})`;
     },
-    routeTo: (model) => `to ${model}, combined with batching where both apply, never summed`,
+    routeTo: (model, withBatch) =>
+      withBatch ? `to ${model}, combined with batching where both apply, never summed` : `to ${model}`,
     assume: (assumption) => {
       switch (assumption.kind) {
         case 'model-capability':
@@ -3060,15 +3963,38 @@ ${bold('EXAMPLES')}
           return 'assumes a max_tokens the answers fit in removes the pair';
         case 'traffic-pattern-holds':
           return 'assumes the traffic pattern holds: a cache that lost money on this log may pay on different traffic';
+        case 'file-is-what-label-sends':
+          return `assumes ${assumption.path} is what this workload sends: trazum.config.json says so, the log records tokens, not files`;
       }
     },
     check: (command) => `check it: ${command}`,
     filtered: (count, minUsd, worth) =>
       `${count} actions under ${minUsd}, worth ${worth} together, left out by --min-usd, left out of this document entirely, not disproved.`,
+    batchExcluded: (usd) =>
+      `No batch saving is projected on ${usd} of input and output: those calls already ran on the Batch API, or something waited on their answer (marked interactive, as every turn of a coding agent is).`,
     footer: () =>
       'Ranked by money, projected or already spent alike. The assumptions are yours to answer: this plan is arithmetic over the log, not knowledge of your product.',
     wrote: (path) =>
       `Plan written to ${path}, dated. Keep it: a prediction nobody wrote down is a prediction nobody can be held to.`,
+    editsNeedLabels: () =>
+      '--edits reads the prompt file each label sends, and trazum.config.json maps none: add "labels", for example {"labels": {"support": "prompts/support.txt"}}.',
+    reorderNeedsEdits: () => '--reorder is a step of an edit: add --edits.',
+    editMeasured: (usd, calls, inputPerCall) =>
+      `expected against ${usd} over ${calls} calls at ${inputPerCall} input tokens a call, measured`,
+    editChange: (path, reordered, tokensBefore, tokensAfter) =>
+      `${path}: ${reordered ? 'stable blocks moved ahead of the first placeholder, then trimmed' : 'trimmed'} by the safe rules, ${tokensBefore} → ${tokensAfter} tokens by the estimator, estimated, not measured; no saving is projected`,
+    editCheck: () =>
+      'trazum verify reads the file, which must hold the text this plan promised, and the newer log, where the input per call must fall below the figure above',
+    editSkipped: (why, label, path) =>
+      why === 'no-traffic'
+        ? `No edit for ${label} (${path}): the log has no priced call carrying that label, so there is no measured figure to expect it against.`
+        : why === 'unreadable'
+          ? `No edit for ${label}: ${path} could not be read.`
+          : why === 'not-tracked'
+            ? `No edit for ${label}: git does not track ${path}, and an edit is proposed to the repository.`
+            : why === 'source-file'
+              ? `No edit for ${label}: ${path} is source code, and an edit rewrites a whole file.`
+              : `No edit for ${label}: the safe rules leave ${path} as it is.`,
   },
 
   serve: {
@@ -3131,6 +4057,15 @@ ${bold('EXAMPLES')}
     webhookFailed: (status) =>
       `The webhook did not deliver (${status}). The crossing is still in the exit code and in the output above: a receiver being down must not be the quietest failure in the room.`,
     watching: (minutes) => `Watching every ${minutes} minutes. Ctrl-C stops it.`,
+    readingSessions: (agent, dir) => `Watching ${agent}'s sessions in ${dir}`,
+    sessionsAndPayload: () =>
+      '--sessions reads the sessions on this machine and --payload reads the file you name. A cycle has one source: give one of them.',
+    noSessionUsage: () =>
+      'The sessions found hold no usage a price can be put on yet. Watching nothing would report that everything is fine, so this is refused rather than passed.',
+    notifyUnavailable: (command) =>
+      `--notify asked for a desktop notification, and this machine has no ${command}, so none was sent. The exit code, the output above and --webhook still carry the crossing.`,
+    notifyFailed: (command, why) =>
+      `${command} would not show the notification (${why}), usually because nobody is logged in at a desktop. The crossing is still in the exit code and in the output above.`,
   },
 
   store: {
@@ -3242,7 +4177,9 @@ ${bold('EXAMPLES')}
               ? `Routing and batching ${label} (${model})`
               : kind === 'fix-truncation'
                 ? `Fixing the truncation retries on ${label} (${model})`
-                : `Fixing the cache on ${label} (${model})`;
+                : kind === 'edit-file'
+                  ? `Editing the prompt file of ${label} (${model})`
+                  : `Fixing the cache on ${label} (${model})`;
       const span = first !== null && last !== null ? ` (${first} → ${last})` : '';
       return `${what} has been planned ${appearances} times${span} and is still in the newest plan: a decision nobody is revisiting.`;
     },
@@ -3323,7 +4260,9 @@ ${bold('EXAMPLES')}
               ? `Route and batch ${label} (${model})`
               : kind === 'fix-truncation'
                 ? `Fix the truncation retries on ${label} (${model})`
-                : `Fix the cache on ${label} (${model})`;
+                : kind === 'edit-file'
+                  ? `Edit the prompt file of ${label} (${model})`
+                  : `Fix the cache on ${label} (${model})`;
       const verdict =
         outcome === 'arrived' ? 'ARRIVED' : outcome === 'not-arrived' ? 'DID NOT ARRIVE' : 'CANNOT BE TOLD';
       return `${what}, ${verdict}`;
@@ -3333,7 +4272,11 @@ ${bold('EXAMPLES')}
         ? 'the label carries no priced traffic in this log: a vanished workload is not a fixed one, and not a broken one either'
         : reason === 'fields-stopped'
           ? 'the fields the detection needs are not in this log, "not recorded" must not read as "fixed", so with --gate this fails'
-          : 'the log records tokens, and tokens do not say which tier billed them: the Batch API cannot be seen from here',
+          : reason === 'file-not-read'
+            ? 'the file could not be read from here, so whether the edit was made cannot be told'
+            : reason === 'file-changed'
+              ? 'the file holds neither the text the plan was made from nor the text it promised: it moved on, and with --gate this fails'
+              : 'the log records tokens, and tokens do not say which tier billed them: the Batch API cannot be seen from here',
     routeObserved: (dearestModel, onTargetUsd, onOldUsd) =>
       `the label's dearest model is now ${dearestModel} · ${onTargetUsd} on the target, ${onOldUsd} still on the old model`,
     batchUnobservable: () =>
@@ -3344,6 +4287,9 @@ ${bold('EXAMPLES')}
       outcome === 'arrived'
         ? `caching now pays for itself on this slice (${deltaUsd} against the no-cache bill)`
         : `caching still adds ${deltaUsd} to this slice's bill`,
+    editObserved: (before, after) =>
+      `the file holds the planned text; input per call ${before} → ${after} tokens, measured`,
+    editNotMade: (path) => `${path} still holds the text the plan was made from: the edit was not made`,
     attribution: (callsBefore, callsAfter, outBefore, outAfter) =>
       `the world moved too: calls ${callsBefore} → ${callsAfter}, output/call ${outBefore} → ${outAfter} tokens, stated so the verdict is not read as the whole story`,
     gateFailed: (failures, total) =>

@@ -113,11 +113,13 @@ describe('the handshake', () => {
     const fresh = new Client();
     const result = await fresh.handshake();
     assert.equal(result.result.serverInfo.name, 'trazum');
+    const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
+    assert.equal(result.result.serverInfo.version, manifest.version, 'MCP handshake must announce the installed package version');
     assert.ok(result.result.capabilities.tools, 'no tool capability announced');
     fresh.close();
   });
 
-  it('lists exactly the seven tools, and no more', async () => {
+  it('lists exactly the twelve tools, and no more', async () => {
     /**
      * Asserted as an exact set. This package's whole security argument is what it
      * *cannot* do — no paths, no network, no writes — and the way that argument
@@ -143,13 +145,18 @@ describe('the handshake', () => {
     const answer = await client.send('tools/list', {});
     const names = answer.result.tools.map((tool) => tool.name).sort();
     assert.deepEqual(names, [
+      'analyze_task',
       'check_prompt',
+      'compare_tasks',
+      'import_usage',
       'list_models',
       'optimize_prompt',
+      'plan_savings',
       'position',
       'profile_usage',
       'prompt_writer',
       'spend_guard',
+      'verify_savings',
     ]);
   });
 });
@@ -206,7 +213,10 @@ describe('check_prompt', () => {
      * The third outcome is why this tool exists. A boolean would collapse two
      * different instructions — optimise, or cut — into one unhelpful "no".
      */
-    const optimisable = await client.call('check_prompt', { prompt: wordy, maxTokens: 34 });
+    // 46 tokens as written, 39 once the rules have run: 42 sits between them.
+    // (It was 34 while the rules still cut ", thank you very much" off the end
+    // of a clause, which they no longer do: see courtesy.test.js.)
+    const optimisable = await client.call('check_prompt', { prompt: wordy, maxTokens: 42 });
     assert.match(bodyOf(optimisable), /Optimise rather than cut/);
 
     const hopeless = await client.call('check_prompt', { prompt: wordy, maxTokens: 3 });
@@ -545,7 +555,6 @@ describe('profile_usage', () => {
           outputPerMTok: 8,
           contextWindow: 200_000,
           cacheMinTokens: 1024,
-          tier: 'sonnet',
           capability: 'mid',
           caching: 'automatic',
         },
@@ -647,7 +656,7 @@ describe('profile_usage', () => {
     ].join('\n');
     const small = bodyOf(await client.call('profile_usage', { log: few }));
     assert.doesNotMatch(small, /the median costs/);
-    assert.match(small, /2 conversations in this log; the most expensive cost \$8\.00/);
+    assert.match(small, /2 sessions in this log, subagents included; the most expensive cost \$8\.00/);
     assert.ok(!small.includes('"a"') && !small.includes('"b"'), 'a session key reached the output');
   });
 
@@ -732,5 +741,62 @@ describe('what this package cannot do, which is the point', () => {
     }
     const undeclared = [...imported].filter((name) => !declared.has(name));
     assert.deepEqual(undeclared, [], `imported but not declared: ${undeclared.join(', ')}`);
+  });
+});
+
+
+describe('native import through real stdio', () => {
+  it('imports, plans and verifies without leaking transcript content', async () => {
+    const transcript = JSON.stringify({ type: 'assistant', requestId: 'synthetic-call',
+      sessionId: 'synthetic-session', timestamp: '2026-10-01T00:00:00Z', cwd: '/PRIVATE-PATH',
+      message: { model: 'claude-opus-5', content: [{ text: 'PRIVATE-PROMPT' }],
+        usage: { input_tokens: 400000, output_tokens: 1000 } } });
+    const importedResponse = await client.call('import_usage', { format: 'claude-code', text: transcript, label: 'synthetic-work' });
+    assert.notEqual(importedResponse.result.isError, true);
+    const imported = JSON.parse(bodyOf(importedResponse));
+    assert.equal(imported.records, 1);
+    assert.doesNotMatch(bodyOf(importedResponse), /PRIVATE-/);
+    const planned = JSON.parse(bodyOf(await client.call('plan_savings', { log: imported.log })));
+    assert.ok(planned.plan.actions.length > 0);
+    const verified = JSON.parse(bodyOf(await client.call('verify_savings', {
+      plan: JSON.stringify(planned.plan), log: imported.log,
+    })));
+    assert.equal(verified.verification.actions.length, planned.plan.actions.length);
+    assert.equal(verified.verification.arrived, 0);
+  });
+
+  it('analyzes explicit task evidence and compares saved reports through real stdio', async () => {
+    const source = (session, tokens) => JSON.stringify({ type: 'assistant',
+      requestId: `${session}-call`, sessionId: session, timestamp: '2026-10-01T00:00:00Z',
+      message: { model: 'claude-opus-5', content: [{ type: 'text', text: 'PRIVATE-PROMPT' }],
+        usage: { input_tokens: tokens, output_tokens: 10 } } });
+    const analyze = async (taskId, session, tokens, policyId) => {
+      const response = await client.call('analyze_task', {
+        taskId, taskType: 'bugfix', criterion: 'Synthetic acceptance tests pass',
+        outcome: 'accepted', assessor: 'synthetic-check', policyId,
+        sources: [{ format: 'claude-code', text: source(session, tokens) }],
+      });
+      assert.notEqual(response.result.isError, true, bodyOf(response));
+      assert.doesNotMatch(bodyOf(response), /PRIVATE-/);
+      return JSON.parse(bodyOf(response));
+    };
+    const before = await analyze('synthetic-before', 'PRIVATE-BEFORE', 200, 'baseline');
+    const after = await analyze('synthetic-after', 'PRIVATE-AFTER', 100, 'repeat-review-v1');
+    assert.equal(before.policy, null);
+    assert.equal(before.report.task.outcome, 'accepted');
+    const response = await client.call('compare_tasks', {
+      before: JSON.stringify(before.report), after: JSON.stringify(after.report),
+    });
+    assert.notEqual(response.result.isError, true, bodyOf(response));
+    const compared = JSON.parse(bodyOf(response));
+    assert.equal(compared.kind, 'trazum-task-comparison');
+    assert.equal(compared.verdict, 'lower-usage');
+    assert.equal(compared.tokenChange.delta, -100);
+    assert.ok(compared.limitations.length > 0);
+    assert.doesNotMatch(bodyOf(response), /PRIVATE-/);
+    const invalid = await client.call('compare_tasks', {
+      before: JSON.stringify(before), after: JSON.stringify(after.report),
+    });
+    assert.equal(invalid.result.isError, true);
   });
 });

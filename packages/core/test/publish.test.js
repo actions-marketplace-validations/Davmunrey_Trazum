@@ -11,6 +11,7 @@ import { RULES } from '../dist/index.js';
 
 import { SPAWN_ENV } from '../../cli/test/env.mjs';
 import { sectionOf } from '../../../test-utils/section.mjs';
+import { baseOf, channelOf, recordedVersion } from '../../../scripts/npm-channel.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..', '..', '..');
@@ -151,7 +152,7 @@ describe('what npm would publish', () => {
 
       it('points at the repository, so npm can link back to it', () => {
         assert.equal(manifest.repository?.directory, pkg);
-        assert.ok(manifest.repository?.url?.includes('Davmunrey/Trazum'));
+        assert.ok(manifest.repository?.url?.includes('TrazumAPP/Trazum'));
       });
 
       it('gives a reader somewhere to go and somewhere to complain', () => {
@@ -168,7 +169,7 @@ describe('what npm would publish', () => {
          */
         assert.ok(manifest.homepage, 'no homepage: the npm page links only back to the repository');
         assert.ok(
-          manifest.bugs?.url?.includes('Davmunrey/Trazum'),
+          manifest.bugs?.url?.includes('TrazumAPP/Trazum'),
           'no bugs.url pointing at this repository: npm shows no way to report anything',
         );
       });
@@ -249,7 +250,7 @@ describe('what npm would publish', () => {
     );
     assert.match(
       String(registry.repository?.url ?? ''),
-      /Davmunrey\/Trazum/,
+      /TrazumAPP\/Trazum/,
       'server.json points somewhere other than this repository',
     );
   });
@@ -521,13 +522,19 @@ describe('the record agrees with itself', () => {
    * in it.
    */
   const roadmap = readFileSync(join(repoRoot, 'ROADMAP.md'), 'utf8');
+  /**
+   * The release history left ROADMAP.md for HISTORY.md (#725), moved as it was.
+   * The two sections that name versions, `Released` and `Collapsed into 1.8.0`,
+   * are read there; `Next` is the roadmap's own and is read from the roadmap.
+   */
+  const history = readFileSync(join(repoRoot, 'HISTORY.md'), 'utf8');
   const changelog = readFileSync(join(repoRoot, 'CHANGELOG.md'), 'utf8');
 
-  /** Version headings under one `##` section of the roadmap. */
+  /** Version headings under one `##` section of the release history. */
   const versionsUnder = (heading) => {
-    const start = roadmap.indexOf(`\n## ${heading}`);
+    const start = history.indexOf(`\n## ${heading}`);
     if (start === -1) return null;
-    const rest = roadmap.slice(start + 1);
+    const rest = history.slice(start + 1);
     const end = rest.indexOf('\n## ');
     const body = end === -1 ? rest : rest.slice(0, end);
     return [...body.matchAll(/^### (\d+\.\d+\.\d+)/gm)].map((m) => m[1]);
@@ -554,16 +561,16 @@ describe('the record agrees with itself', () => {
     ...changelog.matchAll(/^## (\d+\.\d+\.\d+)/gm),
   ].map((m) => m[1]);
 
-  it('every version the roadmap calls released has a changelog entry', () => {
+  it('every version the release history calls released has a changelog entry', () => {
     const claimed = versionsUnder('Released');
-    assert.ok(claimed, 'the roadmap has no "Released" section any more');
+    assert.ok(claimed, 'HISTORY.md has no "Released" section any more');
     assert.ok(claimed.length > 0, 'the "Released" section lists no versions');
 
     const unbacked = claimed.filter((version) => !releasedInChangelog.includes(version));
     assert.deepEqual(
       unbacked,
       [],
-      `ROADMAP.md calls these released and CHANGELOG.md has not: ${unbacked.join(', ')}`,
+      `HISTORY.md calls these released and CHANGELOG.md has not: ${unbacked.join(', ')}`,
     );
   });
 
@@ -636,8 +643,17 @@ describe('the record agrees with itself', () => {
     // section, or it does neither.
     const newest = releasedInChangelog[0];
     assert.ok(newest, 'the changelog has no released version at all');
+    // A `next` prerelease is cut on a branch and keeps the record of the
+    // release on latest (scripts/npm-channel.mjs): its manifests lead up to a
+    // version the changelog has not released yet.
+    const version = manifestOf('.').version;
+    if (channelOf(version) === 'next') {
+      assert.equal(recordedVersion(version), newest, 'a next tree reads another record than the changelog\'s newest release');
+      assert.ok(compareVersions(baseOf(version), newest) > 0, `${version} leads up to ${baseOf(version)}, which is not after the released ${newest}`);
+      return;
+    }
     assert.equal(
-      manifestOf('.').version,
+      version,
       newest,
       'the manifests and the changelog disagree about what the last release was',
     );
@@ -993,11 +1009,18 @@ describe('a count written in prose is a claim like any other', () => {
      * The second is the one somebody reads before opening a pull request, and
      * it is the one nothing was checking.
      *
+     * Read from the roadmap and the release history together: the surfaces were
+     * told in the entries that now live in `HISTORY.md` (#725), and a surface
+     * named in either is a surface the project knows it has.
+     *
      * Derived from the filesystem rather than a list kept here, for the reason
      * every other derived guard in this file exists: a hardcoded list stops
      * covering the thing that was added after it was written.
      */
-    const roadmap = readFileSync(join(repoRoot, 'ROADMAP.md'), 'utf8');
+    const roadmap =
+      readFileSync(join(repoRoot, 'ROADMAP.md'), 'utf8') +
+      '\n' +
+      readFileSync(join(repoRoot, 'HISTORY.md'), 'utf8');
     const appDir = join(repoRoot, 'apps/web/app');
 
     /** Every directory holding a `route.ts` or `page.tsx`, as a URL path. */
@@ -1134,7 +1157,7 @@ describe('a release cannot ship without notes', () => {
   it('the version in the manifests has a section', () => {
     // The check that matters: a version can be tagged only once somebody has
     // said, in prose, what is in it.
-    const version = manifestOf('.').version;
+    const version = recordedVersion(manifestOf('.').version);
     assert.ok(
       sections.includes(version),
       `RELEASES.md has no "## ${version}" section — write the notes before tagging`,
@@ -1152,13 +1175,13 @@ describe('a release cannot ship without notes', () => {
      * depend on it.
      *
      * `CHANGELOG.md` needs the version as a heading — the fold from
-     * `Unreleased` is a release-prep step, not an afterthought. `ROADMAP.md`
-     * needs the version named anywhere, so a range entry ("1.10.0 through
+     * `Unreleased` is a release-prep step, not an afterthought. `HISTORY.md`
+     * (the `Released` section that was `ROADMAP.md`'s until #725) needs the version named anywhere, so a range entry ("1.10.0 through
      * 1.25.0") satisfies it without forcing a full section per release —
      * the point is that the file was *touched with intent*, not that it has
      * a particular shape.
      */
-    const version = manifestOf('.').version;
+    const version = recordedVersion(manifestOf('.').version);
     // Line comparison rather than a regex built from data — a version string
     // is trusted here, but CodeQL is right that escaping only the dots is the
     // habit that goes wrong the day the input is not.
@@ -1171,10 +1194,10 @@ describe('a release cannot ship without notes', () => {
       `CHANGELOG.md has no "## ${version}" heading — fold Unreleased into the version before tagging`,
     );
 
-    const roadmap = readFileSync(join(repoRoot, 'ROADMAP.md'), 'utf8');
+    const history = readFileSync(join(repoRoot, 'HISTORY.md'), 'utf8');
     assert.ok(
-      roadmap.includes(version),
-      `ROADMAP.md never mentions ${version} — carry the release into the Released section (a range entry counts)`,
+      history.includes(version),
+      `HISTORY.md never mentions ${version} — carry the release into the Released section (a range entry counts)`,
     );
   });
 
@@ -1333,7 +1356,7 @@ describe('a release cannot ship without notes', () => {
      * the registry. Anyone reading `main` at X can install X. The two numbers
      * are the same number, or the file is lying.
      */
-    const version = manifestOf('.').version;
+    const version = recordedVersion(manifestOf('.').version);
     /*
      * The count is captured rather than written into the pattern. It read
      * `All three packages` for a hundred and four releases, so a fourth package
@@ -1366,7 +1389,7 @@ describe('a release cannot ship without notes', () => {
     // a new `Unreleased` above it. Anything else means the file drifted from
     // what is actually installable.
     const newest = sections[0];
-    const version = manifestOf('.').version;
+    const version = recordedVersion(manifestOf('.').version);
     assert.ok(
       newest === 'Unreleased' || newest === version,
       `the newest section is "${newest}", which is neither Unreleased nor ${version}`,
@@ -1417,7 +1440,7 @@ describe('a release cannot ship without notes', () => {
   it('the extractor returns that section and nothing after it', () => {
     // The workflow pipes this into `gh release create`. A bug that swallows the
     // next section publishes one release under another release's notes.
-    const version = manifestOf('.').version;
+    const version = recordedVersion(manifestOf('.').version);
     const result = spawnSync(process.execPath, [join(repoRoot, 'scripts/release-notes.mjs'), version], {
       encoding: 'utf8',
     });
@@ -1597,6 +1620,10 @@ describe('the publish preflight', () => {
         // so `auth` takes its no-token path unless a case supplies one.
         ACTIONS_ID_TOKEN_REQUEST_URL: '',
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: '',
+        // The same for the stored token. `actions/setup-node` exports a
+        // placeholder under this name for the whole job once it is given a
+        // registry, and `verify` runs these tests inside the release job.
+        NODE_AUTH_TOKEN: '',
         ...env,
       },
     });
@@ -1885,10 +1912,10 @@ describe('the publish preflight', () => {
      * disagreement is still visible, and nothing the token said is quoted.
      */
     const claims = {
-      repository: 'Davmunrey/Trazum',
-      repository_owner: 'Davmunrey',
+      repository: 'TrazumAPP/Trazum',
+      repository_owner: 'TrazumAPP',
       // Deliberately not what the environment below says, so `DIFFERS` is exercised.
-      workflow_ref: 'Davmunrey/Trazum/.github/workflows/SOMETHING-ELSE.yml@refs/heads/main',
+      workflow_ref: 'TrazumAPP/Trazum/.github/workflows/SOMETHING-ELSE.yml@refs/heads/main',
       // Absent on purpose: it appears only when the job declares an environment,
       // and that absence against a rule requiring one is the likeliest cause of
       // the refusal this block exists to explain.
@@ -1908,16 +1935,16 @@ describe('the publish preflight', () => {
         await run('auth', url, {
           ACTIONS_ID_TOKEN_REQUEST_URL: `${url}/token?x=1`,
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'runner',
-          GITHUB_REPOSITORY: 'Davmunrey/Trazum',
+          GITHUB_REPOSITORY: 'TrazumAPP/Trazum',
           GITHUB_REPOSITORY_OWNER: 'Davmunrey',
-          GITHUB_WORKFLOW_REF: 'Davmunrey/Trazum/.github/workflows/release.yml@refs/heads/main',
+          GITHUB_WORKFLOW_REF: 'TrazumAPP/Trazum/.github/workflows/release.yml@refs/heads/main',
         }),
     );
 
     assert.equal(result.status, 0);
 
     // What to type into npm, sourced from the runner.
-    assert.match(result.stdout, /Repository: Davmunrey\/Trazum/, 'the repository to configure is not named');
+    assert.match(result.stdout, /Repository: TrazumAPP\/Trazum/, 'the repository to configure is not named');
     assert.match(result.stdout, /release\.yml/, 'the workflow to configure is not named');
 
     // The token agreeing and disagreeing are both visible, as one word each.
@@ -2168,7 +2195,7 @@ describe('the publish preflight', () => {
      * So the failure step repeats it. A diagnosis printed where the reader is not
      * looking is the same as no diagnosis.
      */
-    const payload = Buffer.from(JSON.stringify({ repository: 'Davmunrey/Trazum' })).toString(
+    const payload = Buffer.from(JSON.stringify({ repository: 'TrazumAPP/Trazum' })).toString(
       'base64url',
     );
     const result = await withRegistry(
@@ -2182,13 +2209,13 @@ describe('the publish preflight', () => {
         await run('claims', url, {
           ACTIONS_ID_TOKEN_REQUEST_URL: `${url}/token?x=1`,
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'runner',
-          GITHUB_REPOSITORY: 'Davmunrey/Trazum',
+          GITHUB_REPOSITORY: 'TrazumAPP/Trazum',
         }),
     );
 
     assert.equal(result.status, 0, 'the claims mode failed the job it is diagnosing');
     assert.match(result.stdout, /npm must match/, 'it printed no diagnosis');
-    assert.match(result.stdout, /Davmunrey\/Trazum/, 'it did not name what to configure');
+    assert.match(result.stdout, /TrazumAPP\/Trazum/, 'it did not name what to configure');
   });
 
   it('the failure step prints the diagnosis where the log tail reaches', () => {
@@ -2232,6 +2259,280 @@ describe('the publish preflight', () => {
     // And the failure note, because npm's 404 names the wrong problem.
     assert.match(release, /if:\s*failure\(\)/, 'nothing explains a failed publish');
     assert.match(release, /E404/, 'the failure note does not name the error it explains');
+  });
+
+  it('pushes the release tag over git before creating the release on it', () => {
+    /**
+     * 2.7.2 published all four packages and then failed on its last step:
+     * `gh release create --target` asked the releases API to create the tag,
+     * and GitHub refused this token (a bare 403) because a pull request that
+     * changed a workflow file had merged while the job ran, and GITHUB_TOKEN
+     * can never create a ref whose workflows differ from main's. Over git the
+     * refusal names the file, and the step prints the command a person runs.
+     * The release is created on a tag that exists, never by the API making one.
+     */
+    const release = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8');
+    const step = release.split(/^      - /m).find((s) => s.startsWith('name: Publish the GitHub release and the tag (from main)'));
+    assert.ok(step, 'the merge-triggered release step is gone');
+    const run = step.replace(/^\s*#.*$/gm, '');
+    assert.doesNotMatch(run, /--target/, 'the release asks the API to create the tag again');
+    assert.match(run, /--verify-tag/, 'the release does not insist on a tag that already exists');
+    const pushed = run.indexOf('push origin "$GITHUB_SHA:refs/tags/v$version"');
+    const created = run.indexOf('gh release create');
+    assert.ok(pushed !== -1, 'nothing pushes the tag');
+    assert.ok(created !== -1, 'nothing creates the release');
+    assert.ok(pushed < created, 'the release is created before its tag is pushed');
+    // A re-run finds the tag already there and must not fail on it.
+    assert.match(run, /ls-remote --exit-code --tags origin "refs\/tags\/v\$version"/, 'a re-run would try to push an existing tag');
+    // And a refused tag says what to run, since the packages are already out.
+    assert.match(run, /git tag v\$version \$GITHUB_SHA && git push origin v\$version/, 'a refused tag leaves no recovery command');
+  });
+
+  /**
+   * The third question: is the stored token still one npm knows?
+   *
+   * `auth` asks about trusted publishing, which refused this workflow at
+   * 1.86.0 and refuses it still, while the uploads go through on the granular
+   * token in `NPM_TOKEN`. Nothing asked about that token until 2.7.10's release
+   * pull request merged on a day it no longer worked: five minutes of checks,
+   * then `E404 Not Found - PUT` on the first upload, under a failure note that
+   * said a job holding the token had failed for some other reason.
+   *
+   * The registry here is a stand-in on a loopback socket. Against the real one,
+   * measured on 2026-11-17, a token npm does not know is answered 401.
+   */
+  const STORED = 'npm_storedTokenThatMustNeverBePrinted0000';
+
+  /** A registry that records what `whoami` was asked with, and answers `status`. */
+  const whoami = (status, seen) => (req, res) => {
+    seen.push({ url: req.url, method: req.method, authorization: req.headers.authorization });
+    res.writeHead(status, { 'content-type': 'application/json' }).end(status === 200 ? '{"username":"somebody"}' : '{}');
+  };
+
+  it('asks npm whether the stored token is alive, with the request npm whoami makes', async () => {
+    const seen = [];
+    const result = await withRegistry(whoami(200, seen), async (url) => await run('token', url, { NODE_AUTH_TOKEN: STORED }));
+
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(seen, [{ url: '/-/whoami', method: 'GET', authorization: `Bearer ${STORED}` }]);
+    assert.match(result.stdout, /::notice::npm accepts the token stored as NPM_TOKEN/);
+    assert.doesNotMatch(result.stdout, /::(warning|error)::/, 'it raised an alarm over a token npm accepts');
+    // An accepted token is not a promise: its scope and its two-factor standing are not askable.
+    assert.match(result.stdout, /the upload still decides/);
+    assert.match(result.stdout, /fails with EOTP/);
+    // Whose token it is stays out of the log: nothing from the answer is quoted.
+    assert.doesNotMatch(result.stdout, /somebody/, 'the account name from the response was printed');
+  });
+
+  it('says a refused token is expired or revoked, and how to renew it, without failing the job', async () => {
+    for (const status of [401, 403]) {
+      const seen = [];
+      const result = await withRegistry(whoami(status, seen), async (url) => await run('token', url, { NODE_AUTH_TOKEN: STORED }));
+
+      assert.equal(seen.length, 1);
+      assert.match(result.stdout, new RegExp(`::error::npm refuses the token stored as NPM_TOKEN \\(${status}\\): it has expired or been revoked`));
+      // What it will look like later, so the E404 is recognised when it comes.
+      assert.match(result.stdout, /E404 Not Found - PUT/);
+      // And every step of the fix, the last of which is the one nobody did before.
+      for (const step of ['Granular Access Token', 'without a one-time code', 'NPM_TOKEN secret of the release environment', '.github/release-credentials.json', 're-run the failed jobs']) {
+        assert.ok(result.stdout.includes(step), `the refusal does not say: ${step}`);
+      }
+      /**
+       * It reports. A trusted publisher npm accepted would need no token at
+       * all, and a gate on a dead one would stop a release that would have
+       * gone out.
+       */
+      assert.equal(result.status, 0, `a ${status} failed the job`);
+    }
+  });
+
+  it('never prints the token, whatever npm answers', async () => {
+    const { mkdtempSync, readFileSync: read } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    for (const status of [200, 401, 403, 302, 500]) {
+      const summaryPath = join(mkdtempSync(join(tmpdir(), 'trazum-token-')), 'summary.md');
+      const result = await withRegistry(
+        whoami(status, []),
+        async (url) => await run('token', url, { NODE_AUTH_TOKEN: STORED, GITHUB_STEP_SUMMARY: summaryPath }),
+      );
+      const everything = result.stdout + result.stderr + read(summaryPath, 'utf8');
+      assert.ok(!everything.includes(STORED), `the token was printed on a ${status}`);
+      // Nor a piece of it: a "helpful" prefix or suffix is most of a credential.
+      for (const piece of [STORED.slice(4, 12), STORED.slice(-8)]) {
+        assert.ok(!everything.includes(piece), `part of the token was printed on a ${status}`);
+      }
+    }
+  });
+
+  it('sends the token to npm or to this machine, and to no host an environment variable names', async () => {
+    /**
+     * `TRAZUM_NPM_REGISTRY` exists so these tests can stand a registry up. A
+     * credential that followed it anywhere would make that variable the most
+     * dangerous line in the release job.
+     */
+    const elsewhere = await run('token', 'https://registry.example.invalid', { NODE_AUTH_TOKEN: STORED });
+    assert.equal(elsewhere.status, 0);
+    assert.match(elsewhere.stdout, /::warning::The npm token was not checked: .* the token is sent nowhere else/);
+    // No request was attempted: a lookup of that host would have said so instead.
+    assert.doesNotMatch(elsewhere.stdout, /Could not reach npm/);
+
+    const plainHttp = await run('token', 'http://registry.npmjs.org', { NODE_AUTH_TOKEN: STORED });
+    assert.match(plainHttp.stdout, /the token is sent nowhere else/, 'the token would cross the network in the clear');
+
+    // A redirect is not followed: the second host never sees the request.
+    const second = [];
+    await withRegistry(whoami(200, second), async (target) => {
+      const result = await withRegistry(
+        (_req, res) => res.writeHead(302, { location: `${target}/-/whoami` }).end(),
+        async (url) => await run('token', url, { NODE_AUTH_TOKEN: STORED }),
+      );
+      assert.deepEqual(second, [], 'the token followed a redirect');
+      assert.match(result.stdout, /::warning::npm gave an answer about the stored token that this check does not know/);
+      assert.doesNotMatch(result.stdout, /::notice::npm accepts/);
+    });
+  });
+
+  it('says so when no token reached the step, and asks npm nothing', async () => {
+    const seen = [];
+    const result = await withRegistry(whoami(200, seen), async (url) => await run('token', url, { NODE_AUTH_TOKEN: '' }));
+    assert.equal(result.status, 0);
+    assert.deepEqual(seen, [], 'it asked npm about a token it does not hold');
+    assert.match(result.stdout, /::notice::No npm token reached this step/);
+    assert.match(result.stdout, /trusted publishing alone/);
+  });
+
+  it('calls an answer it does not know unknown, and an unreachable registry the same', async () => {
+    const odd = await withRegistry(whoami(500, []), async (url) => await run('token', url, { NODE_AUTH_TOKEN: STORED }));
+    assert.equal(odd.status, 0);
+    assert.match(odd.stdout, /::warning::npm gave an answer about the stored token that this check does not know/);
+    assert.doesNotMatch(odd.stdout, /::(notice|error)::/, 'a 500 was read as a verdict');
+    // The number is in the log and never in the annotation or the summary.
+    assert.match(odd.stdout, /^ {2}npm answered 500 to whoami$/m);
+
+    const down = await run('token', 'http://127.0.0.1:9', { NODE_AUTH_TOKEN: STORED });
+    assert.equal(down.status, 0);
+    assert.match(down.stdout, /::warning::Could not reach npm to check the stored token/);
+    assert.match(down.stdout, /Nothing is known about it either way/);
+  });
+
+  it('writes the token verdict to the job summary, and repeats it at the end of a failed job', async () => {
+    const { mkdtempSync, readFileSync: read, existsSync: exists } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const summaryPath = join(mkdtempSync(join(tmpdir(), 'trazum-token-')), 'summary.md');
+
+    const outputPath = join(mkdtempSync(join(tmpdir(), 'trazum-token-')), 'output');
+    await withRegistry(whoami(401, []), async (url) => await run('token', url, { NODE_AUTH_TOKEN: STORED, GITHUB_STEP_SUMMARY: summaryPath, GITHUB_OUTPUT: outputPath }));
+    const written = read(summaryPath, 'utf8');
+    assert.match(written, /### npm token\n\n\*\*refused\.\*\* npm refuses the token stored as NPM_TOKEN/);
+    // And as a step output, so a dry run can end on it. One word this script wrote.
+    assert.equal(read(outputPath, 'utf8'), 'token=refused\n');
+    for (const [status, token, word] of [[200, STORED, 'accepted'], [500, STORED, 'unknown'], [200, '', 'absent']]) {
+      const path = join(mkdtempSync(join(tmpdir(), 'trazum-token-')), 'output');
+      await withRegistry(whoami(status, []), async (url) => await run('token', url, { NODE_AUTH_TOKEN: token, GITHUB_OUTPUT: path }));
+      assert.equal(read(path, 'utf8'), `token=${word}\n`);
+    }
+
+    /**
+     * `claims` is what the failure step runs. The log's tail is what gets read
+     * when a release fails, so the token's verdict is its last line, worded for
+     * someone looking at the failure above it, and the summary is not written a
+     * second time.
+     */
+    const again = join(mkdtempSync(join(tmpdir(), 'trazum-token-')), 'summary.md');
+    const refused = await withRegistry(
+      (req, res) => {
+        // The runner's OIDC endpoint and npm in one server, so the claims block prints too.
+        if (req.url.includes('audience=')) return res.writeHead(200).end('{"value":"a.b.c"}');
+        res.writeHead(401).end('{}');
+      },
+      async (url) =>
+        await run('claims', url, {
+          NODE_AUTH_TOKEN: STORED,
+          GITHUB_STEP_SUMMARY: again,
+          ACTIONS_ID_TOKEN_REQUEST_URL: `${url}/token?x=1`,
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'runner',
+        }),
+    );
+    assert.equal(refused.status, 0);
+    const lines = refused.stdout.trim().split('\n');
+    assert.ok(lines.length > 1, 'the claims block was not printed, so the order below proves nothing');
+    assert.match(lines.at(-1), /^::error::npm refuses the token stored as NPM_TOKEN \(401\)/, 'a failed job does not end on the token verdict');
+    assert.match(lines.at(-1), /If the failure above is "E404 Not Found - PUT", this is why/);
+    assert.ok(!exists(again), 'the failure step wrote the summary a second time');
+
+    // And the other way round: a live token points the reader at the scope instead.
+    assert.ok(!exists(join(dirname(again), 'output')));
+    const quiet = join(mkdtempSync(join(tmpdir(), 'trazum-token-')), 'output');
+    await withRegistry(whoami(401, []), async (url) => await run('claims', url, { NODE_AUTH_TOKEN: STORED, GITHUB_OUTPUT: quiet }));
+    assert.ok(!exists(quiet), 'the failure step overwrote the verdict the first step gave');
+
+    const alive = await withRegistry(whoami(200, []), async (url) => await run('claims', url, { NODE_AUTH_TOKEN: STORED }));
+    assert.match(alive.stdout, /::notice::npm accepts the token stored as NPM_TOKEN, so the failure above is not an expired or revoked token/);
+    assert.match(alive.stdout, /outside its scope/);
+    // The other way an accepted token fails, measured on 2026-11-17 thirteen minutes after npm accepted it.
+    assert.match(alive.stdout, /If it is "EOTP", the token was not made to publish without a one-time code/);
+  });
+
+  it('the release workflow asks about the token before the long checks, and again when it fails', () => {
+    const release = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8');
+    const steps = release.split(/^      - /m);
+    const tokenStep = steps.find((s) => /preflight\.mjs token/.test(s));
+    assert.ok(tokenStep, 'the release never asks whether the token that uploads is alive');
+    const code = tokenStep.replace(/^\s*#.*$/gm, '');
+
+    assert.match(code, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/, 'the step asks about a token it was not given');
+    // On every event: a dry run from a release branch is how it is known before merging.
+    assert.doesNotMatch(code, /^\s*if:/m, 'the token check is gated, so a dry run cannot answer it');
+    // Before `verify`: five minutes of checks ahead of a credential nobody asked about is what 2.7.10 spent.
+    assert.ok(
+      release.indexOf('preflight.mjs token') < release.indexOf('- name: Verify'),
+      'the token is checked after the long checks',
+    );
+    assert.ok(release.indexOf('preflight.mjs token') < release.indexOf('run: npm publish'));
+
+    /**
+     * A dry run ends on the verdict. The first reading of the stored token, on
+     * dry run 44057560003, was line 367 of a 42,713-line log, and the tail is
+     * what the logs API returns. The word travels through the environment: a
+     * step output spliced into a script is the injection shape, even when this
+     * repository wrote the value.
+     */
+    assert.match(code, /^\s*id: token$/m, 'the token step has no id, so nothing can read its verdict');
+    const dryRun = steps.find((s) => s.startsWith('name: Dry run finished'));
+    assert.ok(dryRun, 'the dry run has no closing step');
+    const dryCode = dryRun.replace(/^\s*#.*$/gm, '');
+    assert.match(dryCode, /TOKEN_VERDICT: \$\{\{ steps\.token\.outputs\.token \}\}/);
+    assert.match(dryCode, /echo "The npm token stored for uploads: \$\{TOKEN_VERDICT:-not checked\}\./);
+    // The script is the lines indented under `run: |`; the chunk runs on into the next job.
+    const script = [];
+    for (const line of dryCode.slice(dryCode.indexOf('run: |')).split('\n').slice(1)) {
+      if (line.trim() === '') continue;
+      if (!line.startsWith('          ')) break;
+      script.push(line.trim());
+    }
+    assert.ok(script.length >= 2, 'the dry run script was not read');
+    assert.doesNotMatch(script.join('\n'), /\$\{\{/, 'a step output is spliced into the script');
+    assert.ok(script.at(-1).includes('TOKEN_VERDICT'), 'the dry run does not end on the token verdict');
+
+    // The failure step is given the token too, so `claims` can ask again.
+    const failureStep = steps.find((s) => s.startsWith('name: What that failure probably means'));
+    assert.ok(failureStep, 'the failure note is gone');
+    const failureCode = failureStep.replace(/^\s*#.*$/gm, '');
+    assert.match(failureCode, /if: failure\(\)/);
+    assert.match(failureCode, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/, 'the failure note cannot ask about the token');
+    assert.match(failureCode, /preflight\.mjs claims/);
+    // The sentence that sent 2.7.10's reader away from the cause.
+    assert.doesNotMatch(failureCode, /this failure is something else/, 'the note again says a job holding the token failed for another reason');
+    assert.match(failureCode, /which expires/, 'the note does not say the token can expire');
+  });
+
+  it('can backfill one missing release, checked against the commit that set its version', () => {
+    const backfill = readFileSync(join(repoRoot, '.github/workflows/backfill-releases.yml'), 'utf8');
+    for (const input of ['version:', 'commit:', 'latest:']) assert.ok(backfill.includes(input), `no ${input} input`);
+    // Inputs reach the script through env, never spliced into it.
+    assert.doesNotMatch(backfill.replace(/^\s*#.*$/gm, ''), /run:[\s\S]*\$\{\{\s*inputs\./, 'an input is spliced into the script');
+    assert.match(backfill, /ONE_VERSION: \$\{\{ inputs\.version \}\}/);
+    assert.match(backfill, /does not say \$ONE_VERSION/, 'the commit is not checked against the version it claims');
   });
 });
 

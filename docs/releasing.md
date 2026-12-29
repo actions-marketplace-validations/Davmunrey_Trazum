@@ -1,5 +1,7 @@
 # Releasing
 
+[Documentation](README.md) / [Contributing](../CONTRIBUTING.md) · [Versioning](../VERSIONING.md)
+
 Publishing is the one action in this repository that cannot be undone. npm allows
 unpublishing for 72 hours and then the version number is spent for good — it can
 never be reused, even for identical content. Everything here is arranged so a
@@ -51,6 +53,13 @@ npm publish -w @trazum/mcp  --access public
   not the moment `npm publish` returns; it is the moment a stranger typing
   `npm install` gets what `RELEASES.md` says they will.
 
+  **And the dist-tag was not that moment either.** On 2.7.12 the check passed
+  at 22:42:49 UTC and `@trazum/core`'s tarball answered 404 for three minutes
+  more, so `npx @trazum/cli@2.7.12` failed with `E404` while the job was
+  tagging the release. The script now asks for each tarball as well, with a
+  `HEAD` request to the address an install fetches, and says which of the two
+  it is still waiting for.
+
 - **`npm view` 404s for several minutes after a successful publish.** The
   aggregated packument propagates behind the per-version document and the
   tarball, so `+ @trazum/cli@1.8.0` on screen and `npm view` returning 404 are
@@ -93,6 +102,20 @@ also where a required reviewer goes if you ever want publishing to need a second
 pair of eyes — the environment gate runs before the job starts, so an approval
 there blocks the publish rather than interrupting it halfway.
 
+**Since 2026-11-19 the environment is stated in the repository, with a
+required reviewer.** `.github/environments.json` holds `release` beside
+`staging` and `production` (the web app's), each with its reviewers, the
+branches and tags that may use it, and the names of its secrets, never their
+values. `npm run environments` compares GitHub with the file, and
+`npm run environments -- apply --yes`, run by an admin with their own `gh`,
+makes GitHub match it; the weekly `Repository settings` run compares and never
+writes, the way it does for the branch ruleset. `release` admits any branch on
+purpose: a dry run from a release pull request's branch is how the token is
+checked before the merge (below), and that run needs the environment too. With
+a reviewer on it, every run of the `Publish to npm` job waits for an approval,
+the dry runs included, and `decide` does not, so an ordinary merge to main
+queues behind nothing.
+
 ### 3. Configure this repository as a trusted publisher — **the token is what publishes**
 
 **Read this first.** On 2026-08-29 the merges of the 1.85.0 and 1.86.0 release
@@ -107,7 +130,7 @@ left open at 1.85.0 and 1.86.0 answered it. Provenance is signed with the job's
 OIDC identity either way, so the signed attestation proves nothing about the
 auth — the `Can this workflow authenticate to npm?` step is the only thing that
 does, and on
-[the 1.86.0 run](https://github.com/Davmunrey/Trazum/actions/runs/33274351906)
+[the 1.86.0 run](https://github.com/TrazumAPP/Trazum/actions/runs/33274351906)
 it reported:
 
 > npm refused the OIDC token for `@trazum/cli`, `@trazum/core`, `@trazum/mcp`,
@@ -165,7 +188,7 @@ and `@trazum/tokenizer-openai` — on the package's npm settings page under
 | Field | Value |
 |---|---|
 | Publisher | GitHub Actions |
-| Organization or user | `Davmunrey` |
+| Organization or user | `TrazumAPP` |
 | Repository | `Trazum` |
 | Workflow filename | `release.yml` |
 | Environment | `release` |
@@ -203,8 +226,8 @@ On a refusal the step also prints the claims the token carries:
 
 ```
   The token this run carries:
-    repository: Davmunrey/Trazum
-    workflow_ref: Davmunrey/Trazum/.github/workflows/release.yml@refs/tags/v1.9.0
+    repository: TrazumAPP/Trazum
+    workflow_ref: TrazumAPP/Trazum/.github/workflows/release.yml@refs/tags/v1.9.0
     environment: release
 ```
 
@@ -227,14 +250,108 @@ That is also why it never gates. A gate built on a guess would one day block a
 release that would have worked, and that is worse than the failure it prevents.
 What it buys is a chance of knowing before you tag, not a verdict.
 
-There is **no token to paste and none to rotate.** That is the whole design: a
-long-lived `NPM_TOKEN` would be the highest-value credential this project holds,
-sitting in repository secrets permanently for something used a few times a year,
-and unlike every other secret a leak is not recoverable by rotation alone —
-whatever was published under it stays published. A test in `security.test.js`
-asserts no workflow reaches for one.
+With a working trusted publisher there would be **no token to paste and none
+to rotate**, and that was the whole design: a long-lived `NPM_TOKEN` is the
+highest-value credential this project holds, and unlike every other secret a
+leak is not recoverable by rotation alone, because whatever was published
+under it stays published. That is not where this repository is. A token on the
+`release` environment is what uploads today, it expires, and
+[The token fallback](#the-token-fallback) is the section to read: what holds
+it, how its expiry is known in advance, and what to do the day it lapses.
 
 ## Cutting a release
+
+**Most of it is one command** (since 2.7.0):
+
+```bash
+git fetch --tags
+node scripts/prepare-release.mjs 2.7.0 --dry-run   # what would change
+node scripts/prepare-release.mjs 2.7.0             # change it
+```
+
+It moves every version that has to move in lockstep (the root, the six
+workspaces, each workspace's `@trazum/core` pin, the lockfile,
+`packages/mcp/server.json`, the plugin manifest and the MCP handshake),
+folds the files in `changes/` under the version's heading in `CHANGELOG.md`
+and deletes them, moves the
+"on npm at" line at the top of `RELEASES.md`, writes the version's
+[pricing dataset](pricing-dataset.md) with its changelog and schema into
+`apps/web/public/datasets/pricing/` from the catalogue as built (so run
+`npm run build` first; it refuses without one, and refuses to rewrite a
+version already published), and moves the
+Action pin in every document to the **newest tag that exists**. Every
+replacement is counted, and a count that differs from what a file is known to
+hold stops the run before anything is written, so a manifest added later is a
+refusal, not a version left behind. What it leaves for you is prose and
+prices, and it prints that list at the end. `node scripts/prepare-release.mjs
+--pin-only` moves the pin on its own.
+
+The pin rule is what removes the follow-up PR: the docs-pin guard allows one
+release of lag, and the newest existing tag is always within one of the
+release being cut, so a pin moved in every release PR never falls out of the
+guard. Before this, the pin moved in a separate PR after each release, and
+when two releases went by without it, the guard held every open pull request
+red for three weeks.
+
+**Between releases, the weekly scheduled CI run** calls
+`node scripts/freshness.mjs`, which fails when a provider's price review is
+past the 45-day line or the pin is two releases behind, and reports unreleased
+commits. On pull requests the same report goes to the job summary without
+failing, so a stale price review never blocks unrelated work.
+
+**The same weekly run reads the pricing pages themselves.**
+`node scripts/price-drift.mjs` fetches Anthropic's and OpenAI's pricing pages
+in their Markdown form and compares every published figure with the catalogue:
+input, output, cache hits, both cache writes, batch, the long-prompt bands
+with their own cache writes, the rows OpenAI's specialised table splits into
+"(short context)" and "(long context)", Anthropic's fast mode, its data residency multiplier (the generation it
+starts at and the multiple, against every Claude row) and its web search fee
+(the dollars per 1,000 searches, against every Claude row). A changed price is
+**drift**, a model on the page that
+the catalogue lacks is **missing**, and a page whose tables are no longer where
+the script looks is **unread**; each fails the scheduled run, and on any
+other run the report is printed in the step's log without failing. Freshness says
+how long ago a provider was read; this says whether its page still agrees.
+It never writes a price: a finding is a reason to re-read the page and change
+`packages/core/src/pricing.ts` by hand, with the page quoted. A model left
+unpriced on purpose goes in `DELIBERATELY_UNPRICED` with its reason, and is
+reported as a note on every run. Google, DeepSeek, Moonshot, xAI and Mistral
+publish no page a script reads reliably, so they stay with freshness and a
+person, and with the cross-check below. `--report` never fails;
+`--anthropic-file` and `--openai-file` run it on saved copies.
+
+**For those providers, the weekly run also asks LiteLLM.**
+`node scripts/price-crosscheck.mjs` reads LiteLLM's public
+`model_prices_and_context_window.json` (on `raw.githubusercontent.com`, a host
+`trusted-hosts.test.js` records as public data) and reports, per provider, a
+LiteLLM chat model whose id the catalogue does not price (**missing**), an
+input, output or cache-read rate that differs from the catalogue's (**differs**,
+with the catalogue's source page and the date it was read printed beside it),
+and a LiteLLM file with nothing for a provider (**unread**). A LiteLLM rate that
+equals the row's base, its rate in force or any of its tiers (DeepSeek's peak
+hours) counts as agreement and is a note naming the tier, and a retired row is
+not compared. Names are matched
+exactly, after taking off LiteLLM's own provider prefix, and never by
+resemblance: a catalogue model LiteLLM does not list is a note. **LiteLLM is a
+signal, not a source.** Nothing is copied, the script never writes a price or a
+file, and a finding means re-read the named page. On the schedule a differing
+rate or an unread file fails the run and a missing model does not, because
+LiteLLM lists retired, experimental and free models the catalogue leaves out on
+purpose; on any other run the report is printed without failing. A row a person
+re-read and found right goes in `CONFIRMED_DIFFERENCES` with the page and the
+date, and is reported as a note. `--litellm-file` runs it on a saved copy.
+
+**It also reads each provider's lifecycle.** Anthropic's deprecations page has
+one table of every model's state, and each OpenAI model page opens with a
+`Status:` line when the model is deprecated or shut down and gives its context
+window. A model the provider marks deprecated, retired or shut down that the
+catalogue still recommends is a **status** finding, and a context window that
+differs from the page is drift; both fail the scheduled run. It exists because
+the catalogue recommended GPT-5, mini and nano for weeks after their pages said
+"Status: Deprecated". `--anthropic-lifecycle-file` and `--openai-models-dir`
+run it on saved copies.
+
+The steps below are what the script does and what it leaves, in order.
 
 **Which number first.** Since 1.50.1 the version carries the narrative: a
 chapter of the arc in progress is a **patch**, and the **minor** is spent only
@@ -243,15 +360,18 @@ patch, and the changelog entry is what tells the two apart. The full reasoning,
 including what it costs a reader pinning with a tilde, is in
 [VERSIONING.md](../VERSIONING.md#what-the-three-numbers-mean-here).
 
-1. **Move `Unreleased` in `CHANGELOG.md`** under the new version heading. Per
-   [CONTRIBUTING.md](../CONTRIBUTING.md), a change that alters nothing installable
-   still has an entry, so this is usually just a rename.
-2. **Move the `ROADMAP.md` entry** from `Next` to `Released`, and say what
-   actually shipped rather than what was planned — they differ more often than
+1. **Fold `changes/` into `CHANGELOG.md`** under the new version heading, and
+   delete the files: `prepare-release.mjs` does it. Per
+   [CONTRIBUTING.md](../CONTRIBUTING.md), a change that alters nothing
+   installable still has an entry, so this is every change since the last
+   release.
+2. **Move the `ROADMAP.md` entry** from `Next` to `Released` in `HISTORY.md`,
+   and say what actually shipped rather than what was planned — they differ more often than
    they should.
-3. **Bump the version in all five manifests** — root, `packages/core`,
-   `packages/cli`, `packages/mcp`, `apps/web` — plus the `@trazum/core` dependency in
-   `packages/cli`, `packages/mcp` **and `apps/web`**, and the lockfile.
+3. **Bump the root and all six workspace manifests** — `packages/core`,
+   `packages/cli`, `packages/mcp`, `packages/tokenizer-openai`, `apps/web` and
+   `apps/vscode` — plus every workspace's pinned `@trazum/core` dependency
+   and the lockfile. The web app and editor extension remain private to npm.
    `publish.test.js` fails if they disagree, which is how the missing third one
    was found: this list said two for as long as the web app has depended on core,
    and every release that followed it left `apps/web` resolving a registry copy
@@ -263,8 +383,8 @@ including what it costs a reader pinning with a tilde, is in
    the MCP registry hosts metadata rather than artefacts, so a stale version
    there advertises a server that is no longer the one on npm, and a stranger
    is the one who finds out.
-4. **Update the README's action pin** to the release commit, with the new version
-   in the trailing comment. `security.test.js` asks git what version *that commit*
+4. **Move the action pin** (the script does this) to the newest existing
+   release commit, with its version in the trailing comment. `security.test.js` asks git what version *that commit*
    declares and fails if the label disagrees — so the pin can only be advanced
    once the commit it names exists, which is after the merge rather than in it.
 5. **Nothing to drop any more.** The "not published yet" notes are gone, and
@@ -276,9 +396,13 @@ including what it costs a reader pinning with a tilde, is in
 6. **Sweep every `.md` in the repository** — the standing rule: a release is
    not cut until all the documentation says so. Three of them are enforced by
    `publish.test.js` (`RELEASES.md` must have the version's section,
-   `CHANGELOG.md` its heading, `ROADMAP.md` a mention), so `verify` fails a
+   `CHANGELOG.md` its heading, `HISTORY.md` a mention), so `verify` fails a
    release prep that skipped them. The rest is a two-minute grep for what the
    tests cannot know is stale:
+   Update the handshake version in `packages/mcp/src/index.ts` too.
+   `packages/mcp/test/server.test.js` starts the real stdio server and checks
+   its announced version against the package manifest; no runtime manifest
+   access is added to the server.
 
    ```bash
    git grep -nE "<previous version>" -- '*.md' ':!CHANGELOG.md' ':!RELEASES.md'
@@ -323,6 +447,12 @@ including what it costs a reader pinning with a tilde, is in
    provider's page under the step above or not at all.
 
 8. `npm run verify`, and read the exit code rather than the output.
+   The agent suite includes the synthetic task stress probes documented in
+   [Contributing](../CONTRIBUTING.md#pull-requests). Run `npm run verify:packages`
+   to pack the public workspaces, install their tarballs together in a temporary
+   directory and rerun the stress probes against that installation. CI and the
+   release workflow both require this check before publication. This catches
+   missing package files and workspace-only resolution.
    Then `node scripts/adoption.mjs` and paste the line it prints under the
    new heading in `RELEASES.md`. Three public counters — npm downloads of
    `@trazum/cli` over the last thirty days, GitHub stars, the MCP registry's
@@ -334,9 +464,44 @@ including what it costs a reader pinning with a tilde, is in
    `decide` job, which sees a manifest version the registry does not have and
    hands it to the release job: verify again, publish all four packages,
    create the `v<version>` tag on the merge commit, and publish the GitHub
-   release from `RELEASES.md`. Then a third job waits for npm to serve the new
+   release from `RELEASES.md` with the bill of materials attached. Then a third job waits for npm to serve the new
    `@trazum/mcp` and updates the MCP registry listing, which was the last
    manual step until 1.80.2. No tag to type, no second step to remember.
+
+   **If the packages published and the tag or the release did not**, push the
+   tag yourself on the release commit, and the tag-triggered run skips the
+   uploads (every version is already on npm) and creates the release:
+
+   ```bash
+   git tag v2.7.2 <release commit> && git push origin v2.7.2
+   ```
+
+   That is what 2.7.2 needed. A pull request that changed a comment in
+   `ci.yml` merged while the Release run was publishing, and GitHub refuses
+   the workflow's token any ref whose `.github/workflows/` files differ from
+   main's: GITHUB_TOKEN can never hold the `workflows` permission that would
+   allow it. The failed step now says so and prints the command. **Don't merge
+   a pull request that touches `.github/workflows/` while a Release run is in
+   progress**, and it does not happen. `backfill-releases` can create one
+   missing release from its `version`, `commit` and `latest` inputs, but only
+   while that commit's workflow files still match main's.
+
+   **When the tag is pushed days later, the run it starts may fail at Verify,
+   and that is expected.** A tag-triggered run checks out the tagged commit
+   and verifies that tree before it creates the release, and some of this
+   repository's tests fail by the calendar: a promotional price in its last
+   45 days, a provider review past its window. 2.7.2's tree has failed the
+   first of those since 2026-11-16, so its tag gives a failed Release run and
+   no release page. Nothing is published either way, because every version is
+   already on npm. Finish it from the Actions tab: run `backfill-releases`
+   with the version, the release commit and `latest` off. It finds the tag,
+   skips the push it would be refused, and creates the release from
+   `RELEASES.md`.
+
+   Only the tag itself needs a person. The workflow's token is refused the
+   ref for as long as the commit's workflow files differ from main's, and an
+   agent session can neither push a tag nor create one through the GitHub
+   tools it is given.
 
    A pushed tag still works as the manual override — for re-running a release
    whose publish failed, or releasing a commit that is not the newest merge:
@@ -350,9 +515,135 @@ and it runs the same `verify` a pull request runs before anything is published �
 a release gate that checks less than the pull-request gate lets through exactly
 what the tag was for.
 
+**Every GitHub release carries a bill of materials**, from the first release
+after 2.7.7: `trazum-v<version>.cdx.json`, a CycloneDX 1.5 document listing
+each workspace and every third-party package any of them needs at run time,
+with its version, licence, purl, hash and tarball, and what depends on what.
+The release job writes it with `scripts/sbom.mjs` before anything is uploaded,
+and the script checks the document before writing it, so a bill that fails
+stops the release while nothing is published. It is read from the lockfile
+rather than made by `npm sbom --omit dev`, which on this tree leaves out seven
+packages a runtime dependency needs whenever a development tool needs them as
+well. `test/sbom.test.mjs` makes the same document on every pull request and
+requires it to hold everything `npm ls --omit dev` and `npm sbom` find. To make
+one yourself: `node scripts/sbom.mjs trazum.cdx.json`. A release created by
+hand or by `backfill-releases` has none: that workflow runs on main's tree,
+whose lockfile is not the old commit's, so a bill made there would describe
+the wrong release.
+
 `@trazum/core` publishes first. The CLI and the MCP server depend on it at an exact version, so the
 other order leaves a window where installing the CLI fails on a dependency that
 does not exist yet.
+
+## A next prerelease
+
+A `next` is a build of what is coming, on npm, for whoever asks for it:
+`npm install @trazum/cli@next`. It never moves `latest`, which is what
+`npm install @trazum/cli` resolves, and it changes nothing on the record:
+no section in `RELEASES.md`, no heading in `CHANGELOG.md`, no pricing dataset,
+no GitHub release, no files, no MCP registry listing.
+
+Its version is `MAJOR.MINOR.PATCH-next.N`, leading up to the release it
+previews: `3.1.0-next.1`, then `3.1.0-next.2`, then `3.1.0` itself through the
+ordinary release pull request. No other prerelease word is published.
+`scripts/npm-channel.mjs` decides the channel from the version and refuses
+anything else.
+
+```bash
+git fetch origin
+git switch -c next/3.1.0-next.1 origin/main
+npm run build
+node scripts/prepare-release.mjs 3.1.0-next.1   # the versions only
+npm run verify
+git commit -as -m "3.1.0-next.1"
+git tag v3.1.0-next.1
+git push origin v3.1.0-next.1                   # the tag, not the branch
+```
+
+`prepare-release.mjs` with a `-next.N` version moves the versions that move in
+lockstep (the manifests, each `@trazum/core` pin, the lockfile, `server.json`,
+the MCP handshake, the plugin manifest and the Gemini extension) and nothing
+else. The documents keep naming the release on `latest`, and the tests that
+hold a document to "the current version" read that release on a next's tree
+(`recordedVersion` in `npm-channel.mjs`), so the tree passes the same `verify`
+a release does.
+
+The tag starts the same Release workflow as a release, and goes through the
+same gate: the approval on `release`, the tag and the manifests agreeing, the
+whole `verify`, `verify:packages`, the version preflight. Then each package is
+uploaded with `--tag next`, and *npm actually serves every package* waits for
+`next` to name the version and fails at once if `latest` does. The GitHub
+release, the files and the listing are skipped.
+
+**Never merge the branch.** Main's manifests name the release on `latest`, and
+a merge to main publishes whatever version main names. A prerelease version on
+main is refused by `npm-channel.mjs` before the job that holds the token
+starts, so a merged next fails loudly rather than publishing, and the fix is to
+revert the merge. The branch can be deleted once the tag is pushed: the tag
+holds the commit.
+
+What holds it, in `npm-channel.test.js`: the table of versions and channels; a
+prerelease refused on main; a tag refused when it does not name the manifests'
+version, in both directions; every `npm publish` in `release.yml` passing
+`--tag "$NPM_DIST_TAG"` from `decide`; the wait for npm reading the same tag;
+and the GitHub release, the `assets` job and the `mcp-registry` job gated on
+`latest`.
+
+**If `latest` moved anyway**, the job says so and names the command. Put
+`latest` back on the version `RELEASES.md` says is on npm, for each package:
+
+```bash
+npm dist-tag add @trazum/cli@<the version RELEASES.md names> latest
+```
+
+## The files a release carries
+
+Besides the packages, a release carries `trazum-vscode-<version>.vsix`,
+`trazum-mcp-<version>.mcpb`, `trazum-pricing-<version>.json` and `SHA256SUMS`
+(#640, #780, #784). They are built by
+the `assets` job of `release.yml`, which needs the job that publishes, so it
+starts after `npm actually serves every package` and after the GitHub release
+exists; the publish order is not touched. The job holds `contents: write` and
+no npm credential, no `id-token` and no environment, because it runs two
+packagers fetched by `npx` at an exact version (`scripts/release-assets.mjs`
+names them). A manual run of the workflow makes the files and prints their sums
+and attaches nothing: do that from a release pull request's branch to know the
+packagers still work before the merge.
+
+The `attest` job comes last (#875). It holds `contents: write`, `id-token:
+write` and `attestations: write`, and runs nothing but `gh`, `sha256sum` and
+GitHub's `actions/attest`, pinned like every action here: the token that signs
+never shares a job with the packagers. It reads every file back from the
+release, the bill of materials included, checks them with
+`sha256sum --check --strict SHA256SUMS`, signs one build-provenance attestation
+over all of them and `SHA256SUMS`, verifies the bundle against each file with
+`gh attestation verify --signer-workflow`, and only then attaches it as
+`trazum-v<version>.sigstore.json`. A manual run skips it. If it fails, the
+packages and the files are already out and nothing is half-published: re-run
+the job, and it reads, attests and attaches again (`--clobber`). How a person
+checks a file is in `RELEASES.md`, "Checking them".
+
+The pricing dataset is not made in that job, only checked there. It is the
+document `prepare-release.mjs` wrote into `apps/web/public/datasets/pricing/`
+in the release pull request, which the site serves at the same version;
+`release-assets.mjs` builds it again from the core the job just built and
+copies the committed file only when the two are the same bytes, so the asset
+and the site's file are one file under one digest. A difference stops the job
+before anything is uploaded. It should not get that far: in the release pull
+request the document records the `pricing.ts` it was built from, so
+`test/pricing-dataset.test.mjs` compares it byte for byte with a fresh build
+and fails there, which is how a document written from a `dist/` older than its
+source is caught before the merge. `node scripts/pricing-dataset.mjs check`
+asks the same question locally.
+[The pricing dataset](pricing-dataset.md) is the page for whoever consumes it.
+
+If the job fails after the release exists, re-run it: the upload replaces what an
+earlier attempt left. The MCP registry listing waits for it and adds the bundle
+to what it publishes (below), so a failed attachment holds the listing back until
+it is re-run, and a version is never listed with a bundle that is not there.
+
+The Homebrew formula is not part of the workflow. See "The Homebrew formula is a
+manual step" in `RELEASES.md`.
 
 ## Listing on the MCP registry
 
@@ -449,6 +740,13 @@ up, once:
    90 days is a fine default. Do not create a classic automation token; granular
    is the one whose blast radius is those packages instead of the account.
 
+   **It must be allowed to publish without a one-time code.** The account
+   protects publishing with two-factor authentication, a workflow has no
+   authenticator, and a token made without that allowance authenticates and
+   is then refused the upload with `EOTP`. The first replacement token on
+   2026-11-17 was one of those. npm's token form has an option to bypass
+   two-factor authentication for the token; that is the one.
+
    **A package added after the token was made is not in its scope.** A token
    listing packages by name cannot publish a fifth one and cannot create it,
    and the failure is the same `E404` as a missing trusted publisher, on the
@@ -459,6 +757,12 @@ up, once:
    secret*, name **`NPM_TOKEN`**, value the token. An *environment* secret on
    purpose: only jobs that enter the `release` environment can read it, which
    is exactly one job in one workflow.
+3. In this repository: write the expiry date npm showed into
+   `.github/release-credentials.json`, as `"expires": "YYYY-MM-DD"`, in a pull
+   request of its own. The date is not a secret and the token never goes
+   there. It is the only way anything here learns when the token lapses: npm
+   shows the date when the token is made and this repository cannot ask for it
+   afterwards.
 
 What the trade costs, honestly: a long-lived credential now exists, and a
 leak of it is not recoverable by rotation alone — whatever was published
@@ -466,13 +770,69 @@ under it stays published. What it does **not** cost is provenance: the
 attestation is signed with the job's OIDC identity, which is independent of
 how the upload authenticates, so releases through the workflow carry
 provenance with either auth. `security.test.js` pins the containment: only
-`release.yml` may reference the secret, only in the one shape, and token
-material committed anywhere fails the build.
+`release.yml` may reference the secret, only in the one shape, only in the
+four upload steps and the two that ask npm about it, and token material
+committed anywhere fails the build.
 
-When the token expires, a release fails with the same `E404` as a missing
-trusted publisher — generate a new token and update the secret. When trusted
-publishing finally works, delete the secret; the same workflow reverts to
-pure OIDC with no edit.
+When trusted publishing finally works, delete the secret and set `"expires"`
+back to `null`; the same workflow reverts to pure OIDC with no edit.
+
+### When the token expires
+
+npm stopped accepting it on the day of 2.7.10. The release pull request
+merged on 2026-11-17, the job verified, packed and stressed the release for
+five minutes, and the first upload answered `E404 Not Found - PUT`, under a
+note that said a job holding the token had failed for some other reason.
+Nothing was half-published, and `main` named a version npm did not have. npm's
+answer does not say whether a token expired or was revoked; the fix is the
+same. Three things now stand between a lapsing token and that state:
+
+- **Two weeks ahead.** `node scripts/freshness.mjs` reads the recorded date
+  and calls it overdue from fourteen days before, which turns the weekly
+  scheduled CI run red on `main`, where GitHub notifies the owner. A date
+  nobody recorded is printed as a note that says so, on every run.
+- **Before the release is prepared.** `node scripts/prepare-release.mjs`
+  refuses to prepare a release once the recorded date has come, and lists a
+  near or unrecorded date among what is still yours. A dry run says what a
+  real run would refuse.
+- **At the start of the job.** *Is the stored npm token still alive?* asks npm
+  `whoami` with the token before `verify`, and on a manual dry run too, so a
+  dry run from a release pull request's branch answers before the merge. A
+  refusal is an error on the run page and in the job summary, with the steps
+  below, and the failure note at the end of the job asks again and ends on the
+  answer.
+
+  It reports and does not fail. Measured against the live registry on
+  2026-11-17: a token npm does not know is answered `401`, and so was the
+  token stored on the `release` environment, 42 minutes after it failed
+  2.7.10's upload
+  ([the dry run](https://github.com/TrazumAPP/Trazum/actions/runs/44057560003)).
+  The token that replaced it was answered `200` the same afternoon. What keeps
+  the step a report is the trusted publisher: if npm ever accepts it, an
+  upload needs no token, and a gate on a dead one would stop a release that
+  would have gone out.
+
+  An accepted token is not a promise, and that was measured the same day too.
+  Thirteen minutes after that `200`, the first upload with the new token
+  answered `EOTP`, "This operation requires a one-time password from your
+  authenticator": the account asks for a code to publish and the token had not
+  been made to publish without one. `whoami` cannot be asked that, nor whether
+  the token may write to each package.
+
+**Renewing it**, which only the owner of the npm account can do:
+
+1. Generate a new granular token as in step 1 above, with all the `@trazum`
+   packages in its scope.
+2. Replace the `NPM_TOKEN` secret on the `release` environment.
+3. Record the new expiry date in `.github/release-credentials.json`.
+
+**If a release pull request has already merged**, do not merge anything else
+first. Re-run the failed jobs of that release's run: it is pinned to the
+release commit, so it uploads exactly the tree its notes describe. Every push
+to `main` starts a publish attempt for whatever version the manifests name, so
+a merge between the failure and the re-run is tried again with the dead token,
+and re-running that later attempt once the token is renewed would upload the
+later tree under the release's number and notes.
 
 ## Releasing by hand
 
@@ -488,7 +848,7 @@ disk:
 
 ```bash
 cd /tmp && rm -rf trazum-release
-git clone --depth 1 https://github.com/Davmunrey/Trazum.git trazum-release
+git clone --depth 1 https://github.com/TrazumAPP/Trazum.git trazum-release
 cd trazum-release
 node -p "require('./package.json').version"        # read it: this is what ships
 npm ci
@@ -512,8 +872,20 @@ the closest a manual publish gets to not holding a credential.
 
 Run the workflow from the Actions tab. `workflow_dispatch` is **dry-run only** —
 every publish step is gated on a tag, so a manual run does the install, the
-`verify` and the `npm pack --dry-run`, and stops. A publish reachable without a
+`verify`, the `npm pack --dry-run` and the bill of materials, and stops. A publish reachable without a
 tag would be a release with no version to check against.
+
+A dry run also says which channel a tag of that tree would publish to,
+`latest` or `next`, in *Which npm channel?* and on its last line.
+
+Two of its first steps are about credentials and are worth a dry run on their
+own: *Can this workflow authenticate to npm?* (the trusted publisher) and *Is
+the stored npm token still alive?* (the token that actually uploads). Run it
+from a release pull request's branch before merging and the second one says
+whether the merge can publish. The run page shows it as an annotation, and the
+last line of the job's own script repeats it as one word (`accepted`,
+`refused`, `absent` or `unknown`), because the end of the log is what the API
+returns and the step itself is forty thousand lines above it.
 
 ## If something goes wrong
 
@@ -521,9 +893,19 @@ tag would be a release with no version to check against.
   before `verify`. Delete the tag, fix it, tag again.
 - **`E404 Not Found - PUT`** — an authentication failure, not a missing package.
   npm reports a write you are not authorised for as "not found", which is why
-  this cost an hour at the first publish and reappeared at 1.9.0. Go to step 3.
-  The workflow now says this itself on any publish failure rather than leaving it
-  in a document you have to already know to read.
+  this cost an hour at the first publish and reappeared at 1.9.0 and at 2.7.10.
+  The failed job ends on how npm answers each credential. If it says npm
+  refuses the stored token, the token has expired or been revoked: go to
+  [When the token expires](#when-the-token-expires). If it says npm accepts
+  the token, the package that failed is outside the token's scope: regenerate
+  it with every package included. Step 3 is for the trusted publisher, which
+  has not authenticated an upload yet.
+- **`EOTP`, "This operation requires a one-time password"** — the token
+  authenticates and may not publish without a two-factor code, which a
+  workflow cannot supply. Generate it again with the option that lets the
+  token bypass two-factor authentication
+  ([The token fallback](#the-token-fallback), step 1) and re-run the failed
+  job. Nothing was uploaded.
 - **`@trazum/core` published and `@trazum/cli` or `@trazum/mcp` failed** — the core version is
   spent. Bump to the next patch across all manifests and release again rather
   than trying to reuse the number; npm will not let you, and a `--force` that

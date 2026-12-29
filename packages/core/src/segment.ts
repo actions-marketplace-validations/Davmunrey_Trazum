@@ -137,6 +137,127 @@ interface Match {
   kind: ProtectionKind;
 }
 
+/**
+ * Text inside quotation marks, which a prompt quotes because the words matter.
+ *
+ * `Start every reply with "Thank you for contacting us".` is an instruction
+ * about a string, and the string is the one part of it that must not change.
+ * Before this the rules read it as prose. Measured on 2026-11-17, at the safe
+ * level:
+ *
+ *   Reply "Please hold on" when the line is busy.  ->  Reply " hold on" when ...
+ *   If the customer writes "basically nothing works", escalate.  ->  ... " nothing works" ...
+ *   Say «por favor espere» while loading.  ->  Say « espere» while loading.
+ *
+ * The model was being told to output, or to match, a different string, and
+ * the report counted the difference as tokens saved.
+ *
+ * **One line, and bounded.** A quotation mark with no partner on its line is
+ * an inch sign, a typo or a paragraph-long quotation, and none of those is a
+ * string somebody will compare against; the bound also keeps every pattern
+ * linear, which this file has learnt twice to check.
+ *
+ * **Apostrophes are not quotation marks.** A straight single quote opens a
+ * quotation only when no letter or digit comes before it, and closes one only
+ * when none comes after, so "don't" and "the customers' orders" open nothing.
+ */
+const QUOTED = new RegExp(
+  [
+    '"[^"\\n]{1,400}"',
+    '“[^”\\n]{1,400}”',
+    '„[^“”\\n]{1,400}[“”]',
+    '«[^»\\n]{1,400}»',
+    "(?<![\\p{L}\\p{N}])'[^'\\n]{1,400}'(?![\\p{L}\\p{N}])",
+    '(?<![\\p{L}\\p{N}])‘[^’\\n]{1,400}’(?![\\p{L}\\p{N}])',
+  ].join('|'),
+  'gu',
+);
+
+/** Stands in for a character somebody else already protects. Not a quotation mark, not a line end. */
+const TAKEN = '\uE002';
+
+/**
+ * Quoted spans, found with the earlier protections already in place.
+ *
+ * Run as an ordinary pattern it would lose either way round. After the
+ * others, a quotation holding a placeholder overlaps a reservation and is
+ * skipped, so `"Hello {{name}}, please hold"` stays editable. Before them, a
+ * quotation mark inside a code fence or a tag's attribute reserves a slice of
+ * it and the fence or the tag is the one skipped.
+ *
+ * So the text is scanned with every reserved character replaced by one that
+ * is neither a quotation mark nor a line end. A span on one line is swallowed
+ * whole by the quotation around it, a reservation that spans lines cannot be
+ * crossed, and a quotation mark inside a reservation is not seen at all.
+ */
+function quotedSpans(text: string, reserved: readonly Match[]): Match[] {
+  if (!/["“„«'‘]/.test(text)) return [];
+  let skeleton = text;
+  if (reserved.length > 0) {
+    // By UTF-16 unit, the unit every offset in this file is in.
+    const units = text.split('');
+    for (const { start, end } of reserved) {
+      for (let index = start; index < end; index++) {
+        if (units[index] !== '\n') units[index] = TAKEN;
+      }
+    }
+    skeleton = units.join('');
+  }
+  const found: Match[] = [];
+  for (const match of skeleton.matchAll(QUOTED)) {
+    found.push({ start: match.index, end: match.index + match[0].length, kind: 'quoted' });
+  }
+  return found;
+}
+
+/**
+ * The first of `ranges` that overlaps `[start, end)`, if one does.
+ *
+ * `ranges` is in order of where each begins and no two of them overlap, which
+ * makes it in order of where each ends as well. So the first range that ends
+ * after `start` is the only one that can be the first to overlap, and it is
+ * found by halving, not by looking at each.
+ *
+ * It was looked for one by one, with `find`, once for every match. A text of
+ * nothing but protected spans has as many reservations as matches, and the
+ * work grew with the square of them: 70 kB of placeholders, tags and code
+ * spans took half a second, and the 400 kB the HTTP API accepts took 26 to 30
+ * seconds, measured on 2026-11-18 (#716). A test with a five-second budget
+ * was the only thing that had noticed, and only on a slow machine.
+ */
+export function firstOverlap(ranges: readonly Match[], start: number, end: number): Match | undefined {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const range = ranges[middle];
+    if (range !== undefined && range.end > start) high = middle;
+    else low = middle + 1;
+  }
+  const candidate = ranges[low];
+  return candidate !== undefined && candidate.start < end ? candidate : undefined;
+}
+
+/**
+ * Whether one of `quotes` holds the whole of `[start, end)`.
+ *
+ * `quotes` is in order and no two overlap, so the only one that can hold the
+ * span is the last to begin at or before `start`. Asked of every reservation,
+ * and answered by looking at every quotation, it was the same square again.
+ */
+export function heldBy(quotes: readonly Match[], start: number, end: number): boolean {
+  let low = 0;
+  let high = quotes.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const quote = quotes[middle];
+    if (quote !== undefined && quote.start <= start) low = middle + 1;
+    else high = middle;
+  }
+  const candidate = quotes[low - 1];
+  return candidate !== undefined && end <= candidate.end;
+}
+
 /** Splits the text into segments, marking what must not be modified. */
 export function segment(text: string): Segment[] {
   /*
@@ -158,8 +279,6 @@ export function segment(text: string): Segment[] {
 
   for (const { kind, regex, trimTrailing } of PATTERNS) {
     const reserved = [...kept].sort((a, b) => a.start - b.start);
-    const overlapping = (start: number, end: number): Match | undefined =>
-      reserved.find((range) => start < range.end && end > range.start);
 
     // Copy the regex so lastIndex is not shared between calls.
     const re = new RegExp(regex.source, regex.flags);
@@ -174,7 +293,7 @@ export function segment(text: string): Segment[] {
       if (matched.length === 0) continue;
       const start = m.index;
       const end = start + matched.length;
-      const hit = overlapping(start, end);
+      const hit = firstOverlap(reserved, start, end);
       if (hit !== undefined) {
         // Not simply skipped: the scan resumes where the reservation ends, so
         // a legitimate match sitting just past it is still found.
@@ -183,6 +302,18 @@ export function segment(text: string): Segment[] {
       }
       kept.push({ start, end, kind });
     }
+  }
+
+  // Quotations last, around whatever is already reserved inside them: a
+  // reservation a quotation swallows is dropped in favour of the quotation.
+  const quoted = quotedSpans(text, kept);
+  if (quoted.length > 0) {
+    const outside = kept.filter((range) => !heldBy(quoted, range.start, range.end));
+    kept.length = 0;
+    // A loop, not a spread push: a spread passes every element as an argument,
+    // and 200,000 quotations overflow the stack (#937).
+    for (const range of outside) kept.push(range);
+    for (const range of quoted) kept.push(range);
   }
 
   // Order for emission; within one pattern matches never overlap, and across

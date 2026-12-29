@@ -1,5 +1,7 @@
 # Something that runs, and why it is not us
 
+[Documentation](README.md) / [Usage inputs](usage-logs.md) · [CI gates](ci.md) · [Gateway](gateway.md)
+
 Everything in Trazum happens when somebody runs a command. The failures worth
 catching — a retry loop, a prompt that grew, a model swapped in a deploy —
 happen at 3pm on a Tuesday, and a report somebody runs three weeks later is an
@@ -15,14 +17,13 @@ answer runs out.
 | --- | --- | --- |
 | Measurements arriving on their own | `trazum connect <provider>`, idempotent over overlapping windows | The scheduler |
 | A crossing judged the afternoon it happens | `trazum watch --once`, whose state file survives a restart | The scheduler |
-| An alert reaching a person | A non-zero exit code, `--json` on stdout, `--webhook <url>` | The inbox, the channel, the URL |
+| An alert reaching a person | A non-zero exit code, `--json` on stdout, `--webhook <url>`, and `--notify` for a desktop notification | The inbox, the channel, the URL |
 | Knowing the scheduler itself stopped | `trazum pulse --max-stale-hours <n>` | Somewhere that already runs on a schedule — your CI |
 
-**There is no account, no upload and no hosted anything.** That is not an
-omission somebody means to fix later: a tool whose whole argument is that it
-reads your bill without uploading it cannot also be the place everybody's bill
-is uploaded. The reasoning is in [the doctrine](doctrine.md); this page is what
-follows from it in practice.
+**These CLI schedules require no Trazum account or hosted control plane.**
+Provider imports contact the provider you configure; optional webhooks send
+alerts to the endpoint you select. The optional [web accounts](accounts.md)
+and prompt library are separate from this local scheduling workflow.
 
 ## What actually has to run
 
@@ -45,6 +46,23 @@ it a resumed watcher re-alerts on yesterday's crossing — noise nobody reads �
 and implies it was watching the whole time, which is a claim it cannot make.
 With it, the crossing stays quiet and the unwatched stretch gets named once.
 
+**With no store at all**, `trazum watch --sessions --once` judges the sessions
+Claude Code, Codex and Gemini CLI keep on this machine, the ones `trazum bill`
+reads, against the same budgets. Nothing is pulled and nothing is kept but that
+state file, which records the sessions' crossings apart from the store's. A
+crontab line for it is yours to write (`proactive on` writes the store's):
+
+```
+17 * * * * cd /srv/app && trazum watch --sessions --once --notify
+```
+
+`--notify` shows a desktop notification for what is new, through `osascript`,
+`notify-send` or a PowerShell toast, whichever the machine has. A cron job has
+no desktop session on Linux unless you hand it one (`DISPLAY` or
+`DBUS_SESSION_BUS_ADDRESS`), and when the notifier cannot show it the run says
+so and the exit code still carries the crossing. See
+[the command reference](commands.md#the-afternoon-it-happened-trazum-watch).
+
 **3. Keep.** `trazum store --prune --keep <n>` bounds the file a year of this
 produces. Nothing here needs the raw logs, which is what the privacy story
 required anyway.
@@ -55,6 +73,11 @@ required anyway.
 
 Each of these runs the same command. Pick whichever your machines already have;
 none is better than the others and Trazum does not care which.
+
+**On Linux and macOS, `trazum proactive on` writes the watch line for you**: one managed line in your crontab for the
+project you run it in, only after you say yes, and `trazum proactive off` removes it. It does not run `connect`, which
+reads from the provider over the network, so the line below that pulls is still yours. See
+[speaking first](commands.md#speaking-first-trazum-proactive).
 
 **cron** — the exit code is the transport. A non-zero exit makes cron mail the
 output to the crontab's owner, which is alerting nobody had to build.
@@ -137,7 +160,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: week
         run: echo "since=$(date -u -d '7 days ago' +%F)" >> "$GITHUB_OUTPUT"
-      - uses: Davmunrey/Trazum@b6dd9349b7c1502688b609a7c1adbe20aac82c79  # 2.4.1
+      - uses: TrazumAPP/Trazum@4062091038d24b29a1aa7860fca596912fee4eea  # 3.0.5
         with:
           usage-log: logs/           # a directory is read in name order as one bill
           since: ${{ steps.week.outputs.since }}

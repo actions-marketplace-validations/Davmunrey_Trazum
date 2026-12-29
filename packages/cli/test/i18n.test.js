@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { CONFIG_KEYS, CONFIG_USAGE_KEYS, CONTRACT_NAMES, LOCALES } from '@trazum/core';
 
 import { LOCALE_ENV_VARS, detectLocale, en, es, getCliMessages } from '../dist/i18n/index.js';
-import { COLOUR_ENV_VARS } from '../dist/style.js';
+import { TERMINAL_ENV_VARS } from '../dist/style.js';
 import { NEUTRALISED, REMOVED, SPAWN_ENV } from './env.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -102,6 +102,32 @@ describe('catalogue parity', () => {
       );
     }
     assert.deepEqual(Object.keys(es.models.columns).sort(), Object.keys(en.models.columns).sort());
+  });
+
+  it('the Spanish catalogue names its placeholders in Spanish, with one word for each thing', () => {
+    // A Spanish reader was told `-o <file>` in one line and `-o <fichero>` in
+    // the next, `--label <name>` beside `--label <nombre>`, and the same file
+    // was `<archivo>` in twelve places and `<fichero>` in fifty-six. The
+    // catalogue's text is read as written, so every placeholder in it is held.
+    const source = readFileSync(new URL('../src/i18n/es.ts', import.meta.url), 'utf8');
+    const SPANISH = {
+      file: 'fichero',
+      archivo: 'fichero',
+      'archivo-nuevo': 'fichero-nuevo',
+      directory: 'directorio',
+      name: 'nombre',
+      label: 'etiqueta',
+      'item,...': 'elemento,...',
+      provider: 'proveedor',
+      'usage.jsonl': 'uso.jsonl',
+      yyyy: 'aaaa',
+    };
+    const found = [...source.matchAll(/<([^<>\s]+)>/g)].map((match) => match[1]).filter((word) => Object.hasOwn(SPANISH, word));
+    assert.deepEqual(
+      [...new Set(found)].map((word) => `<${word}> should be <${SPANISH[word]}>`),
+      [],
+      'placeholders in the Spanish catalogue that are English, or a second word for a thing that has one',
+    );
   });
 
   it('every command appears in the help, in every locale', () => {
@@ -559,25 +585,25 @@ describe('the suite does not depend on the machine it runs on', () => {
      * Node's own colour on and still makes it warn that `NO_COLOR` is being
      * ignored, into the output these tests parse. The key has to be gone.
      */
-    for (const name of COLOUR_ENV_VARS) {
+    for (const name of TERMINAL_ENV_VARS) {
       if (name === 'NO_COLOR') continue;
       assert.equal(name in SPAWN_ENV, false, `${name} reaches a spawned run from the machine`);
     }
     assert.equal(SPAWN_ENV.NO_COLOR, '1', 'the one colour variable this suite does set is unset');
-    assert.ok(COLOUR_ENV_VARS.includes('FORCE_COLOR'), 'the variable that was missed is missing again');
+    assert.ok(TERMINAL_ENV_VARS.includes('FORCE_COLOR'), 'the variable that was missed is missing again');
   });
 
   it('and the painter reads no environment variable its own list does not name', () => {
     /**
      * The list is a claim, so it is derived from the module it describes rather
      * than trusted. A colour variable read in `style.ts` and missing from
-     * `COLOUR_ENV_VARS` would leave `env.mjs` neutralising three of four, which
+     * `TERMINAL_ENV_VARS` would leave `env.mjs` neutralising three of four, which
      * is how `LC_MESSAGES` was missed on the locale side.
      */
     const painter = readFileSync(join(here, '..', 'src', 'style.ts'), 'utf8');
-    const read = [...painter.matchAll(/process\.env\.([A-Z_]+)/g)].map(([, name]) => name);
+    const read = [...painter.matchAll(/\benv\.([A-Z_]+)/g)].map(([, name]) => name);
     assert.ok(read.length > 0, 'no environment read found in style.ts — has the module moved?');
-    assert.deepEqual([...new Set(read)].sort(), [...COLOUR_ENV_VARS].sort());
+    assert.deepEqual([...new Set(read)].sort(), [...TERMINAL_ENV_VARS].sort());
   });
 
   it('and what the shared environment read out of each source is what that source exports', () => {
@@ -589,6 +615,67 @@ describe('the suite does not depend on the machine it runs on', () => {
      * added to the detector fails here instead of quietly neutralising nothing.
      */
     assert.deepEqual(NEUTRALISED, [...LOCALE_ENV_VARS]);
-    assert.deepEqual(REMOVED, [...COLOUR_ENV_VARS]);
+    assert.deepEqual(REMOVED, [...TERMINAL_ENV_VARS]);
+  });
+});
+
+/**
+ * `trazum task` and `trazum filter` parse their own arguments and were
+ * dispatched before the language was read: `--locale` broke them, `LANG` did
+ * nothing, and every message was English (#871). The messages are still
+ * raised in English, by these two and by the core's task analysis, which has
+ * no locale; the catalogue says each one in the reader's language. This reads
+ * every message from the sources, so a new one with no Spanish fails here.
+ */
+describe('task and filter speak the reader\'s language', () => {
+  const root = join(here, '../..');
+  const SOURCES = ['cli/src/task.ts', 'cli/src/task-files.ts', 'cli/src/filter.ts', 'core/src/task-analysis.ts', 'core/src/task.ts'];
+  /** Each literal an error is raised with, or `say` is called on, a template's holes filled with a sample. */
+  const raised = SOURCES.flatMap((file) => {
+    const text = readFileSync(join(root, file), 'utf8');
+    return [...text.matchAll(/(?:Error|say)\(\s*(['`])((?:(?!\1)[^\\]|\\.)+)\1\s*\)/g)].map(([, , body]) =>
+      body.replace(/(--)?\$\{[^}]+\}/g, (_, dashes) => (dashes ? '--id' : '123')),
+    );
+  });
+
+  it('reads the messages it holds to from the sources', () => {
+    assert.ok(raised.length >= 30, `only ${raised.length} messages were read, so the pattern no longer matches the sources`);
+    assert.ok(raised.includes('Unknown task action. Run trazum task --help.'));
+    assert.ok(raised.includes('Missing --id. Run trazum task --help.'));
+  });
+
+  it('says every one of them in Spanish, and leaves English as it is', () => {
+    const untranslated = raised.filter((message) => es.taskFilter.say(message) === message);
+    assert.deepEqual(untranslated, [], 'a task or filter message has no Spanish');
+    for (const message of raised) assert.equal(en.taskFilter.say(message), message);
+    const english = raised.map((message) => es.taskFilter.say(message)).filter((said) => /\b(the|must|cannot|Run|Invalid|Input)\b/.test(said));
+    assert.deepEqual(english, [], 'a Spanish message still carries English');
+  });
+
+  it('has a Spanish help with the same commands and options as the English one', () => {
+    const shape = (help) => [...help.matchAll(/trazum (?:task|filter) [a-z]+|--[a-z-]+|-o\b/g)].map(([found]) => found);
+    assert.deepEqual(shape(es.taskFilter.taskHelp(10)), shape(en.taskFilter.taskHelp(10)));
+    assert.deepEqual(shape(es.taskFilter.filterHelp), shape(en.taskFilter.filterHelp));
+    for (const help of [es.taskFilter.taskHelp(10), es.taskFilter.filterHelp]) {
+      assert.ok(help.startsWith('Uso:\n'));
+      assert.doesNotMatch(help, /<(file|text|type|label|private-directory|existing-file|report\.json|before\.json|after\.json|new-[a-z.-]+)>/);
+    }
+  });
+
+  it('answers in the language --locale or the environment asks for, and still takes --locale out of their way', () => {
+    const cli = join(here, '../dist/index.js');
+    const run = (args, environment = SPAWN_ENV) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: environment });
+    for (const command of ['task', 'filter']) {
+      const asked = run([command, '--help', '--locale', 'es']);
+      assert.equal(asked.status, 0, asked.stderr);
+      assert.ok(asked.stdout.startsWith('Uso:\n'), `${command} --help --locale es`);
+      const english = run([command, '--help', '--locale', 'en']);
+      assert.equal(english.status, 0, english.stderr);
+      assert.ok(english.stdout.startsWith('Usage:\n'), `${command} --help --locale en`);
+    }
+    const fromEnvironment = run(['task', 'nope'], { ...SPAWN_ENV, TRAZUM_LOCALE: 'es' });
+    assert.equal(fromEnvironment.status, 1);
+    assert.match(fromEnvironment.stderr, /Acción de task desconocida/);
+    assert.match(run(['filter', 'nope', '--locale', 'es']).stderr, /Argumentos no válidos/);
   });
 });

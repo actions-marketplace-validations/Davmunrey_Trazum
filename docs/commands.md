@@ -1,10 +1,141 @@
 # The command reference
 
-The [README](../README.md) is the front door: what Trazum is, the
-forty-two-command map, and the first five minutes. This page is the book
-behind it — every command's full chapter, verbatim, with the same worked
-examples and the same refusals. Nothing here is a summary of the README;
-the README is a summary of this.
+[Documentation](README.md) / Command reference
+
+Start with the [quick start](quick-start.md) for a first result, or
+[setup](setup.md) for installation and integrations. This page contains the
+detailed recipes and their limitations. `trazum <command> --help` lists flags.
+
+## Find a command
+
+| Task | Recipes |
+|---|---|
+| Read and reconcile spend | [bill](#one-door-trazum-bill) · [profile](#where-the-money-actually-went-trazum-profile) · [connect](#your-bill-without-the-export-trazum-connect) · [reconcile](#what-you-were-actually-billed-trazum-reconcile) · [import OpenTelemetry](#the-universal-cost-lens-trazum-from-otel) |
+| Plan and measure changes | [plan](#the-plan-trazum-plan) · [verify](#did-it-work-trazum-verify) · [switch](#when-does-the-switch-pay-trazum-switch) · [route](#is-the-cheaper-model-good-enough-trazum-route) · [history](#the-long-run-trazum-history) |
+| Review an agent task | [task](#task-efficiency-trazum-task): analyze repetitions, apply a reviewed policy and compare explicit outcomes; since 2.6.0 · [waste](#what-a-session-paid-for-twice-trazum-waste): what a coding-agent session paid for twice, priced |
+| Set policies and watch budgets | [baseline / check](#the-ci-gate-a-budget-is-a-ceiling-a-baseline-is-a-gate) · [configuration](#project-defaults-trazumconfigjson) · [watch](#the-afternoon-it-happened-trazum-watch) · [proactive](#speaking-first-trazum-proactive) · [session-guard](#a-spend-limit-for-a-session-trazum-session-guard) · [weekly](#the-week-written-down-trazum-weekly) · [gateway](#in-the-path-of-the-call-trazum-gateway) · [serve](#before-the-call-is-sent-trazum-serve) |
+| Improve prompts | [use measured traffic](#the-multiplication-stops-guessing---from-log) · [reorder](#reordering-for-the-cache---reorder) · [rank](#which-prompt-to-fix-first-trazum-rank) · [prune](#which-few-shot-examples-earn-their-tokens-trazum-prune) · [evaluate](#does-the-shorter-prompt-still-work) |
+| Integrate and report | [MCP](#an-mcp-server-so-an-agent-can-budget-its-own-prompts) · [conform](#building-on-the-format-trazum-conform) · [rollup](#more-than-one-machine-trazum-rollup) · [receipt](#a-figure-that-still-answers-elsewhere-trazum-receipt) · [report](#the-year-from-what-was-already-written-down-trazum-report) |
+
+[All commands](../README.md#the-61-commands) · [Usage inputs](usage-logs.md) · [JSON output](json-output.md)
+
+<details>
+<summary>All chapters on this page</summary>
+
+- [Task efficiency: `trazum task`](#task-efficiency-trazum-task)
+- [The multiplication stops guessing: `--from-log`](#the-multiplication-stops-guessing---from-log)
+- [Reordering for the cache: `--reorder`](#reordering-for-the-cache---reorder)
+- [Prompts where they actually live](#prompts-where-they-actually-live)
+- [Does the shorter prompt still work?](#does-the-shorter-prompt-still-work)
+- [The CI gate: a budget is a ceiling, a baseline is a gate](#the-ci-gate-a-budget-is-a-ceiling-a-baseline-is-a-gate)
+- [A whole repository of prompts](#a-whole-repository-of-prompts)
+- [The fleet: `profile --by-source`](#the-fleet-profile---by-source)
+- [The plan: `trazum plan`](#the-plan-trazum-plan)
+- [Did it work? `trazum verify`](#did-it-work-trazum-verify)
+- [The long run: `trazum history`](#the-long-run-trazum-history)
+- [Your bill, without the export: `trazum connect`](#your-bill-without-the-export-trazum-connect)
+- [Keeping it: `trazum store`](#keeping-it-trazum-store)
+- [The afternoon it happened: `trazum watch`](#the-afternoon-it-happened-trazum-watch)
+- [Speaking first: `trazum proactive`](#speaking-first-trazum-proactive)
+- [A spend limit for a session: `trazum session-guard`](#a-spend-limit-for-a-session-trazum-session-guard)
+- [What a session paid for twice: `trazum waste`](#what-a-session-paid-for-twice-trazum-waste)
+- [The week, written down: `trazum weekly`](#the-week-written-down-trazum-weekly)
+- [Before the call is sent: `trazum serve`](#before-the-call-is-sent-trazum-serve)
+- [The counterpart: recording an outcome](#the-counterpart-recording-an-outcome)
+- [What an outcome costs](#what-an-outcome-costs)
+- [Is the ladder saving money, or is it a bill? `trazum ladder`](#is-the-ladder-saving-money-or-is-it-a-bill-trazum-ladder)
+- [Two arms on real traffic: `trazum experiment`](#two-arms-on-real-traffic-trazum-experiment)
+- [The gate that fails a build for quality: `trazum quality`](#the-gate-that-fails-a-build-for-quality-trazum-quality)
+- [The findings a dictionary cannot see: `trazum semantic`](#the-findings-a-dictionary-cannot-see-trazum-semantic)
+- [Whose money: `trazum owners`](#whose-money-trazum-owners)
+- [Should you sign that commitment? `trazum commitment`](#should-you-sign-that-commitment-trazum-commitment)
+- [The year, from what was already written down: `trazum report`](#the-year-from-what-was-already-written-down-trazum-report)
+- [In the path of the call: `trazum gateway`](#in-the-path-of-the-call-trazum-gateway)
+- [Charting it: `doctor --otlp-out`](#charting-it-doctor---otlp-out)
+- [A whole library, before and after: `diff --all`](#a-whole-library-before-and-after-diff---all)
+- [The whole workspace at once: `trazum doctor`](#the-whole-workspace-at-once-trazum-doctor)
+- [Project defaults: `trazum.config.json`](#project-defaults-trazumconfigjson)
+- [Rewrites the rules cannot do: `--suggest`](#rewrites-the-rules-cannot-do---suggest)
+- [Which prompt to fix first: `trazum rank`](#which-prompt-to-fix-first-trazum-rank)
+- [Who made this prompt expensive: `trazum blame`](#who-made-this-prompt-expensive-trazum-blame)
+- [Did this edit make it worse?](#did-this-edit-make-it-worse)
+- [Building on the format: `trazum conform`](#building-on-the-format-trazum-conform)
+- [More than one machine: `trazum rollup`](#more-than-one-machine-trazum-rollup)
+- [You describe it, it asks: `trazum write`](#you-describe-it-it-asks-trazum-write)
+- [Where the month stands: `trazum position`](#where-the-month-stands-trazum-position)
+- [A figure that still answers elsewhere: `trazum receipt`](#a-figure-that-still-answers-elsewhere-trazum-receipt)
+- [Did anything stop running: `trazum pulse`](#did-anything-stop-running-trazum-pulse)
+- [This machine, measured: `trazum bench`](#this-machine-measured-trazum-bench)
+- [Telling us something: `trazum feedback`](#telling-us-something-trazum-feedback)
+- [Before the first report: `trazum init`](#before-the-first-report-trazum-init)
+- [Where a file's prompts go: `trazum where`](#where-a-files-prompts-go-trazum-where)
+- [The contracts as JSON Schema: `trazum schema`](#the-contracts-as-json-schema-trazum-schema)
+- [What each rule does, and what it recovers here: `trazum rules`](#what-each-rule-does-and-what-it-recovers-here-trazum-rules)
+- [What a model costs today: `trazum models`](#what-a-model-costs-today-trazum-models)
+- [Repeated log lines, before an agent reads them: `trazum filter`](#repeated-log-lines-before-an-agent-reads-them-trazum-filter)
+- [Languages](#languages)
+- [The report](#the-report)
+- [The prompt](#the-prompt)
+- [Connecting your own LLM](#connecting-your-own-llm)
+- [Prices that are not a table somebody typed: `--pricing-live`](#prices-that-are-not-a-table-somebody-typed---pricing-live)
+- [Where the money actually went: `trazum profile`](#where-the-money-actually-went-trazum-profile)
+- [Codex sessions: `trazum from-codex`](#codex-sessions-trazum-from-codex)
+- [Gemini CLI sessions: `trazum from-gemini-cli`](#gemini-cli-sessions-trazum-from-gemini-cli)
+- [The agent's own bill: `trazum from-claude-code`](#the-agents-own-bill-trazum-from-claude-code)
+- [The universal cost lens: `trazum from-otel`](#the-universal-cost-lens-trazum-from-otel)
+- [The gateway everybody already runs: `trazum from-litellm`](#the-gateway-everybody-already-runs-trazum-from-litellm)
+- [The proxy that kept every request: `trazum from-helicone`](#the-proxy-that-kept-every-request-trazum-from-helicone)
+- [The tree that is not a list: `trazum from-langsmith`](#the-tree-that-is-not-a-list-trazum-from-langsmith)
+- [What you were actually billed: `trazum reconcile`](#what-you-were-actually-billed-trazum-reconcile)
+- [What the provider itself says: `trazum from-anthropic`](#what-the-provider-itself-says-trazum-from-anthropic)
+- [What OpenAI says: `trazum from-openai`](#what-openai-says-trazum-from-openai)
+- [One door: `trazum bill`](#one-door-trazum-bill)
+- [What the router says: `trazum from-openrouter`](#what-the-router-says-trazum-from-openrouter)
+- [What ccusage already reports: `trazum from-ccusage`](#what-ccusage-already-reports-trazum-from-ccusage)
+- [When does the switch pay: `trazum switch`](#when-does-the-switch-pay-trazum-switch)
+- [The model you run yourself: `trazum ownrate`](#the-model-you-run-yourself-trazum-ownrate)
+- [The rates your organisation already gave Claude Code: `trazum model-pricing`](#the-rates-your-organisation-already-gave-claude-code-trazum-model-pricing)
+- [What would actually move this bill](#what-would-actually-move-this-bill)
+- [What re-sending the conversation costs](#what-re-sending-the-conversation-costs)
+- [Is the cheaper model good enough: `trazum route`](#is-the-cheaper-model-good-enough-trazum-route)
+- [Did the caching actually pay for itself?](#did-the-caching-actually-pay-for-itself)
+- [Does the TTL fit how fast the turns come?](#does-the-ttl-fit-how-fast-the-turns-come)
+- [What one session costs](#what-one-session-costs)
+- [Conversations that never came back](#conversations-that-never-came-back)
+- [What this log cannot answer yet](#what-this-log-cannot-answer-yet)
+- [The bill as a CI gate](#the-bill-as-a-ci-gate)
+- [Token counting](#token-counting)
+- [Updating prices](#updating-prices)
+- [When a price is not one number](#when-a-price-is-not-one-number)
+- [Which few-shot examples earn their tokens: `trazum prune`](#which-few-shot-examples-earn-their-tokens-trazum-prune)
+- [An MCP server, so an agent can budget its own prompts](#an-mcp-server-so-an-agent-can-budget-its-own-prompts)
+- [The pre-commit framework](#the-pre-commit-framework)
+
+</details>
+
+### Task efficiency: `trazum task`
+
+**Available since 2.6.0.** Group explicit Claude Code
+and Codex transcripts under a declared task and acceptance criterion, review
+repetition evidence, and compare a later accepted task after one instruction
+change. See the [complete walkthrough](task-efficiency.md) for commands,
+privacy, limits and interpretation.
+
+| Subcommand | Result |
+|---|---|
+| `task analyze` | JSON report from explicit `--claude-code` / `--codex` files, with `--id`, `--type` and `--criterion`. Outcome defaults to `unknown`; `accepted` / `rejected` require `--assessor`. |
+| `task policy <report.json>` | Print the fixed optional instruction policy for review. |
+| `task apply <report.json> --instructions <file>` | Append the exact managed policy block to an explicit existing instruction file, idempotently. |
+| `task compare <before.json> <after.json>` | JSON observations, quality regression or inconclusive evidence; no causal savings claim. |
+| `task revert --instructions <file>` | Remove only the exact unchanged managed block, preserving other instructions. |
+| `task evaluate --plan <plan.json> <before.json> <after.json> ...` | Weigh matched baseline and policy pairs against a bar declared in a plan: tokens per accepted task, acceptance rate, repeated failures. A pair that does not match is kept with its reasons and left out of the totals. |
+
+`analyze`, `policy`, `compare` and `evaluate` accept `-o` / `--out` to create a new private
+file; existing files are refused. `analyze`, `compare` and `evaluate` emit JSON by default;
+`--json` is optional. Analysis accepts up to 16 sources and 400,000 UTF-16 code units
+in aggregate. Reports exclude raw tool content and source paths; explicit task
+metadata and non-cryptographic reuse checks remain. No source discovery,
+automatic run control, model call or global configuration change is performed.
 
 ### The multiplication stops guessing: `--from-log`
 
@@ -170,12 +301,11 @@ trazum check src/ --max-tokens 2000
 ```
 
 ```
-src/ — 2 prompts
-
-  OK      34 / 2,000   src/prompts.ts#support-system
-  OK      19 / 2,000   src/prompts.ts#classifier
-
+src/, 2 prompts ──────────────────────────────────────────────────────────
   All 2 within budget.
+
+  OK      35 / 2,000   src/prompts.ts#support-system
+  OK      19 / 2,000   src/prompts.ts#classifier
 ```
 
 **It reads a marker, it does not guess.** A heuristic inside a CI gate fails
@@ -289,17 +419,26 @@ a gate that runs in the author's terminal and not in CI. `--no-baseline` skips i
 for one run.
 
 ```
-  All 2 within budget.
+prompts/, 3 prompts ──────────────────────────────────────────────────────
+  All 3 within budget.
+
+  OK       32 / 600   prompts/summary.md
+  OK      235 / 600   prompts/support.md
+  —        49         prompts/triage.md (no budget)
 
   Against the baseline
-  grew by 64 tokens (+67.4%) to 159
+  grew by 49 tokens (+18.4%) to 316
     New since the baseline (1)
-      prompts/triage.md  0 → 64  (+64)
-  Monthly cost $129.75 → $132.95 (+$3.20)
-  growth of 64 tokens is over the limit of 0
-  growth of +67.4% is over the limit of 5%
+      prompts/triage.md  0 → 49  (+49)
+  Monthly cost $138.35 → $140.80 (+$2.45)
+  growth of 49 tokens is over the limit of 0
+  growth of +18.4% is over the limit of 5%
   If the growth is intended, re-record with "trazum baseline" and commit trazum.baseline.json.
 ```
+
+*Real output: two prompts with a budget of 600 tokens each, recorded as the
+baseline, and a third, `prompts/triage.md`, added after it, under the usage and
+baseline above.*
 
 Read those two blocks together, because that is the whole point: **every budget
 passed, and the run exited 1.** Nobody edited an existing prompt — somebody added
@@ -355,6 +494,70 @@ tool could tell you.
 
 It does not follow symlinks, caps how deep and how wide it walks, and says so
 when a cap stopped it early.
+
+### Against the base branch: `--base`
+
+`--base <ref>` adds the question a pull request asks: what does this change do
+to each prompt's cost? The prompts under the target are read at that commit
+and here, and every one that differs, was added or was removed gets a row:
+its tokens on both sides and its input cost on both sides.
+
+```bash
+trazum check prompts --base main --max-monthly-increase-usd 100
+```
+
+Against a fixture repository whose `support` label states 30,000 calls a
+month, `fresh` 1,000, and `triage` none:
+
+```
+Against the base, main at a1a769a ────────────────────────────────────────
+  The monthly increase, +$150.50, is over the limit of $100.00.
+
+  prompts/new.txt
+    Tokens, base → head: – → 100 · Calls a month: 1,000
+    Base: – · Head: $0.5000 a month · Change: +$0.5000 a month
+    $5.00 per million input tokens, Claude Opus 5, anthropic prices read
+    2026-11-16
+
+  prompts/support.txt
+    Tokens, base → head: 1,000 → 2,000 · Calls a month: 30,000
+    Base: $150.00 a month · Head: $300.00 a month · Change: +$150.00 a month
+    $5.00 per million input tokens, Claude Opus 5, anthropic prices read
+    2026-11-16
+
+  prompts/triage.txt
+    Tokens, base → head: 400 → 200 · Calls a month: not stated
+    Base: $0.00200 a call · Head: $0.00100 a call · Change: -$0.00100 a call
+    $5.00 per million input tokens, Claude Opus 5, anthropic prices read
+    2026-11-16
+
+  The prompts with a stated volume: $150.00 a month on the base, $300.50 on
+  the head (+$150.50).
+```
+
+One row, a removed prompt, and the notes under the totals are left out of the
+quote. Four rules hold it:
+
+- **The base is read from the clone with `git show`, never fetched.** A ref
+  the clone does not have is said, and never replaced by the working tree,
+  which would compare the head with itself and call every change free. Paths
+  the directory walk would skip are skipped at the base too.
+- **A month is the calls somebody stated.** `volumes` in `trazum.config.json`
+  gives calls a month per label, and `labels` says which prompt file the label
+  sends. With no stated volume a prompt is priced per call, and the report
+  counts how many are. Nothing is assumed, not even one call.
+- **Every row names its price and the day it was read**: the input price per
+  million tokens, the model, and the provider's review date in the catalogue,
+  or a local overlay's own date. Both sides are priced at the same prices.
+  Output tokens are left out, because a prompt edit does not set them.
+- **`--max-monthly-increase-usd` is off unless given.** It fails the run when
+  the prompts with a stated volume cost more than that much more a month on
+  the head, names the changed prompts it could not judge, and fails when the
+  base could not be read: a gate that judged nothing is not a pass.
+
+`--json` carries the same comparison as `againstBase`, and `--markdown-out`
+puts its table at the top of the report, which is how the Action's pull
+request comment shows it ([CI](ci.md#what-the-change-does-to-each-prompts-monthly-cost)).
 
 `--markdown-out <file>` writes the same report as GitHub-flavoured markdown, for
 a step summary or a PR comment. `check`, `diff`, `rank`, `blame` and `profile`
@@ -431,7 +634,31 @@ cache loss) are separate totals throughout, because "what you would save" and
 Every action carries what the log cannot confirm — the cheaper model's
 competence, the batch window's tolerability — and the command that can check
 it when one exists. `--min-usd` drops the noise floor and says how many
-actions it dropped and what they were worth together. [The document it writes
+actions it dropped and what they were worth together.
+
+**The Batch API is offered only to calls that could move to it.** A call that
+already ran there is billed at half and is not offered it again. A call
+something waited on is not offered it either: a record that says
+`"interactive": true` is left out, and `from-claude-code`, `from-codex` and
+`from-gemini-cli` say it on every line, because each turn of a coding agent
+is the next step's input and the Batch API answers within a day. A slice
+with nothing left to move has a route and no batch, and the plan ends by
+saying how much input and output it left out and why. A log that marks
+nothing is read as it always was, and still asks whether its calls can wait.
+
+**`--edits` adds the changes Trazum can make itself.** For each prompt file
+`labels` in `trazum.config.json` maps a workload to, it adds an `edit-file`
+action: the text the `safe` rules make of that file (with `--reorder`, stable
+blocks moved ahead of the first placeholder first), recorded by the SHA-256 of
+the file before and of the text after. Nothing is written to the file. Only a
+file git tracks gets one, never a source file, and a mapped label that gets
+none is named with the reason. An edit projects no saving: the figure it is
+expected against is what the workload cost in the log, measured, and the
+file's tokens before and after are labelled as the estimator's. The Action can
+make these edits on a branch and open the pull request
+([CI](ci.md#a-plan-that-opens-its-own-pull-request)).
+
+[The document it writes
 is documented field by field](plan-format.md), because a plan is the one
 output here meant to be committed and read back later. `-o plan.json` saves
 the plan dated, so a later log can be held against it; `--markdown-out` and
@@ -468,6 +695,14 @@ revoked.
 promised *or became unverifiable because the team's own log dropped the
 fields* — "not recorded" must not read as "fixed". A workload that merely
 vanished fails nothing.
+
+An edit is checked in the repository as well as in the log. The file has to
+hold the text the plan promised, by SHA-256, and the workload's input tokens
+per call in the newer log have to be below the plan's measured baseline: both,
+or it did not arrive. A file still holding the text the plan was made from did
+not get the edit. A file holding anything else moved on in a way the plan did
+not write: that cannot be told, and fails `--gate`. `verify` reads the files
+from the repository it runs in.
 
 ### The long run: `trazum history`
 
@@ -550,6 +785,19 @@ zero nobody measured. Where the providers differ, the report differs: OpenAI
 serves a request count and Anthropic does not, so one report has per-call
 averages and the other says why it has none.
 
+**It asks for the groupings that change a price, and prices by them.** Since
+2.7.3 the Anthropic pull is grouped by model, service tier, speed and
+inference geography, and the OpenAI pull by model, batch and service tier.
+A row in fast mode is priced at the model's fast rate, a US-only row at the
+1.1x Claude 4.6 and later bill, and an OpenAI Flex, Fast or Ultrafast row from
+that tier's own table, exactly as `bill` prices the same calls from a log. A
+batch row, from either provider, is priced at the model's batch rate (half the
+standard one) since 2.7.4. A row no catalogue rate is the rate for (Anthropic
+priority or flex, a tier with no table on that model, fast mode or batch on a
+model without that rate) is left out and named with its model, tier and token
+count, never priced at the standard rate. Before, every pull was grouped by model alone,
+so all of those were summed into one row and billed as standard.
+
 **A partial pull is a partial pull.** A rate limit, a page cap or an expired
 cursor returns what arrived with the gap named — never a total that quietly
 describes less traffic than you asked about. `--dry-run` shows exactly what
@@ -576,7 +824,11 @@ The store: 14 measurements · $47.95 · 2026-08-01 → 2026-08-08
 provider, window, model and grouping, so the same day pulled at noon and again
 at midnight is one fact restated — the later pull wins, because a window pulled
 again is at worst as complete as it was. That is what makes a scheduled hourly
-pull over a rolling day safe.
+pull over a rolling day safe. And because one pull carries every grouping of
+its window at once, the newest pull of a window and model replaces all older
+records of it, even ones grouped differently: a store written before 2.7.3,
+when `connect` grouped by model alone, re-pulled after it holds the same day
+split by tier, speed and geography, never the old sum beside the new split.
 
 **Deduplication that cannot lie.** Two records the store cannot tell apart — a
 window of no length, a record naming no model — are kept as *two* and reported
@@ -601,12 +853,38 @@ catching happen at 3pm on a Tuesday:
 ```bash
 trazum watch --once                      # what a cron entry runs
 trazum watch --interval 15m              # or stay in the foreground
+trazum watch --sessions --once           # the sessions on this machine, no store
+trazum watch --sessions --once --notify  # and tell the person at the screen
 ```
 
-**It watches the store, so the store has to have something in it.** On an empty
-one it refuses rather than reporting quiet — *"watching nothing would report
-that everything is fine"* — and names `trazum connect <provider> --store` as
-what fills it. Worth knowing before the cron entry, not after it.
+**By default it watches the store, so the store has to have something in it.**
+On an empty one it refuses rather than reporting quiet — *"watching nothing
+would report that everything is fine"* — and names
+`trazum connect <provider> --store` as what fills it. Worth knowing before the
+cron entry, not after it.
+
+**`--sessions` needs no store and no setup.** It reads what `trazum bill` reads
+when you give it no path: the sessions Claude Code, Codex and Gemini CLI keep on
+this machine, in the same folders, converted by the same readers and priced
+through the same catalogue, so its total is the total `bill` prints for them.
+Each folder it reads is named. It judges the same `spend.maxUsd`,
+`spend.maxDayUsd` and `spend.maxCacheLossUsd` and says the same things, a
+measured crossing and never a projection. `--payload` names a different source
+and the two together are refused: a cycle has one. Say `--sessions` on every
+run, the cron line included: it keeps its own record of what was reported, in
+the same `.trazum/watch.json`, so what the store watch reported never quiets a
+crossing only the sessions show, and the other way round.
+
+```
+$ trazum watch --sessions --once
+Watching Claude Code's sessions in …/home/.claude/projects
+CROSSED, Total spend is $50.00 against a limit of $25.00. Measured, not
+  projected.
+CROSSED, Spend on 2026-08-03 is $30.00 against a limit of $15.00. Measured,
+  not projected.
+```
+
+The same command a second time prints `STILL OVER` for both and exits 1 again.
 
 ```
 CROSSED — Total spend is $50.00 against a limit of $25.00. Measured, not
@@ -625,14 +903,553 @@ the hour, because it does not become less over budget at midnight.
 reported does not alert twice — and it is not called fine either: it prints as
 `STILL OVER` and the run still fails. The stretch nobody was watching gets
 named once, because a watcher that resumes in silence implies coverage it did
-not have.
+not have. That holds for the sessions too: the stretch is named when the sessions
+on disk no longer reach back to where the last cycle got to (an agent prunes its
+old ones), and a crossing that happened while nothing was watching is found by
+the next cycle, because the sessions are still there, and is named by its day.
 
-Three transports, all boring: a non-zero exit code so cron mails it, a JSON
-event so any pipeline can read it, and `--webhook` for wherever your alerts
-already go. A webhook URL carrying credentials is refused (URLs end up in logs
-and shell history) and plain http is refused off loopback (an alert carries
-your spend figures). A receiver that is down is reported and swallowed — the
-crossing already went out through the other two.
+Four transports, all boring: a non-zero exit code so cron mails it, a JSON
+event so any pipeline can read it, `--webhook` for wherever your alerts already
+go, and `--notify` for the person at the machine. A webhook URL carrying
+credentials is refused (URLs end up in logs and shell history) and plain http
+is refused off loopback (an alert carries your spend figures). A receiver that
+is down is reported and swallowed — the crossing already went out through the
+others.
+
+**`--notify` is a desktop notification, through what the platform already
+has, and it is off unless you ask.** `osascript` on macOS, `notify-send` on
+Linux where there is a notification daemon, a PowerShell toast on Windows.
+Nothing is installed and no dependency is added. It fires for what is new this
+cycle and not for a crossing already reported, once per cycle, and its text is
+the sentence the terminal printed:
+
+```
+["--app-name=Trazum","--","Trazum","CROSSED, Total spend is $50.00 against a limit of $25.00. Measured, not projected.\nCROSSED, Spend on 2026-08-03 is $30.00 against a limit of $15.00. Measured, not projected."]
+```
+
+That is what the first run above handed `notify-send` (a stand-in that records
+its arguments, since the machine that produced it has no desktop); the second
+run handed it nothing. **Nothing is in it but the figures, the limit and the day
+a day gate means:** no prompt text, no file path, no project name. The program
+is started without a shell, and the text is handed to it as data and never
+spliced into a script: as arguments to a fixed AppleScript on macOS, in the
+environment of a fixed PowerShell script on Windows, and after `--` on Linux.
+A quote or a newline in a sentence is a character in the sentence. Where the
+machine has none of these, or has one and no desktop session to show it on, the
+run says so on stderr and carries on: the exit code, the output and
+`--webhook` still carry the crossing.
+
+### Speaking first: `trazum proactive`
+
+Three things Trazum can say without being asked, and each is off until somebody
+finds its page and wires it by hand: what the session has cost, at the bottom of
+Claude Code ([the status line](../plugin/README.md#the-status-line-which-costs-nothing));
+a `watch` that says when measured spend crossed a budget, which needs a cron
+entry you write; and `spend_guard`, which answers "may I spend this?" before a
+call, which needs the MCP server in each client. `proactive` turns each on, says
+what it will write and where first, and turns each off again.
+
+```bash
+trazum proactive              # what is on and what is off; writes nothing
+trazum proactive on           # offer each one that is off, and ask before each
+trazum proactive on --dry-run # every file and every line, and writes nothing
+trazum proactive off          # remove exactly what on added
+trazum proactive on --only mcp --yes   # one item, without asking
+```
+
+```
+Trazum, speaking first ───────────────────────────────────────────────────
+  status line  off             Not in ~/.claude/settings.json. Turning it on adds
+                               a status line, and a Stop hook that refreshes it
+                               after each turn.
+  watch        not ready       A budget is a policy, so none is written for you.
+                               The store holds $1.00 measured. Set spend.maxUsd,
+                               spend.maxDayUsd or spend.maxCacheLossUsd in
+                               trazum.config.json to a limit you choose.
+  MCP server   off             Turning it on adds the trazum server to
+                               ~/app/.cursor/mcp.json.
+```
+
+*Real output of `trazum proactive` in a made-up home with the project at
+`~/app`: a store holding one measured day, no spend limit in the config, and a
+`.cursor` folder.* The watch is `not ready` and says why; nothing was written,
+and nothing here ever is by `status`. With a limit in `trazum.config.json`, the
+same command with `on --dry-run` ends like this, trimmed to the crontab and the
+MCP file, with the absolute paths shortened to `…`:
+
+```
+  watch: would write
+    your crontab
+      + 17 * * * * cd '…/h/app' && '/opt/node22/bin/node' '…/packages/cli/dist/index.js' watch --once # trazum watch (managed)
+
+  MCP server: would write
+    ~/app/.cursor/mcp.json
+      + {
+      +   "mcpServers": {
+      +     "trazum": {
+      +       "command": "npx",
+      +       "args": [
+      +         "-y",
+      +         "@trazum/mcp"
+      +       ]
+      +     }
+      +   }
+      + }
+
+  The first time a file you own changes, a copy of it is kept beside it as
+    <name>.trazum-backup. It is never replaced.
+
+  Dry run: nothing was written.
+```
+
+**A command of its own and not a mode of `init`.** `init` proposes a
+`trazum.config.json` for one repository, and its `--dry-run` and `--yes` mean
+that config. This edits files in a home directory and the project's MCP config.
+Two jobs under one name would have made `init --dry-run` ambiguous about which
+one it printed.
+
+**Nothing is written without a yes.** `on` and `off` ask once per item and show
+the file and every line first. With `--dry-run`, or when the input is not a
+terminal and `--yes` was not given, it prints the same and writes nothing, and
+says that it is a dry run. `--yes` is the only way to say yes without being
+asked. Every write goes through one function that refuses a file outside the
+list below, a symbolic link, and a file that changed since it was read; it
+writes a temporary file beside the target and renames it over, keeps the file's
+mode, and keeps one copy of the original as `<name>.trazum-backup` the first
+time it changes a file, never replacing it. A file is opened once, told not to
+follow a link, and what it is and what it says both come from that one open, so
+nothing can be swapped in between the look and the read.
+
+**An item is written whole or not at all.** An item is more than one write: the
+script and the settings, or two MCP files, and then the record of what was
+added. If one of them fails, what the item had already written is put back
+through the same function, newest first, and nothing is recorded. If putting
+back fails too, the report names the files it left (`write.partial`), because
+nothing then records them as this command's.
+
+**A crontab that cannot be read is not an empty one.** The crontab is read
+again just before it is written. If that read fails, nothing is written
+(`write.unreadable`): "no crontab" a moment ago and "could not read it" now
+would otherwise have looked the same, and the write would have replaced
+whatever you have with one line.
+
+| Item | What it writes | How `off` knows the lines are its own |
+|---|---|---|
+| `statusline` | `~/.claude/settings.json`: a `statusLine` and a `Stop` hook; and a copy of `trazum-statusline.sh` in `~/.trazum/statusline/` | The exact command it wrote, which names that script path. The hook is appended to the `Stop` array; hooks that were there stay |
+| `watch` | your crontab: one line, `17 * * * * cd '<project>' && '<node>' '<cli>' watch --once # trazum watch (managed)` | The trailing `# trazum watch (managed)` and the shape of the line. A line of yours that only mentions trazum is not touched |
+| `mcp` | `.mcp.json` or `.cursor/mcp.json` in the directory it runs in: `{"trazum": {"command": "npx", "args": ["-y", "@trazum/mcp"]}}` under `mcpServers` | A record in `~/.trazum/proactive.json` of the entries it added, and the entry still being exactly what it wrote. One that you pasted from the README is left when it is turned off |
+
+Besides those it writes `~/.trazum/proactive.json`, which holds only what it
+created (so `off` can remove a `Stop` array or a file it made and leave one you
+had), and a copy of the crontab as `~/.trazum/crontab.trazum-backup`.
+
+**The status line script has to be somewhere that stays.** It lives in
+`plugin/`, which a person who ran `npx @trazum/cli` does not have, so the CLI
+package carries a copy (`assets/trazum-statusline.sh`, held byte for byte equal
+to `plugin/statusline/trazum-statusline.sh` by a test). `trazum proactive on`
+copies it into `~/.trazum/statusline/` and writes that path into the settings.
+`off` removes the copy, if it is still the one that was written: the record
+keeps its sha256. A copy you changed, or a file of your own that was already
+there, is not written over by `on` and not removed by `off`; the item reports
+`not ready` (`statusline.scriptChanged`) until you move it. The script calls the
+CLI, so the CLI has to stay too: the
+settings carry `TRAZUM_BIN` set to the CLI that ran the command. An `npx` run
+unpacks into a cache nobody promised to keep, and `proactive` recognises that and
+refuses the status line and the scheduled watch (reporting them as not ready,
+with the reason) rather than write a path that is gone tomorrow. Install it where
+it stays, `npm install -g @trazum/cli`, or point `TRAZUM_BIN` at a CLI you keep.
+Both paths go into one shell line in single quotes, and the script's is under
+your home directory, so a home directory with a quote in its name is refused
+for the same reason as a CLI path with one (`cli.unsafe`).
+The hook starts that CLI by its path, so a CLI file that is not executable is
+refused for the status line too (`cli.notExecutable`): the hook is silent by
+design, and the line would show Claude Code's figure for ever with nothing
+saying why. The scheduled watch is not refused for it, because its crontab line
+names node and then the file. The status line is a bash script, so it is not
+available on Windows.
+
+**JSON is edited as data.** Key order and indentation (two spaces, four, a tab,
+CRLF, a final newline or none) are kept. A file that is not valid JSON, one
+whose top level is not an object, one whose `hooks` is not an object, and one
+that would lose a duplicate key or a number's spelling when written back, is
+left alone and named, and its item reports `could not tell` with the reason. A
+file whose spacing differs from what is written, such as inline arrays, is
+rewritten with its keys and values intact, and the report says that its layout
+will be normalised. A symbolic link is left alone: edit the file it points to.
+
+**A status line somebody else configured is never replaced.** It is reported,
+the item is `not ready`, and the hook is not added either, because a refresh
+nobody displays is noise. Switching is by hand, from
+[the plugin page](../plugin/README.md#the-status-line-which-costs-nothing).
+
+**It never wires the refresh to `SessionStart`.** That hook's output is handed
+to the model, so it would charge you for being told what you spend. The refresh
+is a `Stop` hook, whose output goes to a log. A test refuses the other wiring.
+
+**`watch` needs a store with something in it and a budget, and `proactive`
+supplies neither.** With either missing the item is `not ready`, naming
+`trazum connect <provider> --store` for the store and `spend.maxUsd`,
+`spend.maxDayUsd` or `spend.maxCacheLossUsd` in `trazum.config.json` for the
+limit. A budget is a policy: when the store holds measured spend the line
+shows the figure, and the limit is yours to choose. The cron line does not run
+`connect`, because that reads from the provider over the network; everything
+`proactive` turns on reads files already on this machine. The line it writes is
+the store watch: `trazum watch --sessions` reads the agents' sessions directly,
+and a crontab line for it is one you write yourself, as
+[running.md](running.md) shows.
+
+**MCP clients it knows**, because the repository's documents state their file:
+Claude Code's `.mcp.json` and Cursor's `.cursor/mcp.json`, in the directory it
+runs in. Claude Code is also installed as a plugin, which is a command and not
+a file, so when there is a `~/.claude` and no `.mcp.json` it prints the two
+`claude plugin` lines from the README for you to run. Other clients read the
+same JSON; the README says where to paste it.
+
+**What it does per platform.** Linux and macOS: cron, through `crontab -l` and
+`crontab -`, with the text on stdin and no shell. Windows: the status line and
+the watch are reported `not available` with the reason (`docs/running.md` has
+the Task Scheduler line to run by hand); the MCP entry works anywhere the file
+does.
+
+The report is one line per item: `on`, `off`, `not ready` (why), `not available`
+(why) or `could not tell` (why). `--json` is [documented](json-output.md#the-proactive-document).
+
+### A spend limit for a session: `trazum session-guard`
+
+A Claude Code hook that **warns once, then stops**, at two dollar figures you
+choose. It reads the running session's own transcript, prices it at the bundled
+catalogue, and compares the total with your two numbers.
+
+```bash
+trazum session-guard install --warn 5 --stop 15 --on-cannot-tell fail-open
+trazum session-guard status        # is it in ~/.claude/settings.json, and at which figures
+trazum session-guard uninstall     # remove exactly what install added
+```
+
+**Every figure is API-equivalent cost**: the session's usage priced at the
+provider's list API prices, on the date the catalogue was reviewed. It is not what
+you were charged, and on a subscription plan it is not a bill at all. The
+warning and the stop both say so.
+
+**Nothing has a default.** `--warn`, `--stop` and `--on-cannot-tell` are all
+required, on `install` and on the hook itself, and leaving one out is refused
+by name. They are money and a failure policy: a guard that picked them would
+have decided for you. `--warn` has to be below `--stop`, and both have to be
+amounts greater than zero.
+
+| The session has cost | The hook does |
+|---|---|
+| less than `--warn` | nothing: no output, exit code 0 |
+| `--warn` or more, less than `--stop` | says so **once per session**: `{"systemMessage": "..."}` on standard output, exit code 0 |
+| `--stop` or more | stops: the reason on standard error, exit code 2, **every time** |
+| cannot be told | what `--on-cannot-tell` says, below |
+
+"At" is inclusive: a session at exactly the stop figure is stopped. A session
+that was warned and then reaches the stop is stopped; the warning is not a
+licence.
+
+**What is a stop, in Claude Code's own terms.** The hook is written to two
+events, `UserPromptSubmit` and `PreToolUse`, and both can block. From Claude
+Code's hooks page (https://code.claude.com/docs/en/hooks, read on 2026-11-19):
+exit code 2 blocks the action, so "a `PreToolUse` hook blocks the tool call, for
+example, and a `UserPromptSubmit` hook rejects the prompt", with standard error as the
+reason; exit 0 with no output is no decision; and `systemMessage` in JSON at exit 0 is
+the "warning message shown to the user". The warning is never plain text on
+standard output, because plain text from a `UserPromptSubmit` hook is added to
+what the model reads. `UserPromptSubmit` stops the next prompt and `PreToolUse`
+stops a long turn between its tool calls. The hook cannot interrupt a single
+model response already under way.
+
+**When the cost cannot be told.** An unreadable or missing transcript, input
+that is not what Claude Code sends, and a model the catalogue has no price for
+all mean the cost cannot be told. `--on-cannot-tell` has the meaning it has on
+[`trazum gateway`](#in-the-path-of-the-call-trazum-gateway): `fail-open` lets the
+work go on and says once per session that it could not tell, and `fail-closed`
+stops the work and says why. Neither ever counts the missing cost as $0. When
+only some calls are on an unpriced model, the calls that were priced count as
+far as they go: if they alone reach `--stop`, that is a stop, and the message says
+"at least". A transcript with no calls in it yet is a session that has cost
+nothing, and is silent.
+
+**Where it writes.** `install` goes through the same code as
+[`trazum proactive`](#speaking-first-trazum-proactive), so the same rules hold.
+It edits `~/.claude/settings.json` and `~/.trazum/proactive.json` and nothing else. It shows
+the file and every line first and writes only after a yes (not a terminal and no
+`--yes` means a dry run). It keeps one `.trazum-backup` of a settings file you
+already had, refuses a symbolic link, a file that is not valid JSON and a
+file that changed while it ran, and it adds its entry beside the hooks you have
+without touching them. Its hook is recognised by being exactly the command it
+wrote, so a hook of yours that mentions `session-guard` is never taken for its own.
+`uninstall` removes that command and the empty containers `install` made, and
+leaves the rest. Running `install` again with other figures rewrites its own
+line, not a second one. It is not available on Windows, because the hook is a
+shell command, and it needs the CLI installed where it stays (`npm install -g @trazum/cli`,
+or `TRAZUM_BIN`), for the reason [`proactive`](#speaking-first-trazum-proactive) gives.
+
+**What it remembers.** "The warning was given" is one empty file per session in the
+directory the [status line](../plugin/README.md#the-status-line-which-costs-nothing)
+already uses, `TRAZUM_STATUSLINE_CACHE` or `~/.cache/trazum/statusline`, named
+`guard-<hash of the session id>.warned`. Clear the directory and the warning is given
+again. The session id is hashed, not used as a path.
+
+**What it reads.** The session's transcript, and the transcripts of its
+subagents in the folder beside it, converted as
+[`from-claude-code`](#the-agents-own-bill-trazum-from-claude-code) converts them, and nothing else: it
+loads no `trazum.config.json` and takes no `--pricing` or `--pricing-live`, so a
+broken config in the directory a session runs in cannot decide whether a limit
+holds. Nothing leaves the machine.
+
+**What it costs to run.** The hook reads the whole transcript each time it runs, which is
+before every prompt and every tool call. How long that takes grows with the session. It
+has not been measured for this hook. The status line avoids the same cost by reading a
+cache that a `Stop` hook writes once per turn, and this guard cannot, because a
+limit has to read the transcript as it stands now.
+
+```
+$ trazum session-guard install --warn 5 --stop 15 --on-cannot-tell fail-open --dry-run
+session guard: would write
+    ~/.claude/settings.json
+      + {
+      +   "hooks": {
+      +     "UserPromptSubmit": [
+      +       {
+      +         "hooks": [
+      +           {
+      +             "type": "command",
+      +             "command": "'…/node' '…/packages/cli/dist/index.js' session-guard check --warn 5 --stop 15 --on-cannot-tell fail-open"
+      +           }
+      +         ]
+      +       }
+      +     ],
+      +     "PreToolUse": [
+      +       {
+      +         "matcher": "*",
+      +         "hooks": [
+      +           {
+      +             "type": "command",
+      +             "command": "'…/node' '…/packages/cli/dist/index.js' session-guard check --warn 5 --stop 15 --on-cannot-tell fail-open"
+      +           }
+      +         ]
+      +       }
+      +     ]
+      +   }
+      + }
+Dry run: nothing was written.
+```
+
+*Real output, in a made-up home with an empty `~/.claude`, with the two absolute
+paths shortened to `…`.* The tests build their own home and transcripts and
+never touch `~/.claude/settings.json`: `packages/cli/test/session-guard.test.js`.
+The money in them is worked out by hand from the catalogue's output price for
+Claude Opus 5, $25 per million tokens: a call that outputs 100,000 tokens is $2.50.
+
+### What a session paid for twice: `trazum waste`
+
+`session-guard` stops a session at a figure. `waste` says, after the fact or
+while it runs, what part of the figure was spent on something that can be
+removed, and what removing it is worth. It is a command of its own because its
+answer is a short list of named costs, each with the reason it is or is not
+priced, and `bill` answers a different question: which slice of the spend
+belongs to whom.
+
+```bash
+trazum waste ~/.claude/projects/<project>/<session>.jsonl
+trazum waste session.jsonl --min-reads 4 --json
+trazum waste session.jsonl --claude-md ./CLAUDE.md --mcp-servers github,sentry
+```
+
+It reads the session's transcript and the transcripts of its subagents, in the
+folder beside it, as `session-guard` and the status line do, and prices at the
+bundled catalogue, dated, as API-equivalent cost. It never loads
+`trazum.config.json` and refuses `--pricing`, `--pricing-live` and `--config`,
+so the figure is the catalogue's and nobody's overlay.
+
+**It recommends and edits nothing.** No file is written, edited or opened for
+writing, and `waste.test.js` holds the module to that by its source and by the
+files left unchanged after a run. **It reads counts and paths, never content**:
+from the transcript, the usage counts, each tool call's name, the one
+`file_path` of a file tool and a `Read`'s `offset` and `limit`, whether a tool
+result was an error, and the names of the MCP servers and tools Claude Code
+records as loaded; from a CLAUDE.md, its size in bytes, by `stat`. No message
+text, no command, no tool result body and no file content is read into the
+report, which a test holds by planting a secret in each and searching the output.
+
+Three findings, and what each can honestly be priced from:
+
+- **The same file read again.** A `Read` of the same path and the same range as
+  an earlier one in the same conversation, with no `Edit`, `Write`, `MultiEdit`
+  or `NotebookEdit` of that path between, and not a read that errored. The cost
+  comes from the session's own counts: the prompt grew by `P(next) - P(this) -
+  output(this)` tokens across the call that read it, and those tokens were
+  carried on every later call of that conversation until the prompt shrank,
+  which is a compaction and ends the carrying. The figure is the difference
+  between the conversation priced as it was and priced with those tokens taken
+  out, both by the same code that prices `bill`, so a long-context band, a cache
+  lifetime or fast mode is applied where it applies. It is a **lower bound**: the
+  extra round trip is not counted. A repeat is priced only where its call made
+  no other tool call, because with several the growth cannot be split among
+  them; the rest are counted and left unpriced, and the output says how many.
+  `--min-reads` (default 3, never below 2) chooses which files are listed, and
+  at most 20 are. A file that `Bash` rewrote between two reads is not seen as
+  changed, so that second read counts as a repeat.
+- **MCP servers loaded and never called.** Named, with the number of tools each
+  brought where the transcript lists them, and **not priced**. What a server's
+  tool definitions cost is not in a transcript, and where tools are deferred
+  their definitions are not sent until the tool is asked for, so any figure
+  here would be made up. The loaded list is read from what Claude Code records
+  of it: the `deferred_tools_delta` and `mcp_instructions_delta` attachments,
+  and an `mcp_servers` list on a `system` line. The two attachment types and
+  their `addedNames` and `removedNames` fields were checked on 2026-11-19
+  against a real Claude Code transcript; the `system` list was not seen there,
+  and no transcript of an older version was read, so a transcript with none of
+  the three says so and names no server.
+  `--mcp-servers a,b` states the loaded servers by name instead, and the output
+  says they were given and not read.
+- **A CLAUDE.md carried on every turn.** The transcript does not record its
+  size, so this is the one estimated figure. The size comes from a `stat` of the
+  CLAUDE.md in the directory the session ran in, or of `--claude-md`; the tokens
+  are that size over the estimator's divisor of 4 bytes a token, and the cost is
+  what carrying them cost on every call of the main thread (written once, then
+  read, and written again after a compaction), with the figure at both ends of
+  the published estimator band, 33% either side. Only that file is looked at:
+  a user-level or nested CLAUDE.md is not, and subagents are not counted, so
+  it is a floor on both counts.
+
+Nothing here is a percentage taken from elsewhere. A saving is computed from the
+session's own counts or it is not given.
+
+*Real output, on a made-up session of six calls on Claude Opus 5 (one thread,
+`src/app.ts` read three times with no edit between, one compaction at the end),
+with a 4,000-byte CLAUDE.md in its directory and the two servers named by
+`--mcp-servers`, the path shortened to `…`.* The money is worked out by hand in
+`packages/core/test/session-waste.test.js` from the catalogue's prices for
+Claude Opus 5, $5 per million input tokens, with a cache write at 1.25 times
+that and a cache read at 0.1 times: the two repeats added 3,000 tokens each,
+which come to $0.042 over the calls that carried them.
+
+```
+$ trazum waste session.jsonl --mcp-servers github,sentry
+Waste in this session: 6 calls in 1 thread
+Every figure is API-equivalent cost at the bundled catalogue, last reviewed 2026-11-05: not what you were charged. A saving is a lower bound worked out from this session's own counts.
+
+The same file read again
+  src/app.ts
+    read 3 times, 2 repeats of the same range with no edit between. 2 measured, 6,000 tokens added to the context and carried on every later call: $0.0420.
+Together: $0.0420 for the 2 of 2 repeats that could be measured.
+
+MCP servers loaded and never called
+2 servers loaded (as you named them), 0 called.
+  github: never called
+  sentry: never called
+Not priced: what a server's tool definitions cost is not in the transcript, and where tools are deferred their definitions are not sent until asked for. A number here would be invented.
+
+A CLAUDE.md carried on every turn
+  …/project/CLAUDE.md
+    4,000 bytes, about 1,000 tokens, on 6 calls of the main thread: $0.0145 ($0.00972 to $0.0193). Estimated: the transcript does not record its size, so tokens are bytes over the estimator's divisor, within its published band of 33%. Only the file's size was read.
+
+Nothing was changed. This command recommends and edits no file.
+```
+
+`--json` prints the same findings as one document (`kind: "trazum-waste"`), with
+every limitation in a `limitations` list. A transcript that cannot be paired with
+its usage, or has a call that cannot be read as usage, is reported as cannot
+tell and nothing is computed from part of it; a model with no price is named and
+its calls left out of every figure, which are then floors. Messages are in
+English and Spanish. Not measured: how long it takes on a very large
+transcript, and how many of the repeats real sessions make are priced rather
+than counted.
+
+### The week, written down: `trazum weekly`
+
+`bill` answers when somebody asks. `weekly` is the answer to the same question
+once a week, written for somebody to read in an issue: the bill for the week,
+what moved against the week before, and the three changes worth making first.
+
+```bash
+trazum weekly                              # this machine's agent sessions, the last seven days
+trazum weekly usage.jsonl --until 2026-11-19
+trazum weekly -o ~/trazum-week.md --notify # a file, and one line on the desktop
+```
+
+The week is the seven days before `--until` (a UTC day means the whole of it,
+and the default is now), and the week before that is what it is compared with.
+The two are half-open, so a call belongs to one of them and never both. It reads
+what [`bill`](#one-door-trazum-bill) reads, with the same refusals, and prices
+both weeks with the same catalogue.
+
+*Real output of `trazum weekly usage.jsonl --until 2026-11-19` on a made-up
+log: three calls in the week of 2026-11-06 (two `classify`, one `draft`) and
+six in the week of 2026-11-13, all on Claude Sonnet 5.5. `weekly.test.js`
+runs it and holds this block to what it prints.*
+
+```markdown
+## Trazum, the week of 2026-11-13 to 2026-11-19
+
+### The bill
+
+**$12.00** over 6 calls, measured from the logs and priced with the catalogue's own rates.
+
+| Model | Calls | USD |
+| --- | ---: | ---: |
+| `claude-sonnet-5-5` | 6 | $12.00 |
+
+### Against the week before (2026-11-06 to 2026-11-12)
+
+The bill moved +$6.00 (+100.0%) against the week before: $12.00 now, $6.00 then, over 3 calls. Both are measured.
+
+What moved most, by model:
+
+- `claude-sonnet-5-5`: $6.00 then, $12.00 now (+$6.00)
+
+### Three changes to make first
+
+1. **Route and batch `classify` (`claude-sonnet-5-5`) to `Claude Haiku 5.5`, combined with batching where both apply, never summed.** $8.75 projected saving on this week's calls. Projected, not measured: it has not happened.
+   - Measured before the change: this workload on this model cost $10.00 over 5 calls this week.
+   - assumes Claude Haiku 5.5 can do this work, the log prices the move, it cannot judge the answers
+   - assumes these calls can wait for a batch window
+
+2. **Route and batch `draft` (`claude-sonnet-5-5`) to `Claude Haiku 5.5`, combined with batching where both apply, never summed.** $1.75 projected saving on this week's calls. Projected, not measured: it has not happened.
+   - Measured before the change: this workload on this model cost $2.00 over 1 call this week.
+   - assumes Claude Haiku 5.5 can do this work, the log prices the move, it cannot judge the answers
+   - assumes these calls can wait for a batch window
+
+How each will be checked: `trazum plan <log> --out plan.json` before changing anything, then `trazum verify plan.json --against <the newer log>` after. It says for each action whether the change arrived, did not arrive, or cannot be told, and what the bill did. Until then a projected saving is a projection.
+
+_Written by `trazum weekly` from logs on the machine that ran it. Nothing was sent anywhere to produce it, and no model was called._
+
+<!-- trazum-weekly:2026-11-19 -->
+```
+
+**What is measured and what is not.** The bill and the movement are two
+measured reports. The changes are `plan`'s ranked actions over the week's own
+calls, and each is called what it is: a saving not yet made is *projected, not
+measured*, printed beside what that workload and model cost this week, which is
+measured. Where `plan` finds a loss already paid (truncation retries, a cache
+that lost money) it is printed as *already spent*, measured. `trazum verify`
+is what measures a change afterwards, and the summary says how. Nothing is
+projected from one week to a month or a year.
+
+**A figure in it is a figure in the bill.** Before anything is written, every
+dollar amount and percentage in the text is read back against the two weeks'
+reports, worked out from the reports and not from the summary. One that is in
+neither stops the command: nothing is written, the exit code is 1 and the
+message names the figure. Names from the logs (workloads, models) are printed
+as code, which that check does not read and which GitHub does not turn into a
+mention.
+
+**What it leaves out, said.** A week with no call is not a bill of nothing; the
+summary says no call falls in it. A week before with no call has no comparison
+and no percentage. Calls on a model the catalogue cannot price are counted and
+left out of the bill, which is then a floor. Calls with no timestamp cannot be
+placed in a week and are counted, not guessed in.
+
+**It sends nothing and holds no credential.** Output is stdout or `-o <file>`.
+`--notify` shows one line of figures (the bill and its movement, no name and no
+path) through what the platform has, as `watch --notify` does: `osascript` on
+macOS, `notify-send` on Linux, PowerShell on Windows. Where there is none it is
+said and the file stands. Putting the summary into a repository is the
+[GitHub Action](ci.md#a-weekly-summary-in-the-repository)'s business, with its
+own token and its own list of places.
 
 ### Before the call is sent: `trazum serve`
 
@@ -642,7 +1459,7 @@ the time the report exists, the call has been paid for.
 
 ```bash
 trazum serve                 # 127.0.0.1:7317, or --socket /tmp/trazum.sock
-curl -s localhost:7317/cost -d '{"model":"claude-opus-5","inputTokens":200000}'
+curl -s localhost:7317/cost -H 'content-type: application/json' -d '{"model":"claude-opus-5","inputTokens":200000}'
 ```
 
 ```json
@@ -674,7 +1491,11 @@ it takes this call to cross.
 your model mix and your budgets and answers whoever asks; `checkedEndpoint`
 has guarded outbound requests since 1.14 on the principle that a caller selects
 an endpoint rather than naming one, and this is the inbound counterpart. There
-is no auth for the same reason — a token checked over loopback is theatre.
+is no auth for the same reason: a token checked over loopback is theatre. What a
+web page on the same machine could do is closed by two refusals instead: a `Host`
+that is not `localhost`, `127.0.0.1` or `[::1]` on the bound port is a `403`, and
+a POST without `content-type: application/json` is a `415`. `curl -d` alone sends
+the wrong type, so pass `-H 'content-type: application/json'`.
 
 **It degrades rather than failing.** No store and no budget: it still prices
 the call and says the budget half is unknown. Offline is a mode, not a failure.
@@ -1200,6 +2021,13 @@ never in a refusal. Structural rather than disciplinary — the decision functio
 is handed a description and never the body, and the recording callback has no
 parameter that could carry text.
 
+**`--metrics-port <n>` shows what it counted, for Prometheus to scrape.** On a
+second loopback port, `GET /metrics` and nothing else: calls, tokens, cost at
+the catalogue's list rates, refusals by reason, and the calls it could not
+measure. Off unless given; nothing is pushed, and no prompt is in it.
+`docs/grafana/trazum-gateway.json` charts it. See
+[docs/gateway.md](gateway.md#counts-for-prometheus---metrics-port).
+
 [docs/gateway.md](gateway.md) covers all of it, and the refusal body is
 [contracted](json-output.md#the-gateway-refusal-document).
 
@@ -1694,9 +2522,11 @@ believe a limit is set.
 
 ### Building on the format: `trazum conform`
 
-Trazum emits twenty-three documents, defines a twenty-fourth it does not emit, and every
-one of them is a contract, enforced in both directions by parity tests. [docs/format.md](format.md) is the index;
-this is how you check your own emitter against it.
+Trazum emits twenty-six documents, defines a twenty-seventh it does not emit, and
+[docs/format.md](format.md) is the index. `conform` checks its twenty-four named
+contracts; the task document family introduced in 2.6.0 has a separate `version` / `kind`
+contract and is validated by the task workflow. This is how you check your own
+emitter against a named contract.
 
 ```bash
 trazum conform your-log.jsonl
@@ -1926,8 +2756,9 @@ the doors, because a session is not a calendar scope.
 ### A figure that still answers elsewhere: `trazum receipt`
 
 ```bash
-trazum receipt usage.jsonl                  # the document, to standard output
-trazum receipt usage.jsonl -o receipt.json  # and the summary to standard error
+trazum receipt usage.jsonl                     # the document, to standard output
+trazum receipt usage.jsonl -o receipt.json     # and the summary to standard error
+trazum receipt usage.jsonl --since 2026-10-01  # one period, as bill takes it
 ```
 
 A profile answers a question on the terminal that ran it. The same figures filed
@@ -1936,7 +2767,8 @@ answering it: a dollar total with no provenance cannot tell a repricing from a
 team whose spend moved.
 
 A receipt is the shape that keeps answering. Every line carries **the money as it
-was actually apportioned** -- input, cache reads, cache writes, output -- and the
+was actually apportioned** -- input, cache reads, cache writes, output, web
+searches -- and the
 catalogue's published rates beside it, with **the date those rates were last read
 off the provider's own page**, per provider, because looking at a page and
 finding nothing changed is not the same event as not looking.
@@ -1944,7 +2776,7 @@ finding nothing changed is not the same event as not looking.
 | In the receipt | Why |
 | --- | --- |
 | input, output and cache token counts, with the write TTLs kept apart | the arithmetic, and the split is what lets this traffic be repriced against another model |
-| the money split four ways, adding to the line's total | so the figure can be **added up** rather than believed |
+| the money split five ways, adding to the line's total, and the web searches that the fifth part divides by | so the figure can be **added up** rather than believed |
 | model, provider, and the catalogue's published rates | so a repricing can be spotted |
 | that provider's review date | so a repricing reads as a repricing |
 | the label the log carried | so the money can be attributed |
@@ -1974,10 +2806,14 @@ published rate names at all**. A reader multiplying the stated rate by the state
 tokens got a different number from the stated total, with nothing saying which to
 believe.
 
-So the four buckets are the arithmetic and the rates are the provenance. Dividing
+So the buckets are the arithmetic and the rates are the provenance. Dividing
 a bucket by its own token count recovers the rate that was really charged --
 including the cached-read rate, which is the one figure a reader most wants and
-the one no published field carries.
+the one no published field carries. The fifth bucket, `money.webSearchUsd`
+(since 2.7.5), is billed per search rather than per token, so it divides by the
+line's `webSearchRequests` instead, and comes to $0.01 a search on Claude.
+Searches on a model whose row publishes no fee are the gap
+`unpriced-web-search`, with their count and the models.
 [`receipt-arithmetic.test.js`](../packages/core/test/receipt-arithmetic.test.js)
 fails if the buckets stop adding up, if money appears in a bucket with no tokens
 in it, or if a cached read ever costs as much as fresh input.
@@ -2137,7 +2973,177 @@ browser on your behalf (that is a request you did not read), nothing about your
 work reaches the prefilled body — not the config, not a prompt, not a label, not
 a figure — and no package here may declare an install hook, which is how a CLI
 usually acquires telemetry without a line of its own code changing.
+
 ---
+
+### Before the first report: `trazum init`
+
+`init` looks at a repository and proposes a `trazum.config.json`: which model
+the prompts are sent to, and every setting it could not fill in, with the
+reason. It reads source files for a model name and the folder for a usage log;
+it measures nothing itself.
+
+```bash
+trazum init --dry-run     # what it found and what it would write; writes nothing
+trazum init --yes         # write trazum.config.json without asking
+trazum init services/api  # another directory
+```
+
+```
+What is here
+  1 prompt file found.
+  No usage found. Point trazum at a log (trazum profile <log.jsonl>) or pull
+  one (trazum connect anthropic): every money figure in this tool comes from one.
+
+What the config would say
+  + usage.model  app.py:5 names claude-opus-5
+  · usage.callsPerMonth  nothing has been measured yet
+  · usage.batchEligible  whether the work can wait for a batch window is a
+    product decision, and no log records it
+  · spend.maxUsd  a budget is a policy, and there is no measured figure to
+    write one against yet
+
+Would write trazum.config.json:
+
+{
+  "usage": {
+    "model": "claude-opus-5"
+  }
+}
+```
+
+*Real output of `init --dry-run` on a folder with one prompt file and one
+Python file, trimmed.* A line starting with `+` is a setting it will write and
+where it read it; a line starting with `·` is one it left out and why. Here
+nothing had been measured, so the file it would write holds a model and
+nothing else. What each setting does is in
+[Project defaults](#project-defaults-trazumconfigjson); the README's
+[first five minutes](../README.md#the-first-five-minutes-trazum-init) walks
+through it.
+
+### Where a file's prompts go: `trazum where`
+
+`where` answers two things from what is on the machine: which agent host this
+shell is running inside, and which provider and model a source file sends its
+prompts to.
+
+```bash
+trazum where          # the host alone
+trazum where app.py   # and where this file's prompts go
+```
+
+```
+Prompts in app.py go to
+  anthropic · Claude Opus 5
+    line 5  model-literal: claude-opus-5
+    line 1  sdk-import: import anthropic
+```
+
+*Real output, the host lines left out.* Each line is the evidence, with its
+line number: a model named in a string, an SDK imported. It reads the file and
+calls nothing. The host line says which agent it found by its environment
+variables, and says in the same breath what that does not tell it: how the
+work is paid for.
+
+### The contracts as JSON Schema: `trazum schema`
+
+Every document Trazum writes for another program has a contract, and `schema`
+prints it as JSON Schema, draft 2020-12, on stdout.
+
+```bash
+trazum schema usage-log > usage-log.schema.json
+trazum schema plan
+```
+
+The names it knows are `usage-log`, `profile`, `fleet`, `plan`,
+`verification`, `history`, `connected`, `cost-answer`, `spend-guard`,
+`outcome-report`, `annual-record`, `roll-up`, `first-run`, `pulse`,
+`rule-yield`, `gateway-refusal`, `bench`, `prompt-draft`, `position`,
+`routing-measurement`, `example-pruning`, `store-inventory`, `conformance`
+and `watch-cycle`. A name it does not know exits 1 and prints the list. The
+schema validates with any draft 2020-12 validator, no Trazum required, and
+lists the fields a reader may rely on, which is fewer than a document
+carries. To check a document against its contract with Trazum itself, use
+[`trazum conform`](#building-on-the-format-trazum-conform); what each field
+means is in [JSON output](json-output.md).
+
+### What each rule does, and what it recovers here: `trazum rules`
+
+`rules` lists every rewrite rule with its level (`safe` or `aggressive`), its
+id and what it removes. The id is what `--disable` takes.
+
+```bash
+trazum rules                              # the list
+trazum rules --measure prompts/           # what each recovers in your prompts
+trazum rules --measure prompts/ --level aggressive
+```
+
+```
+What each rule recovers in prompts, 1 prompt, level safe
+  36 tokens before. The rules recover 4; normalisation recovers 1 whether a
+  rule is enabled or not, and that is not the rules' work.
+
+  politeness             lost if removed      4   alone      4   1 prompt
+  duplicate-blocks       lost if removed      0   alone      0   0 prompts
+  verbose-phrases        lost if removed      0   alone      0   0 prompts
+```
+
+*Real output on one short prompt, the remaining rows left out.* `--measure`
+runs the rules over a directory and gives two figures a rule: what the total
+loses if that rule is turned off, and what it recovers running alone.
+
+### What a model costs today: `trazum models`
+
+`models` prints the price table every figure in this tool is priced from:
+input and output per million tokens, the context window and the cache
+minimum, for each model in the catalogue.
+
+```bash
+trazum models
+```
+
+```
+Models and pricing  (USD per million tokens)
+  Table reviewed on 2026-11-05 (12 days ago). Verify before budgeting.
+  Per provider: 2026-11-05 (12 days ago) moonshot, deepseek, xai, mistral ·
+  2026-11-16 (1 day ago) anthropic, openai, google
+
+  model                               input       output     context  cache min.
+  claude-fable-5-2                        8           40      1,000K         512
+  claude-opus-5                           5           25      1,000K         512
+  gemini-4-carbon                    2 (→4)     10 (→20)  1,048.576K       4,096
+
+  Prices in brackets are the price once the promotion ends.
+```
+
+*Real output on 2026-11-17, most rows left out.* The dates are the part to
+read first: each provider's page was read on its own day, and the table's
+date is the oldest of them. A price in brackets is what the row costs after
+a promotion ends. A dash in the cache column means the provider publishes no
+minimum. It prints a row's price today; a call in a log is priced on its own
+date, so a bill can differ from this table for a model whose price has
+changed.
+
+### Repeated log lines, before an agent reads them: `trazum filter`
+
+`filter` compacts consecutive identical lines in a log on its way to an
+agent's context, and keeps the original on disk. It is opt-in and
+experimental, it runs locally with no model, and it is not for source files
+or for output another program parses.
+
+```bash
+set -o pipefail
+npm test | trazum filter compact --recovery-dir "$HOME/.trazum-tool-logs"
+trazum filter restore <sha256> --recovery-dir "$HOME/.trazum-tool-logs"
+trazum filter instructions
+```
+
+Keep `pipefail`, or a passing filter hides a failing command. Unique lines
+and lines that look like errors are kept. `--recovery-dir` is where the
+complete original goes, and a log can hold secrets: delete the directory when
+the originals are no longer needed. `--stats` writes one JSON record to
+stderr; its token counts are estimates, not a bill. The whole of it, with
+what it does not do, is in [Opt-in tool-output filter](tool-output-filter.md).
 
 ## Languages
 
@@ -2380,6 +3386,16 @@ trazum profile usage.jsonl
 The same report renders in the web app's **Your bill** tab, parsed entirely in
 the browser — nothing is uploaded.
 
+It reads a usage log, and refuses anything else by name. A coding agent's
+session, a provider's usage report or OTel spans handed to it is said to be
+what it is, with `trazum bill <file>` to read it as it is and the `from-`
+command that turns it into a usage log; a provider's cost report is pointed at
+`trazum reconcile`. The same holds for every command that reads one usage log
+(`plan`, `verify`, `receipt`, `report` and the rest), so none of them answers a
+Claude Code session with "no usage records" as if the file were broken. A
+directory of folders, such as `~/.claude/projects`, is pointed at `trazum
+bill`, which goes into them.
+
 ```
 Where the money went
   2,650 calls · $27.04
@@ -2432,6 +3448,38 @@ A model the pricing catalogue does not know is **named and kept out of the
 totals** rather than costed at zero — a total that silently omits calls is wrong in
 the flattering direction.
 
+### Codex sessions: `trazum from-codex`
+
+```bash
+trazum from-codex ./rollout.jsonl --label coding -o usage.jsonl
+trazum bill ./rollout.jsonl --table
+trazum profile usage.jsonl
+trazum plan usage.jsonl -o plan.json
+```
+
+Only explicitly named files or directories are read. The converter retains
+corroborated token counts and model context, excludes ambiguous snapshots and
+reports gaps to stderr. Prices are catalogue API equivalents, never a Codex
+subscription invoice. See [Codex input and limitations](codex.md).
+
+### Gemini CLI sessions: `trazum from-gemini-cli`
+
+```bash
+trazum from-gemini-cli ~/.gemini/tmp -o usage.jsonl
+trazum bill ~/.gemini/tmp --table
+```
+
+Since 2.7.0. Reads Gemini CLI's own session files (`chats/session-*.jsonl`,
+and the older single-document `.json`), written the way its recorder writes
+them: a reply appended before its tokens and again with them is read once,
+and editing the history (a rewind, a removed message) does not undo spend.
+One record per reply that carried token counts: cached tokens taken out of
+the prompt count, **reasoning (`thoughts`) priced as output and tool results
+fed back (`tool`) priced as input**, as Google bills them, with the parts
+checked against the recorded total. Prompts, replies, thoughts and tool
+content are discarded. `bill` with no path reads these folders by itself.
+See [Gemini CLI input and limitations](gemini-cli.md).
+
 ### The agent's own bill: `trazum from-claude-code`
 
 The largest new LLM bill many people have is one they never instrumented: the
@@ -2452,7 +3500,10 @@ branch names do not cross it, and the suite plants one of each in a fixture
 and greps the whole output to hold that. One API call is written as one line
 per content block — on a real project, 25,490 lines collapsed to 16,079
 calls, so counting lines would overbill by a third — and calls captured while
-still streaming keep their final line's counts. Everything collapsed or
+still streaming keep their final line's counts. The lines of a call are
+matched by its request id, or by the response's message id when a transcript
+records no request id, as every Claude Fable 5.1 line in this repository's
+own transcripts did. Everything collapsed or
 passed over is said on stderr, never silently. `--label <name>` stamps one
 workload; `--label-from-project` uses each transcript's project directory
 name, which the config's `labels` block can map to something readable.
@@ -2556,7 +3607,8 @@ standardised the cache-write TTL split, so an OTel-sourced record carries no
 a fabricated one — the same refusal as inventing a price. Cache reads are
 taken only where a `gen_ai.usage.cache_read_input_tokens`-shaped key is
 actually present. Vendor-specific converters (LangSmith, Helicone, LiteLLM)
-are named as next, not built now: each ships when a real export of it is seen.
+were deferred when this command shipped, and each was built once its
+format could be read; all three follow below.
 
 ### The gateway everybody already runs: `trazum from-litellm`
 
@@ -2711,13 +3763,24 @@ window, and you are the one entitled to say which you trust.
 
 **The difference is attributed, when the report can attribute it.** With
 `group_by[]=description` each row says whether it was tokens, a web search, a
-code execution or a session, and whether it was batch-tier. So the difference
-comes apart into what no token rate covers, what was billed at a discount
-Trazum deliberately does not price, and a **remainder**. That last one is the
-only figure worth arguing about: the same standard-tier tokens priced two ways,
-or usage your log never saw. It is never folded into the other two, and a
-negative one is reported as it is — Trazum priced more than you were charged,
-which is a stale rate in the direction that costs you money.
+code execution or a session, and whether it was batch-tier. Each of those is
+set against what Trazum computed for the same thing, which the receipt says
+apart in `total.batchUsd` (its batch calls, at each model's batch rate) and
+`total.webSearchUsd` (its searches, at $10 per 1,000): the bill's non-token
+charges against the receipt's searches, the bill's batch charge against the
+receipt's batch calls. What is left is a **remainder**, and it is the only
+figure worth arguing about: the same standard-tier tokens priced two ways, or
+usage your log never saw. It is never folded into the other two, and a negative
+one is reported as it is — Trazum priced more than you were charged, which is a
+stale rate in the direction that costs you money.
+
+**A receipt from before 2.7.5 does not carry that split.** It is read as one
+that priced neither, the provider's whole batch and non-token charges are taken
+out, and the run says so. That is right for a receipt from 2.7.3 or earlier,
+which priced no batch call and no search. A receipt made by 2.7.4 did price its
+batch calls, and reconciled as it is the remainder comes out short by them:
+2.7.4 took out the provider's whole batch charge against a figure that already
+held its own. Make the receipt again and reconcile that.
 
 Without that grouping every `cost_type` and `service_tier` is `null`, and the
 run says the difference cannot be attributed rather than reporting a remainder
@@ -2753,7 +3816,9 @@ decomposition is thinner, because the schema names no batch: with
 `group_by[]=line_item` each row carries a `quantity_unit`, so money measured in
 `duration_seconds`, `images`, `characters` or `gibibyte_hours` is set aside as
 what no token rate covers, but a batch discount, if any, stays inside the
-remainder and the run says so. A line item whose unit is `null` is counted
+remainder and the run says so. So do the receipt's own batch calls: both
+totals hold their batch, and setting off Trazum's side alone would move the
+remainder by exactly those calls. A line item whose unit is `null` is counted
 under its own name rather than guessed either way.
 
 ### What the provider itself says: `trazum from-anthropic`
@@ -2769,7 +3834,8 @@ laptop nobody instrumented are not among them.
 # Your own shell, your own admin credential. Trazum never sees it.
 curl "https://api.anthropic.com/v1/organizations/usage_report/messages?\
 starting_at=2026-09-01T00:00:00Z&ending_at=2026-10-01T00:00:00Z&\
-bucket_width=1d&group_by[]=model&group_by[]=service_tier" \
+bucket_width=1d&group_by[]=model&group_by[]=service_tier&group_by[]=speed&\
+group_by[]=inference_geo" \
   -H "anthropic-version: 2023-06-01" \
   -H "x-api-key: $ANTHROPIC_ADMIN_KEY" > usage.json
 
@@ -2788,18 +3854,45 @@ network.
 
 **Ask for both groupings.** `group_by[]=model` because a row without a model
 says nothing about what answered and nothing can price it. `group_by[]=service_tier`
-because batch is billed at a discount: a batch row priced from a catalogue
-rate overstates a bill by half and looks entirely right doing it. Rows at any
-tier but standard are **left out and counted**, the same way an unpriceable
-line becomes a named gap rather than a guess. Without the grouping the command
+because batch is billed at a discount: a batch row priced from the standard
+rate overstates a bill by half and looks entirely right doing it. Since 2.7.4 a
+batch row is written with `usage.service_tier: "batch"` and priced at the
+model's batch rate, the one the pricing page publishes as its own table and
+`price-drift.mjs` checks weekly. Rows at any other tier but standard (priority,
+flex) are **left out and counted**, the same way an unpriceable line becomes a
+named gap rather than a guess: no page here publishes their rates. Without the grouping the command
 says so and reads everything as standard, because the alternative is you
 assuming a question was answered that was never asked.
 
-**Two more things it counts rather than prices.** Web search requests are
-billed per request, not per token, so no token rate reaches them and the total
-says how many are missing. And `has_more: true` means you asked for one page of
-several: follow `next_page` until it is false, or the bill is understated by
-whatever you did not fetch.
+**And `group_by[]=speed`, if anyone runs fast mode.** Fast mode bills Opus
+5.5 at $8/$40 against $4/$20, and Opus 5 and Opus 4.8 at $10/$50 against
+$5/$25, and the report says which speed ran once it is grouped by it. Since 2.7.3 a fast row is
+written with `usage.speed: "fast"` and priced from the model's own fast rate,
+exactly as a logged response carrying the same field is; a fast row on a model
+the catalogue has no fast rate for is left out and named, because the standard
+rate is well under its cost. Without the grouping a row on a model that has a
+fast mode is read as standard, and the run says so.
+
+**And `group_by[]=inference_geo`, if a workspace pins inference to the US.** A
+row whose `inference_geo` is `"us"` ran with US-only inference, which the
+pricing page bills at 1.1x on every token category of Claude 4.6 and later.
+Since 2.7.3 such a row is written with `usage.inference_geo: "us"` and priced at
+that multiplier, which the catalogue carries on each of those models, exactly
+as a logged response carrying the field is. One on a model with no multiplier
+in the catalogue is priced at the global rate and counted as a floor. Without
+the grouping every row is read as global, and the run says so.
+
+**Web searches ride on their rows.** A row's
+`server_tool_use.web_search_requests` is billed per search, $10 per 1,000 on
+every Claude model, on top of the tokens. Since 2.7.5 each row carries its
+searches into its record and the bill prices them, at the same fee on a batch,
+fast or US-only row, because the pricing page states those discounts and
+multipliers for tokens. Searches on a row left out for its tier or speed are
+counted and named, since they are then in no bill either.
+
+**And one more thing it counts rather than prices.** `has_more: true` means you
+asked for one page of several: follow `next_page` until it is false, or the
+bill is understated by whatever you did not fetch.
 
 **The label is yours.** The provider knows workspaces, keys and accounts; it
 does not know what you call your projects. The account and the key are read by
@@ -2862,12 +3955,21 @@ back to prove it does not.
 
 **Ask for three groupings.** `group_by[]=model`, or a row says nothing about
 what answered and cannot be priced. `group_by[]=batch`, because a batch job is
-billed at a discount and priced from a catalogue rate it overstates the bill
-while looking right. `group_by[]=service_tier`, because the schema does not
-enumerate the tiers and this does not either: any tier but `default` is left
-out and **named** in the summary, so you see `flex` or `priority` rather than
-a count of something unnamed. Without a grouping the run says the question was
-never asked, rather than letting you assume it was answered.
+billed at a discount and priced from the standard rate it overstates the bill
+while looking right: since 2.7.4 a batch row is written with `batch: true` and
+priced at the model's batch rate, half the standard one, as the batch table on
+the pricing page has it; a batch row on a model with no batch rate is left out
+and counted. `group_by[]=service_tier`, because Flex, Fast and
+Ultrafast each have a table of their own: a row at one of them, on a model the
+catalogue has that tier's table for, is written with `service_tier` and priced
+from that table (since 2.7.3), exactly as a logged response naming the tier
+would be, and the summary says how many rows were. The schema does not
+enumerate the tiers and this does not either, so a tier with no table on that
+model (GPT-4o has no Flex) or a value Trazum does not know is left out and
+**named** in the summary, so you see `flex` or `scale` rather than a count of
+something unnamed: the standard rate is not its rate. Without a grouping the
+run says the question was never asked, rather than letting you assume it was
+answered.
 
 **Audio and image tokens are never priced at a text rate.** `input_tokens`
 folds text, audio and image together, and the report's own split —
@@ -2900,20 +4002,120 @@ what their log was called before Trazum would read it. This is the door that
 does not ask.
 
 ```bash
+npx @trazum/cli bill
+npx @trazum/cli bill --since 2026-10-01
 npx @trazum/cli bill ~/.claude/projects
 npx @trazum/cli bill usage.json
 npx @trazum/cli bill exports/ --pricing-live -o receipt.json
+npx @trazum/cli bill logs/*.jsonl
 ```
 
-It reads a file or a directory (`.json`, `.jsonl`, `.ndjson`, gzipped or
-not), tells each file's shape **from its own text** — a Claude Code
-transcript, OTel spans, a LiteLLM, Helicone or LangSmith export, an Anthropic,
+**With no path it reads every coding agent's own folder it finds.** Claude
+Code: `$CLAUDE_CONFIG_DIR/projects`, then `~/.claude/projects`, then
+`~/.config/claude/projects`. Codex (since 2.7.0): `$CODEX_HOME/sessions` and
+`$CODEX_HOME/archived_sessions`, `~/.codex` when `CODEX_HOME` is unset. Gemini
+CLI (since 2.7.0): every `chats` folder under `~/.gemini/tmp/<project>/`
+(`$GEMINI_CLI_HOME` moves the home, and `~/.cache/.gemini/tmp` is read too,
+where the macOS sandbox puts it). Every folder that exists is named on stderr
+before it is read, one line per agent folder. With none of them there it
+refuses and names every place it looked. Each location comes from the agent's
+own source, not a guess: see [Codex](codex.md) and [Gemini CLI](gemini-cli.md).
+
+**A Batch API results file is read too** (since 2.7.4). Anthropic's results
+(`{"custom_id", "result": {"type", "message"}}`) and OpenAI's output file
+(`{"custom_id", "response": {"status_code", "body"}}`) each put the model and
+usage one level down, so they had read as nothing at all. Each billed line
+becomes a call at the model's batch rate; an Anthropic result that `errored`,
+was `canceled` or `expired`, which its page says is not billed, and an OpenAI
+line with no 200 response are left out and counted. The generated text, the
+`custom_id` and every id are dropped; an Anthropic result carries no time and
+is counted as undated rather than given one, and an OpenAI body keeps its
+`created_at`.
+
+**A ccusage report is read too** (#786). The JSON `ccusage --json` wrote is
+priced from the catalogue, row by row and model by model, the way
+[`from-ccusage`](#what-ccusage-already-reports-trazum-from-ccusage) reads it.
+Each row is a day's, week's, month's or session's total, so the statement
+counts rows, and says records where rows and calls are billed together.
+ccusage's own figure is set beside the bill on stderr for the models where the
+two differ, and never used to price; with `--since` or `--until` it is not,
+because it covers the whole file. A row is never cut: `--timezone`, a
+`--since`/`--until` edge inside a row, a `--by` that would split one, and the
+files that count calls and split by day (`--markdown-out`, `--html-out`,
+`--pdf-out`, `--csv-out`, `--otlp-out`, `--prom-out`) are refused for a
+ccusage report, each with the reason, and `weekly` does not read one. A
+project ccusage names is not written out: `--label` labels the rows, and
+`from-ccusage --label-by-project` labels them by project.
+
+**A session that searched the web is billed for its searches** (since 2.7.5).
+Claude Code's web search is Anthropic's server-side tool, $10 per 1,000
+searches on top of the tokens it reads, and every transcript line counts them
+in `usage.server_tool_use.web_search_requests`. They were dropped with the rest
+of the usage object's extras, so a session that searched a thousand times came
+out $10 short. Now the count crosses (the query does not), the total includes
+it, the breakdown has a "Web search" row, and stderr says how many searches the
+bill holds and what they came to:
+
+```text
+300 web searches, billed per search on top of the tokens: $3.00 of the total.
+```
+
+**Once more than one agent spent money, the statement adds a table by agent**
+above the one by project: each agent's records priced through the same
+catalogue and window as the whole, so the rows are the total split, not a
+second estimate beside it. Gemini CLI sessions are labelled by the project
+their `.project_root` names (or their folder, when it is not a bare hash), so
+the project table spans agents too.
+
+**On a terminal it prints a statement, in a pipe the receipt.** A person at a
+terminal gets the total, a table by project, a table by model and what is not
+in the total; a script piping the output gets the JSON receipt it always got.
+`--receipt` forces the receipt on a terminal and `--table` forces the
+statement in a pipe. `-o receipt.json` writes the receipt and still shows the statement.
+
+**An agent bill is what the work costs at API rates.** Claude Code, Codex and
+Gemini CLI sessions are priced at the providers' list rates, and somebody on a
+Pro or Max plan, a ChatGPT plan, or Gemini's free tier or Code Assist paid
+something else. The statement says so whenever transcripts were read, and so do
+the PDF, HTML and Markdown documents and the web app's Bill tab; a metered API
+log gets no such sentence, because there the figure is money billed.
+
+**Claude Code sessions are labelled by project.** A transcript reached through
+a directory takes its project folder's name as its label, as `from-claude-code`
+has done since 1.77 and with the same caveat: the folder name is shown as it
+is, minus the leading dash, because Claude Code's encoding of the path cannot
+be undone. `--label` sets one label for everything instead, and
+`--no-label-from-project` leaves sessions unlabelled. A folder of hundreds of
+transcripts is summarised in one line per shape rather than one per file, and
+the files no shape claims are named for the first three and counted after.
+
+**A session's subagents are billed under its project** (since 2.7.6). Claude
+Code writes each subagent's transcript into a folder named after the session,
+`<project>/<session>/subagents/…/agent-<id>.jsonl`, and a workflow's agents one
+level further down, `…/subagents/workflows/wf_<id>/`. Their parent folder is
+`subagents` or `wf_<id>`, and labelling by it had filed that spend under
+projects that never existed: on this repository's own transcripts, a quarter
+of the bill under six `wf_` names. The project is now found the way Claude Code
+lays it out, not by a name: the nearest folder with a transcript of its own
+name beside it is the session's, and the project is the folder above it.
+`from-claude-code` labels the same way. The files a session keeps in that
+folder besides transcripts (each subagent's `.meta.json` and `.prefix.json`, a
+workflow's `journal.jsonl` and script, tool output too long for the transcript)
+are counted in one line as not usage, rather than named one by one as files no
+shape claims; a file anywhere else is still named.
+
+It reads every file and directory it is given (`.json`, `.jsonl`, `.ndjson`
+and `.log`, gzipped or not, the same names `trazum profile` reads), so a
+shell glob prices every file it expands to and a file named twice is read
+once. It tells each file's shape **from its own text** — a Claude Code
+transcript, a Codex rollout, a Gemini CLI session, OTel spans, a LiteLLM, Helicone or LangSmith export, an Anthropic,
 OpenAI or OpenRouter report, or a plain usage log — converts it with the same
 converter the dedicated command uses, prices it, and ends on the same receipt
 `trazum receipt` writes.
 
 **It is the dedicated commands composed, not a looser version of them.** Each
-file's rows go through `from-<shape>`'s converter, so every refusal that
+file's rows go through the dedicated command's converter (`from-claude-code`,
+`from-anthropic`, `from-openai` and the rest), so every refusal that
 converter makes is made here: a batch row is still left out, an unnamed model
 is still unpriced. What differs is how the refusals are told. Each file gets
 one line — its shape, the records it became, how many rows were left out —
@@ -2928,7 +4130,407 @@ rather than usage and pointed at `trazum reconcile`.
 
 A slug the bundled catalogue does not price is the receipt's usual unpriced
 gap, kept out of the total rather than costed at zero; `--pricing-live` is
-where OpenRouter's hundreds of slugs get their rates.
+where OpenRouter's hundreds of slugs get their rates. A provider prefix is
+never stripped by rule: `xai/grok-4.3` is LiteLLM's way of naming Grok 4.3
+called on xAI, and `anthropic/claude-sonnet-5-5` could be that or an OpenRouter
+route that bills differently. When the model after the slash is one the
+catalogue prices under its own name, `bill` says so, so the fix is one rename
+in the log rather than a guess made on the reader's behalf.
+
+A Claude model as Amazon Bedrock or Vertex AI names it, such as
+`us.anthropic.claude-sonnet-4-6`, `anthropic.claude-haiku-4-5-20251001-v1:0` or
+`claude-sonnet-4-5@20250929`, is unpriced too, because each platform sets its
+own prices and the catalogue carries Anthropic's. `bill` names each such id with
+its platform and, when the catalogue knows it, the model inside, and says to
+price it with an overlay row at the platform's rates. It never bills it at
+Anthropic's. The forms read are the ones Claude Code's Bedrock and Vertex pages
+show: the profile prefixes `us`, `eu`, `apac`, `jp`, `au`, `global` and
+`us-gov`, an optional version such as `-v1:0`, and Vertex's `@YYYYMMDD`. An
+application inference profile ARN is opaque and is left as it is.
+
+**A bill for a period: `--since` and `--until`.** A Claude Code folder holds
+every session since the tool was installed, so a bill with no window answers
+"what has this ever cost", which is rarely the question.
+
+```bash
+npx @trazum/cli bill --since 2026-10-01                      # this month so far
+npx @trazum/cli bill --since 2026-09-01 --until 2026-09-30   # September
+npx @trazum/cli bill --since 7d                              # the last seven days
+```
+
+The window is `profile`'s, read the same way: a UTC day, a full ISO 8601
+timestamp, a relative window (`30d`, `24h`) or `now`. A bare day is the whole of
+that UTC day at either end, and the window is half-open underneath, so
+September and October share no call and add up to the two months billed
+together. The statement, the PDF, HTML and Markdown say which period they
+bill, as typed.
+
+Two things it will not do. **Bill a period at $0 because nothing fell in it**:
+a window the log does not reach is refused, naming the dates the log covers,
+because "$0 in November" reads as a free month when it means the dates missed.
+**Drop a call it cannot place**: a call with no timestamp might belong to the
+period or not, so it is left out and counted, on the statement and on the
+receipt as an `undated-excluded` gap, and the total is said to be a floor on
+the period. Claude Code transcripts carry a timestamp on every call; this is
+for the logs that do not. `trazum receipt` takes the same two flags through the
+same code, so a receipt and a bill of one period cannot disagree.
+
+A bill whose calls span two calendar months or more adds a
+table by month to the statement, newest twelve shown and the rest counted, and
+names the `--since`/`--until` that bills the newest month on its own. A call
+with no timestamp is in the total and in no month, and the statement says how
+much that is rather than letting the rows fall short of the total unexplained.
+The PDF, HTML and Markdown documents carry the same table with every month in
+it, since a page has the room a terminal does not, and the web app's Bill tab
+draws it above the daily chart, where each month is a button that bills that
+month alone through the window and "Back to the whole log" returns. All of
+them sum the months with one function, `spendByMonth` in `@trazum/core`, so the
+three cannot disagree about which month a call at 23:59 UTC on the last day
+belongs to.
+
+**`--by day`, `--by week` and `--by month` choose the grain** (since 2.7.0).
+A week is ISO 8601's, Monday to Sunday, numbered by the year its Thursday
+falls in, so 1 January 2027 is in 2026-W53, as every ISO calendar has it. The
+table asked for is printed even when the bill fits in one period, unlike the
+automatic month table; a month of days and twelve weeks are kept on screen,
+with the earlier ones counted out loud. The last line names the
+`--since`/`--until` that bills the newest period on its own. A unit it does
+not know (`--by fortnight`) is refused by name rather than guessed. The day,
+week and month sums are `spendByPeriod` in `@trazum/core`, the same function
+`spendByMonth` is, so a call at 23:59 UTC is in the same day, week and month on
+every surface.
+
+**`--timezone <zone>` cuts the days in a zone, not in UTC** (#826). Every day,
+week and month `bill` prints is a UTC one unless asked: the same log answers
+the same way in every office. A person who bills by their own calendar names
+their zone, by IANA name, and the platform's own `Intl.DateTimeFormat` supplies
+the rules, so the flag adds no dependency and no table of offsets:
+
+```bash
+npx @trazum/cli bill ~/.claude/projects --by day --timezone Europe/Madrid
+```
+
+A call at 23:30 UTC on 18 November is on 19 November in Madrid, and a call at
+23:30 UTC on a Sunday is in the next ISO week there. What the zone decides:
+
+- **The rows of `--by day`, `--by week` and `--by month`**, and the automatic
+  month table, and the first and last day of the span line. The statement says
+  `Days are cut in <zone>, not UTC`, and the hint that bills the newest period
+  on its own says to add `--timezone`.
+- **What a bare `--since` or `--until` day means.** `--since 2026-11-19`
+  starts at the first instant of that day in the zone and `--until 2026-11-19`
+  ends at the first instant of the next, so a day that is 23 or 25 hours long
+  because the clocks changed is billed whole. A full timestamp (`...Z`) and a
+  relative window (`30d`, `24h`) name an instant already and are read as they
+  were. The window an empty-period refusal names is in the zone too.
+- **Nothing else.** The receipt holds instants and no day, so `--timezone`
+  with `--receipt` or `-o` combines, and changes the receipt only through
+  which calls a bare `--since`/`--until` day holds. It says so on stderr. Its
+  JSON gains no field, so [json-output.md](json-output.md) has nothing new to
+  contract.
+
+**Where it is refused.** `--otlp-out`, `--markdown-out`, `--html-out`,
+`--pdf-out` and `--csv-out` with a `--csv-shape` of `day`, `hour` or
+`model-day` cut their days in UTC, and one statement in Madrid's days beside a
+file in UTC's would print two answers to "what did the 19th cost". They are
+refused by name, with the flag, rather than printed with a lie; leave one of
+the two off. `--git-range` takes its period from the commits and is refused
+with it. A name the platform does not know (`--timezone Nowhere/City`) is
+refused by name before any file is read. `--timezone UTC` is the default, with
+the line that says so added.
+
+**`--agent <name>` bills one coding agent's records** (#826). `bill` already
+tells the agents apart by the folder or shape a record came from, and names
+them the same way in the By agent table and in the OTLP `trazum.agent`
+attribute: `claude-code` (Claude Code), `codex` (Codex) and `gemini-cli`
+(Gemini CLI). `--agent codex` keeps the Codex records and nothing else, in the
+statement, the receipt, the side files and the OTLP file alike; the name the
+bill prints (`--agent "Gemini CLI"`) is accepted in any case. A plain usage log
+or a provider export belongs to no agent and is left out, and stderr says how
+many records were: a narrower bill never passes for the whole one. A Codex
+receipt keeps its `importEvidence`, and the receipt of another agent does not
+carry it. An agent it does not know is refused by name, listing the three; a
+known agent with no record among what was read is refused too, rather than
+billed at $0. The flag combines with `--timezone`, `--since`, `--until`,
+`--by`, `--receipt`, `--send` and every output file, and is refused with
+`--git-range`, which reads Claude Code's records of one project by itself.
+
+**The bill for somebody else.** The receipt on stdout is for a machine. The
+person who signs the bill off reads an attachment, so `bill` writes the same
+four files `trazum profile` does, from the report it just priced:
+
+```bash
+npx @trazum/cli bill ~/.claude/projects --pdf-out bill.pdf
+npx @trazum/cli bill exports/ --html-out bill.html --csv-out bill.csv
+```
+
+`--pdf-out` writes a PDF with no font embedded and no dependency behind it,
+a few kilobytes for most bills: the HTML report's figures and sentences, the
+caveat block ahead of every table, and a footer on every page saying where
+the figures came from, because printed pages get separated. `--html-out`,
+`--markdown-out` and `--csv-out` (with `--csv-shape`) are `profile`'s own,
+unchanged. The files and the receipt cannot disagree: there is one report and
+these are its envelopes. An unpriced model shows a dash where its dollars
+would be, never `$0`, in the PDF and the HTML alike. The standard PDF fonts
+cover Latin script, every locale this tool ships; a label in another script
+arrives as question marks, visibly wrong rather than silently blank.
+
+**The bill as metrics: `--otlp-out`.** A team that charts its spend beside its
+other dashboards gets the bill as OpenTelemetry metrics, in the same file
+format `doctor --otlp-out` writes and under the same rule: **Trazum writes the
+file and sends nothing**, so shipping it is the collector's job, and there is
+no `@opentelemetry/*` dependency.
+
+```bash
+npx @trazum/cli bill --otlp-out bill-metrics.json
+curl -X POST -H 'content-type: application/json' \
+     --data-binary @bill-metrics.json "$OTLP_ENDPOINT/v1/metrics"
+```
+
+Five gauges, one point per UTC day, project, model and agent. Each point is
+that day's total, not a running one, stamped at the day's first instant and
+carrying `trazum.day` as well, so a collector that rewrites timestamps cannot
+move a figure to another day:
+
+| Metric | Value | Attributes beyond day, project, model, agent |
+| --- | --- | --- |
+| `trazum.bill.cost` | USD, `asDouble` | `trazum.cost.basis=api-equivalent` |
+| `trazum.bill.tokens` | `asInt` string | `trazum.token.type`: `input`, `cache_read`, `cache_write`, `output` |
+| `trazum.bill.calls` | `asInt` string | none |
+| `trazum.bill.unpriced.calls` | `asInt` string | none |
+| `trazum.bill.unpriced.tokens` | `asInt` string | `trazum.token.type` |
+
+- **Every cost point says what it is.** `trazum.cost.basis=api-equivalent`
+  means the tokens at the provider's list rates. On a Pro or Max plan the plan
+  is what was paid, and the payload never hands a chart a figure somebody owed.
+- **What could not be priced is its own metric,** with the model that was not
+  priced and no dollar figure, not a zero. A model the catalogue does not know
+  is in no cost point.
+- **`trazum.project` and `trazum.agent` are left off a point that has none,**
+  rather than written as an empty string. The agent is the coding agent whose
+  sessions the calls came from (`Claude Code`, `Codex`, `Gemini CLI`); a plain
+  usage log or a provider export has none.
+- **A day that is still being measured is not a point.** Today is left out of
+  every metric, and so is any day the `--since`/`--until` window cuts (a window
+  ending at 11:00 on 2 September holds half of that day, and a series that
+  mixes halves with wholes reads as a day that was cheap). The payload's
+  resource names them instead: `trazum.bill.open_days` (comma-separated),
+  `open_calls`, `open_cost_usd`, `open_tokens` and `open_unpriced_calls`, all
+  under the `trazum.bill.` prefix, and `trazum.bill.measured_at` says the instant
+  "closed" was judged against. A call with no timestamp belongs to no day and is
+  counted the same way under `trazum.bill.undated_*`. These attributes are
+  written at zero when nothing was left out, so a chart can tell "nothing open"
+  from "not recorded". The series plus those attributes add to the bill the
+  receipt prints: `bill-otlp.test.js` holds that, to the cent and by model and
+  project.
+- **The encoding is `doctor`'s:** 64-bit integers are JSON strings and money is
+  `asDouble`, through the same `otlp.ts`. A failed write is reported and does
+  not fail the bill, as for `doctor`; the success line goes to stderr.
+
+**The bill in Prometheus: `--prom-out`.** The same metrics in the Prometheus
+text format, for a team that already runs Prometheus and Grafana. Trazum writes
+the file and pushes nothing: the node exporter's
+[textfile collector](https://github.com/prometheus/node_exporter#textfile-collector)
+reads it from its directory, and Prometheus scrapes it with everything else.
+
+```bash
+npx @trazum/cli bill --prom-out /var/lib/node_exporter/textfile/trazum.prom
+```
+
+- **It is the OTLP payload, written as text.** Each point of `--otlp-out` is one
+  sample here, with the same value and its attributes as labels, a `.` in a
+  name becoming `_`: `trazum_bill_cost_usd`, `trazum_bill_tokens`,
+  `trazum_bill_calls`, `trazum_bill_unpriced_calls` and
+  `trazum_bill_unpriced_tokens`, labelled `trazum_day`, `trazum_project`,
+  `trazum_model`, `trazum_agent`, and on a cost `trazum_cost_basis="api-equivalent"`.
+  `bill-prom.test.js` holds that sample for point, and that the samples add to
+  the bill.
+- **No timestamps.** A point of the bill is one closed day, and Prometheus
+  refuses a scraped sample stamped that far back. So each day is its own series,
+  told apart by `trazum_day`, and its value is that day's total: chart it by
+  summing by that label, not over time.
+- **What a day still being measured held** is a gauge of its own, from the
+  payload's resource: `trazum_bill_open_calls`, `trazum_bill_open_cost_usd`,
+  `trazum_bill_open_tokens`, `trazum_bill_open_unpriced_calls` and the
+  `trazum_bill_undated_*` four, each written at zero when nothing was left out.
+  The instant the days were judged against is `trazum_bill_measured_at_seconds`,
+  a number rather than a label, because a label that changes on every write
+  starts a new series on every write; the open days are the label of one
+  `trazum_info` sample.
+- **A dashboard to start from:**
+  [`docs/grafana/trazum-bill.json`](grafana/trazum-bill.json), imported into
+  Grafana with your Prometheus as its data source: the closed days' cost, what
+  is still being measured, the calls no price covers, cost by day, model and
+  project, and tokens by kind. Every panel that shows money says it is
+  API-equivalent, and the test above fails if the dashboard queries a metric or
+  a label the file does not write.
+
+**The receipt, sent to your own endpoint: `--receipt --send <url>`.** One flag
+posts the receipt the run writes to an HTTPS endpoint you name, for an
+organisation that collects its teams' bills in one place.
+
+```bash
+export TRAZUM_RECEIPT_KEY=...   # optional; sent as a bearer header, read from the environment only
+npx @trazum/cli bill --receipt --send https://collector.example.com/receipts -o receipt.json
+```
+
+- **What is sent.** One `POST` with `content-type: application/json` whose body
+  is the bytes `--receipt` writes (the document `trazum receipt` defines in
+  [The receipt](#a-figure-that-still-answers-elsewhere-trazum-receipt), with its closing newline), and
+  an `authorization: Bearer <key>` header when `TRAZUM_RECEIPT_KEY` is set.
+- **Where.** The URL you gave, and nowhere else. The receipt holds counts,
+  models, labels and dollar figures; it has no field that can hold prompt
+  text, and the send is handed the receipt and no log line, path or prompt.
+  Nothing else leaves, and the run makes this one request: no retry, no
+  second attempt and nothing left running afterwards.
+- **The key.** Read from `TRAZUM_RECEIPT_KEY`, never from a flag, and never
+  printed: it is taken out of anything echoed back, an endpoint's response
+  body included. A key holding a space, a control character or a non-ASCII
+  byte is refused without showing it. With no key set, no `authorization`
+  header is sent.
+- **The URL.** The same checks as `watch --webhook`, from the same code:
+  https, except on loopback (`localhost`, `127.0.0.1`, `::1`), where plain http
+  is allowed; no credentials in the URL; and a redirect is refused rather than
+  followed, so the receipt cannot be handed on to a host you did not name. A
+  URL that fails is refused before any log is read. The terminal line names the
+  host and not the path or query, which can hold a secret.
+- **`--send` needs `--receipt`.** On its own it is refused, by name, before
+  anything is read. It sends the receipt that run writes and no other document.
+- **When it does not arrive.** The receipt is written first, to the file or to
+  stdout as usual, so a refusal or an error loses nothing. The run then exits
+  `3` (`1` stays what every other failure exits with), and stderr carries the
+  status and what the endpoint answered, at most 2,000 characters of its
+  body, or the error when no answer came. The request headers are not printed.
+  The timeout is 10 seconds.
+**What was recorded while a range was written: `--git-range`.** A reviewer
+asks what a pull request cost, and no transcript knows which commit a call was
+for. What can be measured honestly is narrower, and the command says so in its
+own output: the spend recorded in this repository's Claude Code sessions
+between the first and the last commit of a range.
+
+```bash
+cd my-repo
+npx @trazum/cli bill ~/.claude/projects --git-range main..HEAD
+```
+
+```
+Recorded in this repository's sessions while main..HEAD was written
+
+Span: 2026-03-02T09:00:00Z to 2026-03-02T11:30:00Z, from the author and commit times of 2 commit(s).
+$4.00 across 4 priced call(s) in 2 session(s) that began and ended inside the span.
+
+2 session(s) began before the span or went on after it. Counted apart, not in the figure above:
+  straddle-lo  2026-03-02T08:30:00Z to 2026-03-02T09:30:00Z: $0.2000 (1 call(s)) inside the span, $2.00 (1 call(s)) outside it.
+  straddle-hi  2026-03-02T11:00:00Z to 2026-03-02T12:00:00Z: $0.4000 (1 call(s)) inside the span, $2.00 (1 call(s)) outside it.
+
+This is everything recorded in this repository during that span. It is not the cost of the change: other work in the same repository is in it, and work for the change done anywhere else is not.
+Left out: 2 call(s) of sessions wholly outside the span, 1 record(s) of other projects, 0 record(s) from sources with no project folder to match (Codex, Gemini CLI, logs), 1 call(s) with no timestamp.
+```
+
+That is the output on stdout for the made-up repository and sessions of
+`bill-git-range.test.js`, whose figures are worked out by hand there: $3.00 and
+$1.00 for the two sessions inside, and for each straddling session the part
+inside and the part outside.
+
+- **The span** is read from `git log` over the range, run from the repository
+  by `packages/cli/src/git.ts`, the one module that runs a program. It starts at
+  the earliest *author* time of any commit and ends at the latest *author or
+  commit* time. Both, because they differ exactly when it matters: a commit
+  rebased onto `main` yesterday was written last week, and the work happened last
+  week. The edges are inclusive, in whole seconds as git keeps them. No author
+  name, subject or hash is read or printed. A range git does not know, or one
+  that holds no commit, is refused; a range that begins with `-` never reaches
+  git.
+- **"This repository's project"** is told without reading anything out of a
+  transcript. Claude Code keeps one folder per project and names it after the
+  project's absolute path, every character that is not a letter or a digit
+  written as `-`. That encoding cannot be undone, so it is not undone: git says
+  where the repository's root is, the same encoding is applied to that path, and
+  a record belongs to the repository when the folder it was found in has that
+  name. This is the label every record already carries under
+  `--label-from-project`, so it is also why `--git-range` is refused with
+  `--label` and `--no-label-from-project`. **Never a branch name and never a
+  working directory:** the reader drops `gitBranch` and `cwd` on purpose, and the
+  test greps the output for both. A session started in a subdirectory or in a
+  worktree sits in a folder of another name and is not matched, and a session
+  read from a single file rather than through a directory has no folder to
+  match. When nothing matches at all the command says that, rather than printing
+  $0. Run it from the repository's own root.
+- **A session is inside, outside or straddling.** Inside means its first and
+  last call both fall in the span, and only those sessions are in the figure.
+  A session that began before the span or went on after it is named, with its
+  first and last call and what each side cost, and is **not added**: half a
+  session says nothing about which half the change needed, so the reader adds
+  what they judge to belong. A session wholly outside is counted as calls left
+  out. A call that names no session is a session of one call.
+- **What it is, and is not.** The figure is *everything recorded in this
+  repository during that span*. It is not the cost of the change: other work in
+  the same repository in those hours is in it, and work for the change done on
+  another machine or in another folder is not. Nothing in the output says the
+  change caused the spend. Like every figure `bill` prints from Claude Code
+  transcripts, it is the API-equivalent price, not what a plan charged.
+- **What is left out is counted** on the last lines: calls of sessions wholly
+  outside the span, records of other projects, records from Codex, Gemini CLI
+  and logs (they have no project folder to match), and calls with no timestamp.
+  A call to a model the catalogue does not price is named, never counted as $0.
+- **It prints its own statement** and takes no period, label or output flag:
+  `--since`, `--until`, `--label`, `--no-label-from-project`, `--by`,
+  `--receipt`, `--send`, `--table`, `--stamp`, `-o` and every `--*-out` are refused
+  beside it by name, because a flag quietly overridden would put another period on the
+  page than the one asked for.
+- **Beside what landed: `--delivery` (#825).** "What did we get for it" is the
+  next question after "what did it cost", and local git can answer part of it.
+  `bill --git-range main..HEAD --delivery` adds two lines at the end of the same
+  view and changes none above them:
+
+  ```
+  Landed in the same range, from local git: 8 commit(s), 1 of them merge commits; 2 pull request(s) named by number in a subject; 2 UTC day(s) with a commit. A pull request merged by rebase names no number, so that count can be low.
+  The figure above divided by each count: $0.5000 per commit, $2.00 per pull request, $2.00 per day. Two numbers over one span, not what any commit, pull request or day cost.
+  ```
+
+  That is the output for the made-up repository of `bill-git-delivery.test.js`,
+  worked out by hand there: $4.00 recorded, over 8 commits, 2 pull requests and 2
+  days. It is one flag and not a `--by commit|pr|day`, on purpose: `--by` already
+  cuts a bill into days, weeks and months, and a per-commit or per-pull-request
+  row would be a figure for one change, which the transcripts cannot give (see
+  below). What the flag prints is the one figure the view already stands behind,
+  divided by three counts.
+  - **Commits** are every commit `git log` lists for the range, merge commits
+    included and said (`1 of them merge commits`), the same count as the span line.
+  - **Pull requests** are counted from local git alone, by the number in two
+    shapes GitHub writes: `Merge pull request #N from ...` on a merge commit, and
+    `... (#N)` closing the subject of a squash commit. A number counts once however
+    many commits carry it. The subject is read for that number and goes out of
+    scope: only the number is kept, and no number is printed. A pull request merged
+    by rebase leaves no number in git, a subject that mentions `(#N)` anywhere but
+    its end does not count, and a squash commit on `main` is only in the range if
+    the range reaches it, so the count is a floor and says so. With none named, the
+    line says there is no figure per pull request and never prints $0.
+  - **Days** are UTC calendar days on which a commit was *committed*, the day it
+    landed, and not the day it was written: a commit written on a Monday and
+    rebased on a Wednesday is a Wednesday here. `--timezone` is refused beside
+    `--git-range`, so the days are UTC like the span.
+  - **Only metadata is read**: the log is asked for the parents, the commit time
+    and the subject, and never for a name, an email, a body or a hash, which
+    `bill-git-delivery.test.js` holds by the exact format string and by greping
+    the output for the names, subjects, branch and hashes of its made-up commits.
+  - **The division is the only arithmetic**, over the figure of the sessions that
+    began and ended inside the span, not the ones named as straddling. It is an
+    average over one span: it does not say that a commit, a pull request or a day
+    cost that amount, and the line says so, in the same words as the figure above
+    it. With no session inside the span there is nothing to divide, and it says
+    that instead. The team roll-up of this is Trazum Pro's, not this command's.
+  - `--delivery` without `--git-range` is refused by name. Without `--delivery`
+    the output is byte for byte what it was, held by
+    `bill-git-delivery.test.js`. It is also refused beside the flags `--git-range` refuses.
+- **On a pull request.** The Action does not take `--git-range`, and that is on
+  purpose: the sessions are on the developer's machine, and a hosted runner has
+  none, so a step there would print nothing or, worse, a figure from a folder
+  that is not the author's. A runner that does hold the sessions (a self-hosted
+  one, or a job that mounts them) can print it in a step of its own:
+  `npx @trazum/cli bill "$SESSIONS" --git-range origin/main..HEAD`, with the
+  checkout deep enough to hold the range (`fetch-depth: 0`). Adding an input to
+  `action.yml` for it was left out of this change.
 
 ### What the router says: `trazum from-openrouter`
 
@@ -2980,6 +4582,87 @@ a JSON array of `{"workspace": "…", "label": "name"}` matched exactly, with
 request did not group by workspace — so there is no default named by absence
 and nothing to derive.
 
+### What ccusage already reports: `trazum from-ccusage`
+
+ccusage is how most people already read their coding agents' usage, and its
+`--json` output already holds per-day, per-model token counts. Somebody who
+runs it has no reason to read their sessions a second time. This reads what it
+wrote and prices it the way every bill here is priced: from the catalogue, with
+the date each price was read, so budgets, the gate and the ranked changes work
+on it.
+
+```bash
+ccusage daily --json > ccusage.json          # your ccusage, in your shell
+trazum from-ccusage ccusage.json -o usage.jsonl
+trazum bill ccusage.json                     # or straight to the bill
+```
+
+It reads the file it is given. It does not run ccusage, install it or look for
+its output.
+
+**Written against ccusage's own source and its real output.** The shapes are
+ccusage 20.0.51's (tag `v20.0.51`): the daily, weekly, monthly and session
+reports, both the one focused on Claude Code (`ccusage claude daily --json`,
+and everything ccusage wrote before version 18) and the one across every agent
+it found (`ccusage daily --json`, its default since), `claude daily
+--instances`, and a `--sections` file. The fixtures are that version's output
+on synthetic sessions, with the commands that wrote them, in
+[`packages/core/test/fixtures/ccusage/`](../packages/core/test/fixtures/ccusage/README.md).
+
+**The counts are kept and ccusage's dollars are not.** A record is one model on
+one row: input, output, cache writes and cache reads, under the model's id,
+priced from the catalogue. A model ccusage names `-fast` is that model in fast
+mode, priced from its fast rate, and left out and named if the catalogue has
+none. `cacheCreation1hTokens` splits the writes by lifetime; without it the
+5-minute rate is assumed and the bill says so. ccusage's `cost` is never
+written into a record. It is printed beside the catalogue's figure, model by
+model, with both sources named:
+
+```text
+ccusage's figure and the catalogue's, for the same counts:
+  model, as ccusage names it   ccusage  Trazum catalogue, read 2026-11-16  difference
+  claude-opus-5-5              $0.2000                            $0.2000        same
+  claude-opus-5-5-fast         $0.2160                            $0.2160        same
+  claude-sonnet-5-5            $0.0340                            $0.0340        same
+  claude-sonnet-4-20250514     $0.9150                            $0.7650    -$0.1500
+  claude-haiku-5-5             $0.0128                            $0.0638    +$0.0510
+  claude-3-7-sonnet-20250219  $0.00450                         not priced
+  claude-haiku-4-5-20251001   $0.00400                           $0.00400        same
+```
+
+That is the fixture's daily report. Sonnet 4 differs because ccusage prices
+its tokens past 200,000 at a long-context rate; Haiku 5.5 because it is priced
+by each request's prompt length, which ccusage read request by request and a
+day's total does not give, so the bill takes the dearer rate and prints the
+cheaper one beside it; Sonnet 3.7 because no provider page that was read
+prices it, and it is left out of the bill rather than priced at ccusage's
+figure. `bill` prints the same table with only the models that differ.
+
+**A row is a total, not a call.** ccusage's report sums a day, week, month or
+session and does not count requests, so every record says `requests: null`.
+The statement `bill` prints counts rows and never calls them calls, and a row
+carries no session: a session's total is not a session of one turn. A session
+row is dated at its last activity. `bill` refuses what would cut a row or
+count it as a call, and [docs/usage-logs.md](usage-logs.md#ccusage) lists
+what. The log written with `-o` is read as any other usage log: its records
+are priced as rows that sum requests and counted as calls, the way the rows of
+Anthropic's usage report are, and nothing refuses `--timezone`, `--since`,
+`--until` or `--by` on it, so they can move a row to another day or cut it at
+a window's edge. Bill the ccusage file itself for a statement in rows that
+none of them moves or cuts; #961 is counting such a record as a row everywhere.
+
+**What does not cross.** A project, as ccusage names it, is the folder Claude
+Code made from a working directory, which is a path. It reaches the output
+only as a label you write: `--label-by-project rules.json`, a JSON array of
+`{"project": "…", "label": "name"}` matched exactly, with `--label` as the
+fallback. ccusage names projects in `claude daily --instances` and `claude
+session`. Session ids, versions and every other field reach nothing.
+
+**What ccusage's report never had.** US-only inference and web searches are in
+Claude Code's own transcripts and on Anthropic's bill, and not in ccusage's
+JSON, so a bill from it is a floor on those. `trazum bill` on the sessions
+themselves has them.
+
 ### When does the switch pay: `trazum switch`
 
 Every what-if reader is really asking one question: *should we move this
@@ -3020,6 +4703,44 @@ invented price wearing arithmetic's clothes. It prints the figure and the
 pricing-overlay snippet ready to paste into `trazum.config.json`, so a
 self-hosted Qwen or Llama becomes a first-class row in every report —
 priced by you, and marked as priced by you everywhere the figure travels.
+
+### The rates your organisation already gave Claude Code: `trazum model-pricing`
+
+An organisation that pays contracted rates can give them to Claude Code in the
+`modelPricing` managed setting, so `/usage`, the status line and OpenTelemetry
+show what the bill will say. Trazum priced the same sessions at list price, so
+the same work had two figures. This reads that table and writes it as a pricing
+overlay:
+
+```bash
+trazum model-pricing /etc/claude-code/managed-settings.json --reviewed 2026-11-20 -o contract.json
+trazum bill ~/.claude/projects --pricing contract.json
+```
+
+**What it reads.** `modelPricing` and nothing else in the file: an optional
+`multiplier` (above 0, at most 10) and an optional `overrides` map of model id
+to `input`, `output`, `cacheRead` and `cacheWrite` in dollars per million
+tokens, as [the settings reference](https://code.claude.com/docs/en/settings-reference#modelpricing)
+describes it (read 2026-11-20). A whole settings file or the bare object both
+work.
+
+**How it is applied, as Claude Code applies it.** A row sets its model's input
+and output, and its cache rates as ratios of the new input, so a dated snapshot
+of that model prices at the row too. The multiplier scales a row, and alone
+scales every Claude model at list price. A row carries no US-only rate on top,
+because Claude Code uses a row as written.
+
+**What the table cannot say, said.** It has no batch rate and no fast-mode rate.
+Batch keeps the catalogue's discount on the new input; a published fast-mode
+rate stays as published, without the table or the multiplier. Both are named
+per model on stderr, and every row's notes carry the file and the date.
+
+**What it leaves out, by name.** A key the catalogue cannot place (a Bedrock or
+gateway id: which model it means is yours to say), a row Claude Code would drop
+(a missing or out-of-range rate), a rate of zero (Trazum prices nothing at
+zero), and a second row for one model. `--reviewed` is required: an overlay of
+unknown age is worse than the bundled catalogue, whose age every report prints.
+A receipt line priced by the overlay carries the overlay's date.
 
 ### What would actually move this bill
 
@@ -3275,10 +4996,10 @@ turnaround does not fit; twenty is the shape background work has, and
 background work is what the Batch API halves. Trazum names the lever and stops
 — whether a workload can wait is a decision counts cannot make.
 
-### What one conversation costs
+### What one session costs
 
 ```
-  chat on Claude Opus 5: across 4,812 conversations, the median one costs $0.0200
+  chat on Claude Opus 5: across 4,812 sessions, the median one costs $0.0200
   over 6 turns, 95% come in under $1.80, and the most expensive was $46.10.
 ```
 
@@ -3289,6 +5010,11 @@ conversation costs; the **p95** is what a quota has to survive. A mean is
 refused: one runaway agent loop drags it up and hides the ordinary case. A p95
 past ten times the median is called out as a tail worth catching, and a p95
 beside the median gets the opposite advice, because there is no tail to hunt.
+
+A session here is the whole session: an agent's subagents share its session
+id, and what they cost is part of what the session cost, so they are counted
+in it. The findings that read a conversation turn by turn, such as growth and
+retries, follow each subagent on its own instead (`thread` on the record).
 
 Session keys group turns and never appear in any figure, here or anywhere.
 
@@ -3452,7 +5178,7 @@ prose and exactly one each of code, numeric and punctuation — and those single
 files were the set the estimator's constants had been fitted to. It was not a
 measurement of the estimator. It was a measurement of its own calibration set.
 
-Extending the corpus to **47 samples in ten languages** put the same estimator at
+Extending the corpus to **47 samples in 10 languages** put the same estimator at
 32.5% on a CSV ledger and 25.1% on a run of identifiers. So the band is now a
 property of the text:
 
@@ -3562,9 +5288,9 @@ context windows).
 
 ### When a price is not one number
 
-2 of the 7 providers do not charge a flat rate, and the catalogue says so
-in data rather than in a footnote, because a footnote is arithmetic a reader has
-to do by hand and this product exists to stop that.
+5 of the 7 providers do not charge every model a flat rate, and the catalogue
+says so in data rather than in a footnote, because a footnote is arithmetic a
+reader has to do by hand and this product exists to stop that.
 
 **DeepSeek V4 bills by the clock.** Peak is 01:00-04:00 and 06:00-10:00 UTC,
 Monday to Friday, and off-peak is exactly half. Peak is 35 hours of 168, so the
@@ -3574,17 +5300,51 @@ already correct for the moment it prices, because every caller passes the date i
 is pricing for and the condition is decided from it. A report of a usage log
 prices each call at the rate that applied when the call happened.
 
-**Gemini 3.1 Pro bills by prompt size**, $2/$12 up to 200k input tokens and
-$4/$18 above. That one is decidable only where the token count is known, which is
-every place that prices a specific call and no place that merely ranks models —
-and it is **not in the catalogue yet** for that reason: it is the example this
-field was shaped around, not a model Trazum prices today. Adding it before the
-report can carry an undecided tier would put a ceiling in front of every reader
-ranking models, which is a different kind of wrong from the one being fixed.
-Where it cannot be decided, Trazum returns the **dearer** rate and marks the
-figure undecided, naming what would settle it: a cost figure that is a ceiling
-can prove "under budget" and can never surprise a bill, and a floor picked for
-looking better is the direction this product does not take.
+**Claude Haiku 5.5, Gemini 3.1 Pro Preview, OpenAI's GPT-5.6 and later and
+every current Grok bill by prompt length, per request.** Haiku 5.5 is
+$0.10/$0.50 for a prompt up to 100,000 tokens and $0.50/$2.50 over it; Gemini
+3.1 Pro is $2/$12 up to 200,000 and $4/$18 over; every OpenAI model from
+GPT-5.6 on doubles its input and cache rates and raises its output rate by half
+for a prompt over 272,000 tokens; every Grok from 4.20 on doubles all three
+once the prompt **reaches** 200,000. "Prompt" is every input token the request
+carried, cache reads and writes included, and each request is priced on its
+own: a request over the line pays the higher rate on all of it, and the next
+one pays its own.
+
+xAI's line is the one inclusive one: "requests whose prompt reaches 200k
+tokens are billed at the higher rate", so a prompt of exactly 200,000 is on the
+dear side. The catalogue writes it as its own condition, `input-tokens-at-least`,
+rather than as "over 199,999", so the sentence a report prints is xAI's own, and
+a usage report's row of exactly 200,000 is undecided rather than called cheap.
+
+That is decidable exactly where one request's prompt is known, and Trazum passes
+it wherever it is:
+
+- **A call in a usage log** carries its own prompt, so each one is billed in its
+  own band. A Claude Code transcript, an OpenTelemetry span, a LiteLLM, Helicone
+  or LangSmith row and a plain usage line are all one call each.
+- **A row that sums requests** does not: an Anthropic or OpenAI usage report's
+  bucket, an OpenRouter day. Such a row carries `requests`, the number it sums or
+  `null` when the report does not say, and the `from-*` converters and `connect`
+  write it for you. Its whole prompt total is a bound on any one request in it, so
+  a row at or under the line is under it throughout and billed at the lower rate.
+  A row over the line is billed at the **dearer** rate, and the report prints
+  what the same tokens cost at the cheaper one beside it: `bill`, `profile`,
+  `receipt` (as a `tier-ceiling` gap), `connect`, the exported documents, the MCP
+  report and the web app all say "$X of this total, $Y at the cheaper rate".
+- **A prompt you hand Trazum** (`optimize`, `spend_guard`, the gateway, the
+  cost answer) is one request, and is priced at its own length; `optimize` prices
+  the prompt before and after on their own bands, so an edit that brings a prompt
+  under the line is credited with the rate it saves as well as the tokens.
+- **A what-if onto one of these models** reprices slices of a log, and a slice's
+  largest call bounds every prompt in it: under the line is decided, over it is a
+  ceiling with the cheaper figure printed beside it.
+
+Where nothing says how large a prompt is, Trazum returns the **dearer** rate and
+marks the figure undecided, naming what would settle it: a cost figure that is a
+ceiling can prove "under budget" and can never surprise a bill, and a floor picked
+for looking better is the direction this product does not take. The same row that
+records the ceiling records the floor, so the uncertainty has a size.
 
 A tier is declared as a condition, an id and a pair of rates:
 
@@ -3607,9 +5367,134 @@ tiers is untouched, and `pricing-tiers.test.js` refuses a tier cheaper than its
 own base: the fallback for an undecided condition is the dearest candidate, so a
 tier below the base would turn the ceiling into a floor.
 
+**Speed is the one condition that is never a ceiling.** Anthropic's fast mode
+(`speed: "fast"` on the request) bills Opus 5.5 at $8/$40 and Opus 5 and Opus
+4.8 at $10/$50, with the caching multipliers on top, and every response records
+which speed ran in `usage.speed`. A tier `{ kind: 'speed', speed: 'fast' }`
+applies when a call's `usage.speed` is `"fast"`, read from a Claude Code
+transcript, a logged API response or the gateway. A call whose log has no speed
+is priced at the standard rate and counts as decided: fast mode is an explicit
+opt-in that is refused rather than run slowly, so a log without the field never
+asked for it, and pricing every unrecorded call at the fast rate would double
+the bill of every log older than the field.
+
+**A batch call is billed at the model's batch rate.** Both providers sell the
+Batch API at half the standard price, on input and output alike, with the
+cache multipliers on top of the batch input rate and, on a long prompt, the
+long band's own batch columns. Anthropic's response says so in
+`usage.service_tier: "batch"`; a converted usage report row says `batch: true`.
+Since 2.7.4 either is priced at the row's batch ratio, the same
+`multipliers.batch` the batch advisory quotes and `price-drift.mjs` checks
+against each provider's batch table every week. `"standard"`, `"priority"` and
+a log without the field keep the standard price, and a model with no batch API
+(`batch: null`) cannot have run one, so it keeps its standard price whatever
+the log says.
+
+**Where a Batch table charges the cache differently, the row says so.** Most
+Batch tables charge a cache read at the same share of the halved input.
+Google's do not for three models: the Batch tab of Gemini 3.1 Pro Preview
+reads "Context caching price: Same as Standard" ($0.20 against a batch input
+of $1.00), and the tabs of Gemini 2.5 Pro and 2.5 Flash print the standard
+figures. Those rows carry `multipliers.batchCacheRead: 0.2`, the cache price
+over the batch input, and a batch call on them reads the cache at the price
+the tab prints. Until 2.7.12 it was billed at half of that. For the two 2.5
+models the figure ends on 2026-12-01, when Google bills them at the rates of
+Gemini 3.8 Flash and 3.5 Flash-Lite, whose Batch tabs halve the cache price.
+A `pricing` overlay can set `batchCacheRead` on a row of its own.
+
+**A geography is a published multiplier, applied last.** Anthropic bills US-only
+inference (`inference_geo: "us"` on the request, or a workspace's default
+geography) at 1.1x on every token category of Claude 4.6 and later: input,
+output, cache writes and cache reads, on top of fast mode and Haiku 5.5's long
+band, as its pricing page says. Every response, and every line of a Claude
+Code transcript, records which geography ran in `usage.inference_geo`. Since
+2.7.3 the catalogue carries the multiplier on each of those models, in
+`inferenceGeoMultipliers`, and a call whose log says `"us"` is priced at it,
+read from a transcript, a logged response, the gateway or `from-anthropic`.
+`"global"`, `"not_available"` and a log without the field are the row's own
+price: the multiplier is the page's, never derived here, and a model the page
+does not name keeps its price whatever the log says. `inference-geo.test.js`
+fails a Claude 4.6 or later row that arrives without it, and `price-drift.mjs`
+reads the page's sentence every week.
+
+**A web search is a fee per search, not a token.** Anthropic bills its web
+search tool at $10 per 1,000 searches "plus standard token costs for
+search-generated content", on every model, and counts the searches each call
+ran in `usage.server_tool_use.web_search_requests`. Since 2.7.5 every Claude
+row carries the fee in `webSearchPerThousandUsd` and a call is billed for its
+searches on top of its tokens, read from a logged response, a Claude Code
+transcript, a batch's results file, `from-anthropic` and `trazum connect`.
+The fee is flat: the web search page says a search through the Batches API is
+"priced the same", and US-only inference and fast mode are stated for token
+categories, which a search is not. Web fetch has "no additional charges" and
+carries no fee. The search is its own part of the bill, beside input, cache
+reads, cache writes and output: `webSearchUsd` and `webSearchRequests` in a
+breakdown, a row of its own in every table and in the web Bill tab,
+`money.webSearchUsd` and `webSearchRequests` on every receipt line, and two
+columns appended to the CSV. Searches on a model whose row has no fee are named
+(`webSearchUnpricedRequests`, the receipt gap `unpriced-web-search`) and left
+out of the total. `price-drift.mjs` reads the page's sentence every week.
+
+**A service tier is a table of its own, not a tier.** OpenAI sells Flex at
+about half the standard price, Fast (called Priority until 2026-07-30) at up
+to twice, and Ultrafast on GPT-6 Astra and GPT-6.1 Sol at six times, each in
+its own table on the pricing page with its own long-context columns. The
+request asks with `service_tier`, and the response's top-level `service_tier`
+names the tier that actually ran: `"flex"`, `"priority"` (what GPT-5.6 and
+earlier return for a Fast request), `"fast"`, `"ultrafast"`, or `"default"`,
+which is also what a Fast request downgraded under load returns, billed at the
+standard rate. The catalogue writes each model's row of each table out in
+`serviceTiers`, because the rates are no single multiple (GPT-4o's Fast is
+1.7x, GPT-5.2's 2x), and a call is priced from the table its response names,
+long band included, with the row's own cache and batch ratios. Flex is below
+the standard base, which is why it is not a `tiers` entry: a tier may be
+undecided and falls back to the dearest candidate, while a service tier is
+always decided by the response. A tier the row has no table for (GPT-4o has
+no Flex) prices at the standard rate, and so does a value the table has never
+seen. It is read from a logged Chat Completions or Responses object and by the
+gateway, from whole responses and streams, and from OpenAI's usage report
+(since 2.7.3), where a row is priced only when its model has that tier's
+table: a report row sums many calls, so one with no table is left out and
+named rather than priced at the standard rate.
+
 A tier and a promotion may not appear on the same model. No provider here does
 both, and a rate composed from two real ones is the first thing
 [the doctrine](doctrine.md) rules out.
+
+**A price that changed is a period, not an edit.** The sentence above, that a
+report prices each call at the rate that applied when it happened, was not true
+until 2.4.3: `profileUsage` handed every record the report's own date, so a
+clock-priced log read at peak was all peak. Each call is now priced at its own
+timestamp. And a row can carry what it cost before, earliest first, each period
+ending at the instant the provider published:
+
+```ts
+history: [
+  {
+    until: '2026-09-10T04:00:00Z', // "New pricing takes effect at 04:00 UTC on Sept 10, 2026."
+    inputPerMTok: 0.22,
+    outputPerMTok: 0.66,
+    tiers: [/* the peak tier as it was then */],
+    multipliers: { cacheRead: 0.0318, cacheWrite5m: 1, cacheWrite1h: 1, batch: null },
+  },
+],
+```
+
+`until` is exclusive and to the millisecond, because a cut at 04:00 UTC on a
+weekday is between two hours a day-granular boundary would misprice. A period
+carries its own tiers and cache ratio, because a provider that reprices usually
+reprices both. Only a published price with a published instant goes in; a period
+nobody can source is not guessed at, and the row's note says what the first
+period stands in for. `pricing-tiers.test.js` holds every history to that shape.
+
+A retirement can be a period too. xAI retired `grok-4` "effective May 15, 2026
+at 12:00 PM PT" and redirected it, saying requests to it "will be billed at
+grok-4.3 pricing ... rather than the rates of the original model". So the row
+bills at Grok 4.3's rates, long-context line included, and carries $3/$15 as a
+period ending at 19:00 UTC that day: a log that spans the retirement is billed
+both ways, and `grok-4-0709`, the dated id the notice names, with it. A model
+that is gone and still in someone's log stays priced and is marked
+`recommendable: false`, so it is never offered as somewhere to move.
 
 ### Which few-shot examples earn their tokens: `trazum prune`
 
@@ -3653,12 +5538,16 @@ cover what matters.
 
 ### An MCP server, so an agent can budget its own prompts
 
-`@trazum/mcp` exposes seven tools over stdio — `optimize_prompt`,
+`@trazum/mcp` exposes text-only tools over stdio — `optimize_prompt`,
 `check_prompt`, `profile_usage`, `position`, `list_models`, `spend_guard` and
 `prompt_writer`. Every other surface here answers "what does this prompt cost"
 for a human after the fact; this answers it for the thing composing the
 prompts — before it sends one, over the bill its calls already ran up, and —
 with `position` — against where the month stands before it spends more.
+
+`plan_savings` and `verify_savings` extend that workflow from a cost report to
+a saved plan and later evidence. Both take log text; verification also takes
+plan JSON text. [MCP savings workflow](../packages/mcp/README.md#plan-change-verify).
 
 **`prompt_writer` hands over the questions rather than the answers.** An agent
 asked to write a prompt for something has the same problem a person has: it does
@@ -3729,7 +5618,7 @@ protocol implementation covers and what it does not.
 
 ```yaml
 repos:
-  - repo: https://github.com/Davmunrey/Trazum
+  - repo: https://github.com/TrazumAPP/Trazum
     rev: <a commit SHA>          # not a tag: a tag can be moved after you review it
     hooks:
       - id: trazum-check
@@ -3747,4 +5636,3 @@ not from installing this repository, whose root is a private workspace with no
 reasoned about. The mechanism is verified with packed tarballs standing in for the
 registry: the gate fails a prompt over budget, passes one inside it, and the
 survey hook exits 0.
-

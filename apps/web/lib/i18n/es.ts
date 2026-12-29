@@ -1,17 +1,20 @@
 import type { WebMessages } from './types';
+import { taskEs } from './tasks-es';
 
 /** Spanish dictionary. Mirrors `en.ts`; see that file for the contract. */
 export const es: WebMessages = {
+  tasks: taskEs,
   locale: 'es',
   numberLocale: 'es-ES',
   endonym: 'Español',
 
   meta: {
     title: 'Trazum: a dónde va el gasto de tus prompts',
-    tagline: 'analizador de coste de prompts',
+    tagline: 'gasto en IA, medido',
     description:
       'Reduce el coste de tus llamadas a la IA: acorta el prompt sin cambiar lo que pide y ve cuánto dinero supone al mes. O lee tu registro de uso (por completo en el navegador, sin subir nada) y ve adónde fue el dinero de verdad.',
     ogLocale: 'es_ES',
+    dashboardTitle: 'Panel',
   },
 
   booting: 'Cargando Trazum…',
@@ -19,6 +22,7 @@ export const es: WebMessages = {
   page: {
     lede: 'Calcula todo lo que hace que este prompt cueste más de lo necesario (el caching, la gama de modelo, la Batch API) y acorta el texto sin cambiar lo que pide. El código, las URLs y los marcadores de plantilla se quedan intactos. La pestaña Tu factura lee en cambio un registro de uso, por completo en este navegador, y dice adónde fue el dinero de verdad.',
     purpose: {
+      tasks: taskEs.purpose,
       optimise:
         'Pone precio a todo lo que este prompt cuesta de más y luego acorta el texto sin cambiar '
         + 'lo que pide. El código, las URL y los marcadores de plantilla quedan exactamente como '
@@ -44,6 +48,10 @@ export const es: WebMessages = {
       `Precios revisados el ${pricingReviewed}. El recuento de tokens es una estimación y su margen depende del texto (±6% en prosa, hasta ±33% en tablas numéricas); para cifras exactas usa el endpoint oficial de recuento desde la CLI con `,
     footerTail: '. Los ahorros son proyecciones sobre el escenario que indiques, no facturación.',
     localeSwitchLabel: 'Idioma',
+    themeLabel: 'Apariencia',
+    themeLight: 'Claro',
+    themeDark: 'Oscuro',
+    themeSystem: 'Sistema',
     closeMenu: 'Cerrar menú',
     openMenu: 'Abrir menú',
     collapseRail: 'Contraer la barra lateral',
@@ -55,6 +63,7 @@ export const es: WebMessages = {
     linkNpm: 'npm: @trazum/cli',
     linkDocs: 'Documentación',
     opensExternal: 'se abre en una pestaña nueva',
+    backToSite: 'Volver al sitio',
   },
 
   input: {
@@ -102,7 +111,7 @@ export const es: WebMessages = {
     apiKey: 'Clave de API',
     apiKeyPlaceholder: 'tu clave',
     keyNote:
-      'La clave viaja a este servidor para hacer la llamada y se descarta al terminar: no se guarda ni se registra. Si prefieres no escribirla aquí, define las variables de entorno en el servidor y deja los campos vacíos.',
+      'La clave viaja a este servidor para hacer la llamada y se descarta al terminar: no se guarda ni se registra. Este servidor nunca presta una clave propia, así que la pasada con modelo necesita la tuya en cada petición; usa la CLI si prefieres que la clave no salga nunca de tu máquina.',
     safetyNote:
       'El resultado del LLM solo se acepta si es más corto y conserva intactos el código, las URLs y los marcadores de plantilla. Si no, se descarta y te quedas con la versión determinista.',
   },
@@ -114,7 +123,7 @@ export const es: WebMessages = {
     perMonth: (amount) => `${amount}/mes`,
     restoreTitle: 'Restaurar este prompt y su escenario',
     tooLongTitle: 'Prompt demasiado largo para guardarlo; solo se conserva el resumen.',
-    privacyNote: 'El historial se guarda solo en este navegador; nada sale de tu máquina.',
+    privacyNote: 'El historial se guarda solo en este navegador y sigue ahí tras cerrar sesión hasta que lo borres. El prompt se envía a este servidor para optimizarlo y no se guarda allí.',
   },
 
   account: {
@@ -126,11 +135,24 @@ export const es: WebMessages = {
     ephemeral: 'sesión temporal',
     ephemeralHint:
       'Este despliegue guarda las sesiones en memoria, así que se cerrará cuando el servidor se reinicie. Define TRAZUM_DATABASE_URL para conservarlas.',
+    exportData: 'Descargar mis datos',
     deleteAccount: 'Eliminar cuenta',
     deleteConfirm: (login) =>
       `Esto elimina tu cuenta, todos los prompts y versiones que guardaste, y todos los enlaces que publicaste. Los enlaces que ya enviaste a otras personas dejarán de funcionar. No se puede deshacer.\n\nEscribe ${login} para confirmar.`,
     deleteFailed: 'La cuenta no se eliminó. No ha cambiado nada.',
     menuLabel: (login) => `Cuenta: ${login}`,
+    sessions: 'Tus sesiones',
+    sessionsLoading: 'Cargando tus sesiones…',
+    sessionsFailed: 'No se pudieron cargar tus sesiones.',
+    sessionThisDevice: 'Este dispositivo',
+    sessionStarted: (when) => `Iniciada el ${when}`,
+    sessionLastActive: (when) => `Última actividad ${when}`,
+    sessionEndConfirm: (started) =>
+      `¿Cerrar la sesión iniciada el ${started}? Quien la esté usando tendrá que volver a iniciar sesión.`,
+    sessionEnd: (started) => `Cerrar la sesión iniciada el ${started}`,
+    sessionEndFailed: 'La sesión no se cerró. No ha cambiado nada.',
+    reauthConfirm:
+      'Para cerrar otra sesión, o todas, vuelve a iniciar sesión primero: así se comprueba que la petición viene de ti y no solo de una copia de tu cookie. ¿Continuar a GitHub?',
   },
 
   library: {
@@ -388,7 +410,9 @@ export const es: WebMessages = {
             ? `Sacar ${label} de ${model} y enviarlo por lotes`
             : kind === 'fix-truncation'
               ? `Evitar que ${label} en ${model} se trunque y se reintente`
-              : `Arreglar la caché de ${label} para ${model}`,
+              : kind === 'edit-file'
+                ? `Editar el fichero de prompt que ${label} envía a ${model}`
+                : `Arreglar la caché de ${label} para ${model}`,
     projectedAmount: (usd) => `${usd} proyectados`,
     stakedAmount: (usd) => `${usd} ya gastados en ello`,
     noAmount: 'sin cifra',
@@ -400,7 +424,9 @@ export const es: WebMessages = {
         ? 'estas llamadas toleran una ventana de lote. Nadie salvo tú sabe si es así.'
         : kind === 'cache-reuse'
           ? 'el prefijo se reutilizaría de verdad dentro de la vida de la caché.'
-          : 'algo que el registro no puede confirmar.',
+          : kind === 'file-is-what-label-sends'
+            ? 'el fichero es lo que envía este flujo. La configuración lo dice; el registro guarda tokens, no ficheros.'
+            : 'algo que el registro no puede confirmar.',
     check: 'Compruébalo con: ',
     andMore: (count) => `…y ${count} más, en el plan guardado.`,
     save: 'Guardar plan.json',
@@ -436,12 +462,18 @@ export const es: WebMessages = {
         ? 'Ese flujo no tiene tráfico con precio en este registro. Puede haberse renombrado, movido o parado; nada de eso es un ahorro.'
         : reason === 'fields-stopped'
           ? 'Los campos con los que se juzgaría esta acción ya no están en el registro. Nada degradado cuenta como aprobado.'
-          : 'El registro no anota el nivel al que esta acción movió las llamadas, así que el movimiento no se ve.',
+          : reason === 'file-not-read'
+            ? 'Es una edición a un fichero de tu repositorio, y una pestaña del navegador no puede leerlo. trazum verify, ejecutado en el repositorio, sí puede.'
+            : reason === 'file-changed'
+              ? 'El fichero no tiene ni el texto del que partió el plan ni el que prometió. Siguió cambiando, y nada aquí cuenta eso como aprobado.'
+              : 'El registro no anota el nivel al que esta acción movió las llamadas, así que el movimiento no se ve.',
     callsMoved: (before, after) => `Llamadas: ${before} cuando se hizo el plan, ${after} ahora.`,
   },
 
   bill: {
     tab: 'Tu factura',
+    sampleLead: '¿No tienes un log a mano? Tasa el mes de ejemplo y lee primero una factura completa.',
+    sampleAction: 'Cargar el mes de ejemplo',
     format:
       'Un objeto JSON por línea, cada uno con un "model" y el objeto "usage" que devolvió la API. '
       + 'Un "label" nombra la carga de trabajo y una "session" nombra la conversación; ambos son '
@@ -458,12 +490,12 @@ export const es: WebMessages = {
     chooseFile: 'Elegir un archivo',
     chooseFolder: 'Elegir una carpeta',
     dropFolderHint:
-      'Arrastra aquí tu carpeta ~/.claude/projects para tasar tus sesiones de Claude Code, convertidas en esta pestaña, sin subir nada.',
+      'Arrastra aquí archivos de sesiones de Claude Code o Codex. Convertidos en esta pestaña, sin subir nada.',
     transcriptSummary: (transcripts, calls) =>
-      `Convertidos ${transcripts} transcript(s) de Claude Code en ${calls} llamada(s) tasada(s), aquí en tu navegador.`,
+      `Convertidas ${transcripts} transcripciones de agentes en ${calls} registros de uso, aquí en tu navegador.`,
     transcriptAlsoLogs: (logs) => `Más ${logs} log(s) de uso, leídos tal cual.`,
     transcriptCollapsed: (lines) =>
-      `${lines} línea(s) extra de llamadas ya contadas colapsadas: una llamada a la API se escribe como una línea por bloque de contenido.`,
+      `${lines} instantáneas de uso duplicadas o bloques de llamada repetidos colapsados.`,
     transcriptStreamed: (calls) =>
       `${calls} llamada(s) capturadas en streaming; quedaron sus recuentos finales.`,
     priceCardApplied: (touched, added) =>
@@ -475,6 +507,8 @@ export const es: WebMessages = {
     otelSkipped: (spans) => `${spans} span(s) no-LLM omitidos: contados, nunca tasados.`,
     otelNoCache: (spans) =>
       `${spans} span(s) sin datos de caché: OTel no ha estandarizado el reparto de TTL de caché, así que sus veredictos de caché dicen "no se puede saber" en vez de uno inventado.`,
+    transcriptApiEquivalent:
+      'Las sesiones de Claude Code, Codex y Gemini CLI se valoran con tarifas API del catálogo, no con tu factura de suscripción. La telemetría incompleta y las tarifas propias pueden cambiar esta estimación.',
     transcriptPrivacy:
       'Los transcripts se leyeron en esta pestaña. Se quedaron los números y no las palabras: ni texto de mensajes, ni rutas, ni ramas cruzaron la conversión.',
     orPaste: 'o pega el registro debajo',
@@ -491,12 +525,22 @@ export const es: WebMessages = {
       + 'factura que mostrar. La CLI puede ponerles precio con un overlay: trazum profile '
       + '--pricing.',
     heading: 'Adónde fue el dinero',
+    reportNavigation: 'Secciones del informe',
+    reportSummary: 'Resumen',
+    reportOpportunities: 'Oportunidades',
+    reportContext: 'Contexto de uso',
+    reportPlan: 'Plan de acción',
+    reportSpend: 'Gasto a precios de catálogo',
+    reportCalls: 'Llamadas registradas',
+    reportCoverage: 'Llamadas con precio',
+    reportScope: 'Selección actual. Las llamadas sin precio se excluyen del gasto; los registros no válidos se detallan debajo.',
     headline: (calls, total) =>
       `${calls.toLocaleString('es-ES')} ${calls === 1 ? 'llamada' : 'llamadas'} · ${total}`,
     partInput: 'Entrada',
     partCacheRead: 'Lecturas de caché',
     partCacheWrite: 'Escrituras de caché',
     partOutput: 'Salida',
+    partWebSearch: (searches) => `Búsqueda web (${searches})`,
     spendColumn: 'Gasto',
     shareColumn: 'Parte',
     tokensColumn: 'Tokens',
@@ -544,10 +588,14 @@ export const es: WebMessages = {
       `${files} spend log${files === 1 ? '' : 's'} de LiteLLM, ${rows.toLocaleString('es-ES')} llamada${rows === 1 ? '' : 's'} registrada${rows === 1 ? '' : 's'} leída${rows === 1 ? '' : 's'} en esta pestaña. Los mensajes, la respuesta, la clave con hash y la dirección del solicitante se quedaron en la fila.`,
     litellmUnnamed: (count) =>
       `${count.toLocaleString('es-ES')} fila${count === 1 ? '' : 's'} no nombran modelo y no ${count === 1 ? 'está' : 'están'} con precio arriba: "model_group" es el nombre de una ruta del proxy y detrás pueden ir varios modelos.`,
-    shapeSummary: (shape, files, records, leftOut) =>
-      `${files} archivo(s) ${shape} leídos como ${records} registro(s) tasados, aquí en tu navegador${leftOut > 0 ? `; ${leftOut} fila(s) fuera. Ejecuta trazum from-${shape} sobre el archivo para ver por qué.` : '.'}`,
+    shapeSummary: (shape, files, records, leftOut, command) =>
+      `${files} archivo(s) ${shape} leídos como ${records} registro(s) tasados, aquí en tu navegador${leftOut > 0 ? `; ${leftOut} fila(s) fuera${command === null ? '.' : `. Ejecuta trazum ${command} sobre el archivo para ver por qué.`}` : '.'}`,
     costReportsDropped: (count) =>
       `${count} archivo(s) eran un informe de costes del proveedor: una factura, no uso, así que no se tasan aquí. Ponlo junto a un recibo con trazum reconcile.`,
+    readInParts: (count) =>
+      `${count} archivo(s) eran demasiado grandes para leerlos enteros, así que se han leído línea a línea dejando aparte el texto de los mensajes. Los tokens y los modelos se leen como siempre.`,
+    tooLargeToRead: (names) =>
+      `Demasiado grande para leerlo en esta pestaña, ni línea a línea, y fuera de la factura de arriba: ${names}. Ejecuta trazum bill sobre él desde un terminal, o divídelo en archivos más pequeños.`,
     litellmCacheFlagged: (count) =>
       `${count.toLocaleString('es-ES')} fila${count === 1 ? '' : 's'} marcada${count === 1 ? '' : 's'} como acierto de caché. LiteLLM lo registra como una bandera, nunca como un reparto de tokens, así que las cifras de caché dicen "no se puede saber" en vez de una inventada.`,
     routeVerify:
@@ -607,6 +655,10 @@ export const es: WebMessages = {
       + 'propios ejemplos, con trazum route.',
     whatIfDearer:
       'Esa dirección cuesta más. La aritmética está aquí para que el número no sea una suposición.',
+    whatIfTierCeiling: (slices, target, floor) =>
+      `${target} se cobra por longitud de prompt, y ${slices.toLocaleString('es-ES')} `
+      + `${slices === 1 ? 'tramo tiene' : 'tramos tienen'} una llamada por encima de su umbral, así que la `
+      + `cifra de arriba es un techo. Con todas las llamadas por debajo del umbral sería ${floor}.`,
     whatIfBatchOnTarget: (batched, moved) =>
       `Si esas llamadas además pueden esperar, la Batch API del destino deja la factura `
       + `trasladada de ${moved} en ${batched}: el descuento aplica a las tarifas del destino, `
@@ -634,9 +686,12 @@ export const es: WebMessages = {
       'Nada que comparar: todas las llamadas con precio de este registro ya están en ese modelo, '
       + 'o son demasiado grandes para su ventana de contexto.',
     historyHeading: 'Qué cuesta reenviar la conversación',
-    historyGrowth: (label, model, first, last, turns) =>
-      `${label} en ${model}: la entrada va de ${first} tokens en el turno más pequeño a ${last} `
-      + `en el más grande, en conversaciones de hasta ${turns} turnos.`,
+    historyGrowth: (label, model, first, last, turns, conversations) =>
+      conversations > 1
+        ? `${label} en ${model}: en ${conversations.toLocaleString('es-ES')} conversaciones, el turno más pequeño `
+          + `tiene de media ${first} tokens y el más grande ${last}, en conversaciones de hasta ${turns} turnos.`
+        : `${label} en ${model}: la entrada va de ${first} tokens en el turno más pequeño a ${last} `
+          + `en el más grande, en ${turns} turnos.`,
     historyCeiling: (usd, pct, flat, spent) =>
       `Si cada turno hubiera tenido el tamaño del más pequeño, esa entrada habría costado `
       + `${flat} en vez de ${spent}, así que como mucho ${usd} de esta factura es crecimiento `
@@ -736,12 +791,24 @@ export const es: WebMessages = {
     dayChartLabel: (days) =>
       `Gasto por día a lo largo de ${days.toLocaleString('es-ES')} días; la barra más alta es `
       + 'el día más caro.',
+    monthHeading: 'Por mes',
+    monthHint: 'Haz clic en un mes para ver solo su factura.',
+    monthSelect: (month) => `Ver solo la factura de ${month}`,
+    monthsShowAll: (count) => `Ver los ${count} meses`,
+    monthsUndated: (calls, usd) =>
+      `${usd} de ${calls === 1 ? '1 llamada' : `${calls.toLocaleString('es-ES')} llamadas`} sin marca de `
+      + 'tiempo está en el total y en ningún mes.',
     ttlExpires: (label, model, gap) =>
       `${label} en ${model}: los turnos llegan con una mediana de ${gap} entre sí y la entrada `
       + 'de 5 minutos ya no existe para entonces. Las escrituras caducan antes de que el '
       + 'siguiente turno las lea, que visto desde la factura es una caché que solo escribe. El '
       + 'TTL de 1 hora cuesta 2x la entrada al escribir y sobreviviría a estos huecos; la otra '
       + 'opción honesta es apagar la caché aquí.',
+    ttlExpiresOnly: (label, model, gap, ttl) =>
+      `${label} en ${model}: los turnos llegan con una mediana de ${gap} entre sí, y la entrada de `
+      + `caché de este modelo vive ${ttl}, sin otra más larga que comprar. Las escrituras caducan antes `
+      + 'de que el siguiente turno las lea, así que la caché no puede funcionar a este ritmo; apágala '
+      + 'aquí y deja de pagar la prima de escritura.',
     ttlExpiresBoth: (label, model, gap) =>
       `${label} en ${model}: los turnos llegan con una mediana de ${gap} entre sí, y ninguna `
       + 'entrada de caché vive tanto. Hasta el TTL de 1 hora ha caducado para el siguiente '
@@ -779,6 +846,7 @@ export const es: WebMessages = {
     windowSinceAria: 'Perfilar solo llamadas desde este día UTC incluido',
     windowUntilAria: 'Perfilar solo llamadas hasta este día UTC incluido',
     windowClear: 'Quitar la ventana',
+    windowWhole: 'Volver al registro completo',
     windowHint: 'Días UTC, ambos extremos incluidos. Aplica también al registro anterior.',
     windowLine: 'Todo lo de abajo describe esta ventana, no el registro completo.',
     windowUndated: (calls) =>
@@ -835,21 +903,27 @@ export const es: WebMessages = {
         stopReason: 'Un campo que el registro dejó de grabar no es un hallazgo arreglado. Se callaron con él: las respuestas cortadas en max_tokens y los reintentos facturados después.',
       })[field] ?? '',
     sessionCost: (label, model, sessions, median, medianTurns, p95, max) =>
-      `${label} en ${model}: en ${sessions} conversaciones, la mediana cuesta ${median} a lo `
+      `${label} en ${model}: en ${sessions} sesiones, la mediana cuesta ${median} a lo `
       + `largo de ${medianTurns} turnos, el 95% queda por debajo de ${p95} y la más cara fue `
-      + `${max}. Recuentos facturados exactos por conversación; una que empezó antes de este `
-      + 'registro o sigue después solo cuenta por los turnos aquí registrados.',
+      + `${max}. Recuentos facturados exactos por sesión con sus subagentes; una que empezó antes `
+      + 'de este registro o sigue después solo cuenta por los turnos aquí registrados.',
     sessionCostTail: (ratio) =>
-      `El percentil 95 es ${ratio}x la mediana: casi todas las conversaciones son baratas y unas `
+      `El percentil 95 es ${ratio}x la mediana: casi todas las sesiones son baratas y unas `
       + 'pocas no, y esa es una cola que una cuota puede cazar, no una carga cara de manera uniforme.',
     sessionSpendOnly: (sessions, max) =>
-      `${sessions} conversaci${sessions === 1 ? 'ón' : 'ones'} en este registro; la más cara costó `
-      + `${max}. Demasiado pocas por carga para un percentil: un máximo es un hecho con cualquier `
-      + 'recuento, y es la cifra que juzga un presupuesto por conversación.',
+      `${sessions} ${sessions === 1 ? 'sesión' : 'sesiones'} en este registro, subagentes incluidos; `
+      + `la más cara costó ${max}. Demasiado pocas por carga para un percentil: un máximo es un `
+      + 'hecho con cualquier recuento, y es la cifra que juzga un presupuesto por sesión.',
     byLabelHeading: 'Por etiqueta',
     byModelHeading: 'Por modelo',
+    priceUnknown: 'Sin precio',
     unlabelled: '(sin etiqueta)',
     moreRows: (count) => `…y ${count} más.`,
+    tierCeiling: (rows, models, ceiling, floor) =>
+      `${rows.toLocaleString('es-ES')} ${rows === 1 ? 'fila' : 'filas'} de ${models} ${rows === 1 ? 'suma' : 'suman'} `
+      + `peticiones sin dar la longitud de ningún prompt, y ese modelo se cobra por longitud de prompt, así que `
+      + `${rows === 1 ? 'se factura' : 'se facturan'} a la tarifa más cara: ${ceiling} de este total. A la `
+      + `tarifa más barata los mismos tokens suman ${floor}; la cifra real está entre las dos.`,
     unpriced: (models, calls) =>
       `${calls.toLocaleString('es-ES')} ${calls === 1 ? 'llamada no está' : 'llamadas no están'} `
       + `en estos totales. El catálogo de precios no conoce: ${models}. La CLI puede `
@@ -1024,7 +1098,7 @@ export const es: WebMessages = {
       welcome: {
         title: 'Qué responde Trazum',
         body:
-          'Qué cuesta este prompt, qué le hace este cambio a la factura y qué la movería de verdad. Todo corre en tu navegador: nada de lo que pegas o sueltas se sube a ningún sitio.',
+          'Adónde fue tu gasto en IA, qué lo movería de verdad y cuánto cuesta un prompt o un cambio antes de publicarlo. Tu factura se lee en este navegador: un log o carpeta que sueltas nunca se sube. Un prompt que optimizas, escribes o comparas se envía a este servidor para esa respuesta y no se guarda.',
       },
       optimise: {
         title: 'Optimizar',
@@ -1064,7 +1138,7 @@ export const es: WebMessages = {
       cli: {
         title: 'La CLI, completa',
         body:
-          '«trazum position usage.jsonl» cierra el bucle en una línea: el mes frente a su techo configurado, medido y con veredicto. Todo lo que acabas de ver es la CLI real; sus 51 comandos se instalan con «npm i -g @trazum/cli», y «help» lista aquí lo que el navegador puede ejecutar.',
+          '«trazum position usage.jsonl» cierra el bucle en una línea: el mes frente a su techo configurado, medido y con veredicto. Este checkout tiene 61 comandos; instala la CLI publicada con «npm i -g @trazum/cli». El nuevo flujo task requiere compilar el repositorio hasta su publicación. «help» lista lo que el navegador puede ejecutar.',
       },
       finish: {
         title: 'Ese es el tour',
@@ -1082,12 +1156,26 @@ export const es: WebMessages = {
   api: {
     rateLimited: 'Demasiadas peticiones. Espera un minuto y vuelve a intentarlo.',
     invalidJson: 'El cuerpo de la petición no es JSON válido.',
+    notJson: 'Envía el cuerpo como JSON, con Content-Type: application/json.',
     missingPrompt: 'Falta el prompt.',
     missingBefore: 'Falta la versión "antes".',
     missingAfter: 'Falta la versión "después".',
     promptTooLong: (limit) => `El prompt supera el límite de ${limit} caracteres.`,
     unknownRule: (id) => `Regla desconocida: "${id}".`,
     unknownModel: (id) => `Modelo desconocido: "${id}".`,
+    usageNotAnObject: '"usage" debe ser un objeto, como {"model": "claude-opus-5", "callsPerMonth": 10000}.',
+    usageUnknownField: (field, known) =>
+      `"usage.${field}" no es un campo, y se habría usado su valor por defecto sin avisar. Campos: ${known}.`,
+    usageBadField: (field, expected) => {
+      const wanted = {
+        text: 'un id de modelo',
+        count: 'un número de llamadas, 0 o más',
+        tokens: 'un número de tokens, 0 o más',
+        rate: 'una fracción de 0 a 1, como 0.6 para el 60%',
+        boolean: 'true o false',
+      }[expected];
+      return `"usage.${field}" debe ser ${wanted}. Un valor fuera de eso se cobraría como si fuera real.`;
+    },
     answersNotAnObject: 'Las respuestas deben ser un objeto de ids de slot y respuestas.',
     unknownSlot: (id) => `"${id}" no es una de las preguntas que hace esta entrevista.`,
     answerNotText: (id) => `La respuesta a "${id}" debe ser texto, o null para declinarla.`,
@@ -1107,6 +1195,46 @@ export const es: WebMessages = {
       + 'respondido en silencio sin cambiar nada, y eso no es una respuesta.',
     llmNotConfigured:
       'La pasada asistida por modelo necesita tu propia clave de API, y esta petición no la traía. Este servidor nunca presta la suya: una clave configurada aquí la gastaría quien preguntase, sin nada a lo que atribuirla. Pega una clave, y endpoint y modelo si no usas Anthropic. Todo lo demás de esta página es determinista y no necesita clave.',
+    badInput: (issue) => {
+      const field = `"${issue.path.join('.')}"`;
+      const n = (value: number) => value.toLocaleString('es-ES');
+      const words = (of: readonly string[]) =>
+        of.length <= 12 ? of.join(', ') : `${of.slice(0, 12).join(', ')} y ${n(of.length - 12)} más`;
+      const e = issue.expected;
+      switch (issue.problem) {
+        case 'unknown':
+          return `${field} no es un campo de esta petición, y se habría ignorado sin avisar. Sus campos: ${e.kind === 'object' ? e.fields.join(', ') : ''}.`;
+        case 'missing':
+          return `Falta ${field}.`;
+        case 'blank':
+          return `${field} está vacío.`;
+        case 'long':
+          return `${field} pasa de ${e.kind === 'text' ? n(e.max) : ''} caracteres.`;
+        case 'pattern':
+          return `${field} no tiene la forma que este campo espera.`;
+        case 'many':
+          return `${field} tiene más de ${e.kind === 'list' ? n(e.max) : ''} entradas.`;
+        default:
+          break;
+      }
+      if (issue.path.length === 0) return 'El cuerpo debe ser un objeto JSON.';
+      switch (e.kind) {
+        case 'object':
+          return `${field} debe ser un objeto.`;
+        case 'text':
+          return `${field} debe ser texto.`;
+        case 'boolean':
+          return `${field} debe ser true o false.`;
+        case 'number':
+          return `${field} debe ser un número entre ${n(e.min)} y ${n(e.max)}.`;
+        case 'choice':
+          return `${field} debe ser uno de: ${words(e.of)}.`;
+        case 'list':
+          return `${field} debe ser una lista.`;
+      }
+    },
     unexpected: 'Error inesperado.',
+    providerFailed: (status: number) => `El proveedor del modelo respondió con un error (HTTP ${status}). Revisa la clave, el endpoint y el modelo, y vuelve a intentarlo.`,
+    providerTimeout: 'El proveedor del modelo no respondió a tiempo. Vuelve a intentarlo, o hazlo sin la pasada con modelo.',
   },
 };

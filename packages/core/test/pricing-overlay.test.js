@@ -10,7 +10,7 @@ import {
   BUNDLED_CATALOGUE,
   cacheEconomics,
   catalogueFromOverlay,
-  cheapestOfTierIn,
+  cheapestOfCapabilityIn,
   modelFrom,
   optimize,
   profileUsage,
@@ -90,7 +90,6 @@ describe('applying an overlay', () => {
           outputPerMTok: 8,
           contextWindow: 2_000_000,
           cacheMinTokens: 256,
-          tier: 'opus',
           capability: 'large',
         },
       }),
@@ -106,7 +105,7 @@ describe('applying an overlay', () => {
     // somewhere and report a saving that does not exist.
     assert.throws(
       () => catalogueFromOverlay(overlay({ 'claude-future-6': { inputPerMTok: 2 } })),
-      /has to be complete. Missing: displayName, outputPerMTok, contextWindow, cacheMinTokens, tier/,
+      /has to be complete. Missing: displayName, outputPerMTok, contextWindow, cacheMinTokens, capability$/,
     );
   });
 
@@ -149,19 +148,18 @@ describe('applying an overlay', () => {
     // Scoped to one provider, as the advisory does: switching vendor is a
     // migration rather than a cheaper model, and unscoped this now finds a
     // GPT model that costs a fifth of any Claude one.
-    // Sonnet 5's introductory 2/10 beats Sonnet 4.6's 3/15 while it is live.
+    // Sonnet 5.5 and Sonnet 5 both list at 2/10 and beat Sonnet 4.6's 3/15;
+    // on a tie the first listed wins, the newer model.
     assert.equal(
-      cheapestOfTierIn(BUNDLED_CATALOGUE, 'sonnet', on, 'anthropic').id,
-      'claude-sonnet-5',
+      cheapestOfCapabilityIn(BUNDLED_CATALOGUE, 'mid', on, 'anthropic').id,
+      'claude-sonnet-5-5',
     );
-    // Withdraw it and the two tie on list price, so the first listed wins —
+    // Overlay a dearer Sonnet 5.5 and Sonnet 5 is the cheapest again —
     // deterministic either way, which is the property that matters.
-    const withdrawn = catalogueFromOverlay(overlay({ 'claude-sonnet-5': { promo: null } }));
-    assert.ok(
-      ['claude-sonnet-5', 'claude-sonnet-4-6'].includes(
-        cheapestOfTierIn(withdrawn, 'sonnet', on, 'anthropic').id,
-      ),
+    const dearer = catalogueFromOverlay(
+      overlay({ 'claude-sonnet-5-5': { inputPerMTok: 9, outputPerMTok: 45 } }),
     );
+    assert.equal(cheapestOfCapabilityIn(dearer, 'mid', on, 'anthropic').id, 'claude-sonnet-5');
   });
 
   it('searches the whole catalogue when no provider is named', () => {
@@ -169,8 +167,8 @@ describe('applying an overlay', () => {
     // this repository calls it that way — the advisory always names a provider —
     // but a caller who wants "cheapest anywhere" can ask for it.
     const on = new Date('2026-07-01T00:00:00Z');
-    const anywhere = cheapestOfTierIn(BUNDLED_CATALOGUE, 'sonnet', on);
-    const anthropic = cheapestOfTierIn(BUNDLED_CATALOGUE, 'sonnet', on, 'anthropic');
+    const anywhere = cheapestOfCapabilityIn(BUNDLED_CATALOGUE, 'mid', on);
+    const anthropic = cheapestOfCapabilityIn(BUNDLED_CATALOGUE, 'mid', on, 'anthropic');
     assert.notEqual(anywhere.provider, undefined);
     assert.ok(
       anywhere.inputPerMTok <= anthropic.inputPerMTok,
@@ -245,10 +243,10 @@ describe('an invalid overlay is loud', () => {
     );
   });
 
-  it('rejects a bad tier and an implausible id', () => {
+  it('rejects a bad capability and an implausible id', () => {
     rejects(
-      { lastReviewed: '2027-01-01', models: { 'claude-opus-5': { tier: 'enormous' } } },
-      /must be one of frontier, opus, sonnet, haiku/,
+      { lastReviewed: '2027-01-01', models: { 'claude-opus-5': { capability: 'enormous' } } },
+      /must be one of small, mid, large, frontier, unknown/,
     );
     rejects({ lastReviewed: '2027-01-01', models: { '../etc/passwd': { inputPerMTok: 1 } } }, /not a plausible model id/);
   });
@@ -362,7 +360,6 @@ describe('loading an overlay through the config', () => {
           outputPerMTok: 8,
           contextWindow: 2_000_000,
           cacheMinTokens: 256,
-          tier: 'opus',
           capability: 'large',
         },
       }),
@@ -440,13 +437,29 @@ describe('cache and batch rates in an overlay', () => {
           outputPerMTok: 8,
           contextWindow: 200_000,
           cacheMinTokens: 1024,
-          tier: 'sonnet',
           capability: 'mid',
           caching: 'automatic',
           ...(multipliers === undefined ? {} : { multipliers }),
         },
       },
     });
+
+  it('takes a geography multiplier, so a copied catalogue row is still a valid overlay row', () => {
+    const withGeo = (geo) => JSON.stringify({
+      lastReviewed: '2026-08-14',
+      models: {
+        'acme-fast-1': {
+          displayName: 'Acme Fast 1', inputPerMTok: 2, outputPerMTok: 8, contextWindow: 200_000,
+          cacheMinTokens: 1024, capability: 'mid', inferenceGeoMultipliers: geo,
+        },
+      },
+    });
+    const model = catalogueFromOverlay(withGeo({ us: 1.1 })).byId.get('acme-fast-1');
+    assert.deepEqual(model.inferenceGeoMultipliers, { us: 1.1 });
+    assert.throws(() => catalogueFromOverlay(withGeo({ us: 0 })), /inferenceGeoMultipliers\.us/);
+    assert.throws(() => catalogueFromOverlay(withGeo({ eu: 1.2 })), /unknown key "models\.acme-fast-1\.inferenceGeoMultipliers\.eu"/);
+    assert.throws(() => catalogueFromOverlay(withGeo(1.1)), /must be an object/);
+  });
 
   it('lets an added model say what its cache writes actually cost', () => {
     const catalogue = catalogueFromOverlay(
